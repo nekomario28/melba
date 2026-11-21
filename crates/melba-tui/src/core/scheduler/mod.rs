@@ -14,7 +14,7 @@ use crate::shared::{
 
 mod job;
 mod repeated_job;
-pub(crate) mod time_provider;
+pub mod time_provider;
 
 /// Scheduler can run jobs after a specified duration or at a specified
 /// interval. These jobs run on a separate thread and are guaranteed to run
@@ -23,7 +23,7 @@ pub(crate) mod time_provider;
 /// will block until the current job is finished and all other jobs in the queue
 /// are discarded.
 #[derive(Debug)]
-pub(crate) struct Scheduler<T, P>
+pub struct Scheduler<T, P>
 where
     T: Clone + Send + 'static + std::fmt::Debug,
     P: TimeProvider + Clone + Send + 'static + std::fmt::Debug,
@@ -43,7 +43,7 @@ where
     /// as a parameter by reference. Args must be [`Clone`] because it is cloned
     /// every time the scheduler is started in order to move it to the jobs
     /// thread.
-    pub(crate) fn new(args: T) -> Self {
+    pub fn new(args: T) -> Self {
         Scheduler::new_with_provider(args, DefaultTimeProvider)
     }
 }

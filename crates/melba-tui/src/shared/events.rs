@@ -21,13 +21,13 @@ pub use crate::backend::BackendRequest;
 /// Request envelope to the client thread; counterpart of `ClientRequest`.
 /// Lives in `crate::backend` next to the types it wraps.
 #[allow(unused)]
-pub(crate) type ClientRequest = BackendRequest;
+pub type ClientRequest = BackendRequest;
 
 /// Worker-thread request; counterpart of upstream `WorkRequest` minus the
 /// excluded subsystems (local lrc index, yt-dlp). Image-resize work returns
-/// with the facade in the UI tranche.
+/// with the facade in tranche 4.
 #[allow(unused)]
-pub(crate) enum WorkRequest {
+pub enum WorkRequest {
     Command(Command),
     LoadAlbumArt {
         file: String,
@@ -45,7 +45,7 @@ pub enum LoadAlbumArtResult {
 
 #[derive(Debug)]
 #[allow(clippy::large_enum_variant)] // the instances are short lived events, its fine.
-pub(crate) enum WorkDone {
+pub enum WorkDone {
     CommandFinished {
         id: &'static str,
         target: Option<PaneType>,
@@ -61,7 +61,7 @@ pub(crate) enum WorkDone {
 // here.
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug, strum::EnumDiscriminants)]
-pub(crate) enum AppEvent {
+pub enum AppEvent {
     UserKeyInput(KeyEvent),
     UserMouseInput(MouseEvent),
     KeyTimeout,

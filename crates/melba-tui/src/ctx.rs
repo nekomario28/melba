@@ -31,7 +31,7 @@ use crate::{
 #[derive(derive_more::Debug)]
 pub struct Ctx {
     pub(crate) backend_version: Version,
-    pub(crate) config: std::sync::Arc<Config>,
+    pub config: std::sync::Arc<Config>,
     pub(crate) status: Status,
     #[cfg(test)]
     pub(crate) current_song: Option<Song>,
@@ -62,7 +62,7 @@ pub struct Ctx {
 
 #[bon]
 impl Ctx {
-    pub(crate) fn try_new(
+    pub fn try_new(
         client: &mut dyn Backend,
         config: Config,
         app_event_sender: Sender<AppEvent>,
@@ -112,6 +112,13 @@ impl Ctx {
         })
     }
 
+    /// Queue refresh path shared with the event loop: replaces the queue and
+    /// recomputes the cached total duration rendered in the queue header.
+    pub(crate) fn set_queue(&mut self, queue: Vec<Song>) {
+        self.queue = queue;
+        self.cached_queue_time_total = self.queue.iter().filter_map(|s| s.duration).sum();
+    }
+
     // TODO: Error comes from crossebeam, try to remove later if it gets solved
     // upstream
     #[allow(clippy::result_large_err)]
@@ -148,6 +155,13 @@ impl Ctx {
         }
 
         if let QueryResult::Any(any) = rx.recv()? {
+            // The backend thread boxes callback failures as
+            // `QueryResult::Any(Box::new(err))`; surface the real error before
+            // falling back to the success-type downcast.
+            let any = match any.downcast::<anyhow::Error>() {
+                Ok(err) => return Err((*err).context("sync query failed")),
+                Err(any) => any,
+            };
             if let Ok(val) = any.downcast::<T>() {
                 return Ok(*val);
             }

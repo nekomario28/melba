@@ -166,6 +166,7 @@ pub struct Fixture {
     version: u32,
     started_at: Option<Instant>,
     paused_elapsed: Duration,
+    events: Vec<crate::model::BackendEvent>,
 }
 
 impl Default for Fixture {
@@ -187,6 +188,7 @@ impl Default for Fixture {
                     .unwrap_or_else(Instant::now),
             ),
             paused_elapsed: Duration::ZERO,
+            events: Vec::new(),
         }
     }
 }
@@ -210,6 +212,12 @@ impl Fixture {
     fn bump(&mut self) {
         self.version += 1;
         PLAY_STARTED.fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn emit(&mut self, event: crate::model::BackendEvent) {
+        if !self.events.contains(&event) {
+            self.events.push(event);
+        }
     }
 }
 
@@ -267,6 +275,10 @@ impl Backend for Fixture {
         Ok(Some(self.queue.clone()))
     }
 
+    fn take_events(&mut self) -> Vec<crate::model::BackendEvent> {
+        std::mem::take(&mut self.events)
+    }
+
     fn lyrics(&mut self, _song: &Song) -> Result<Option<String>> {
         Ok(Some(
             "[00:00.00] (synthetic fixture lyrics)\n[00:02.00] This is generated demo text\n[00:04.00] for the melba-tui lyrics pane\n[00:06.00] no real lyric content\n".to_owned(),
@@ -280,6 +292,7 @@ impl Backend for Fixture {
                 .checked_sub(self.paused_elapsed)
                 .unwrap_or_else(Instant::now),
         );
+        self.emit(crate::model::BackendEvent::Player);
         self.bump();
         Ok(())
     }
@@ -290,7 +303,15 @@ impl Backend for Fixture {
             self.paused_elapsed = Duration::ZERO;
             self.started_at = Some(Instant::now());
             self.state = State::Play;
+            self.emit(crate::model::BackendEvent::Player);
             self.bump();
+        }
+        Ok(())
+    }
+
+    fn play_id(&mut self, id: u32) -> Result<()> {
+        if let Some(pos) = self.queue.iter().position(|s| s.id == id) {
+            self.play_pos(pos)?;
         }
         Ok(())
     }
@@ -307,6 +328,8 @@ impl Backend for Fixture {
             );
             self.state = State::Play;
         }
+        self.emit(crate::model::BackendEvent::Player);
+        self.emit(crate::model::BackendEvent::Player);
         self.bump();
         Ok(())
     }
@@ -321,6 +344,8 @@ impl Backend for Fixture {
     fn stop(&mut self) -> Result<()> {
         self.paused_elapsed = Duration::ZERO;
         self.state = State::Stop;
+        self.emit(crate::model::BackendEvent::Player);
+        self.emit(crate::model::BackendEvent::Player);
         self.bump();
         Ok(())
     }
@@ -335,6 +360,7 @@ impl Backend for Fixture {
             self.paused_elapsed = Duration::ZERO;
             self.started_at = Some(Instant::now());
             self.state = State::Play;
+            self.emit(crate::model::BackendEvent::Player);
             self.bump();
         }
         Ok(())
@@ -349,6 +375,7 @@ impl Backend for Fixture {
             self.paused_elapsed = Duration::ZERO;
             self.started_at = Some(Instant::now());
         }
+        self.emit(crate::model::BackendEvent::Player);
         self.bump();
         Ok(())
     }
@@ -369,6 +396,7 @@ impl Backend for Fixture {
                     .unwrap_or_else(Instant::now),
             );
         }
+        self.emit(crate::model::BackendEvent::Player);
         self.bump();
         Ok(())
     }
@@ -379,36 +407,42 @@ impl Backend for Fixture {
             ValueChange::Decrease(v) => self.volume.dec_by(v),
             ValueChange::Set(v) => self.volume.set_value(v),
         };
+        self.emit(crate::model::BackendEvent::Mixer);
         self.bump();
         Ok(())
     }
 
     fn set_volume(&mut self, volume: Volume) -> Result<()> {
         self.volume = volume;
+        self.emit(crate::model::BackendEvent::Mixer);
         self.bump();
         Ok(())
     }
 
     fn repeat(&mut self, enabled: bool) -> Result<()> {
         self.repeat = enabled;
+        self.emit(crate::model::BackendEvent::Options);
         self.bump();
         Ok(())
     }
 
     fn random(&mut self, enabled: bool) -> Result<()> {
         self.random = enabled;
+        self.emit(crate::model::BackendEvent::Options);
         self.bump();
         Ok(())
     }
 
     fn single(&mut self, single: OnOffOneshot) -> Result<()> {
         self.single = single;
+        self.emit(crate::model::BackendEvent::Options);
         self.bump();
         Ok(())
     }
 
     fn consume(&mut self, consume: OnOffOneshot) -> Result<()> {
         self.consume = consume;
+        self.emit(crate::model::BackendEvent::Options);
         self.bump();
         Ok(())
     }
@@ -424,6 +458,7 @@ impl Backend for Fixture {
                 Some(self.queue.len() - 1)
             };
         }
+        self.emit(crate::model::BackendEvent::Playlist);
         self.bump();
         Ok(())
     }
@@ -432,6 +467,7 @@ impl Backend for Fixture {
         if from < self.queue.len() && to < self.queue.len() {
             let song = self.queue.remove(from);
             self.queue.insert(to, song);
+            self.emit(crate::model::BackendEvent::Playlist);
             self.bump();
         }
         Ok(())
@@ -440,6 +476,7 @@ impl Backend for Fixture {
     fn swap_in_queue(&mut self, a: usize, b: usize) -> Result<()> {
         if a < self.queue.len() && b < self.queue.len() {
             self.queue.swap(a, b);
+            self.emit(crate::model::BackendEvent::Playlist);
             self.bump();
         }
         Ok(())
@@ -456,6 +493,7 @@ impl Backend for Fixture {
             200,
             id,
         ));
+        self.emit(crate::model::BackendEvent::Playlist);
         self.bump();
         Ok(())
     }
@@ -475,6 +513,7 @@ impl Backend for Fixture {
                 id,
             ),
         );
+        self.emit(crate::model::BackendEvent::Playlist);
         self.bump();
         Ok(())
     }
@@ -483,6 +522,7 @@ impl Backend for Fixture {
         self.queue.clear();
         self.current = None;
         self.state = State::Stop;
+        self.emit(crate::model::BackendEvent::Playlist);
         self.bump();
         Ok(())
     }
@@ -490,6 +530,7 @@ impl Backend for Fixture {
     fn shuffle_queue(&mut self) -> Result<()> {
         // Deterministic fixture: rotate by one instead of real randomness.
         self.queue.rotate_left(1);
+        self.emit(crate::model::BackendEvent::Playlist);
         self.bump();
         Ok(())
     }

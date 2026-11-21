@@ -27,7 +27,7 @@ use crate::{
 pub const ERROR_CONFIG_MODAL_ID: &str = "config_error_modal";
 
 #[must_use = "Returns a drop guard for the config directory watcher"]
-pub(crate) fn init(
+pub fn init(
     config_path: PathBuf,
     theme_name: Option<PathBuf>,
     event_tx: Sender<AppEvent>,

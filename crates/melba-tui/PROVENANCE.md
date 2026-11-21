@@ -40,12 +40,14 @@ ledger" section of `specs/melba-tui/plan.md`, not here.
 | `src/config/theme/style.rs` | `rmpc/src/config/theme/style.rs` | ported |
 | `src/config/theme/volume_slider.rs` | `rmpc/src/config/theme/volume_slider.rs` | ported |
 | `src/core/config_watcher.rs` | `rmpc/src/core/config_watcher.rs` | ported |
+| `src/core/event_loop.rs` | `rmpc/src/core/event_loop.rs` | tmux/external-cmd/lyrics/ytdlp/art/IPC/sticker branches removed; IdleEvent -> BackendEvent |
 | `src/core/input.rs` | `rmpc/src/core/input.rs` | ported |
 | `src/core/scheduler/job.rs` | `rmpc/src/core/scheduler/job.rs` | ported |
 | `src/core/scheduler/mod.rs` | `rmpc/src/core/scheduler/mod.rs` | ported |
 | `src/core/scheduler/repeated_job.rs` | `rmpc/src/core/scheduler/repeated_job.rs` | ported |
 | `src/core/scheduler/time_provider.rs` | `rmpc/src/core/scheduler/time_provider.rs` | ported |
 | `src/ctx.rs` | `rmpc/src/ctx.rs` | MPD client -> `Backend`; stickers/partitions/lrc/ytdlp removed |
+| `src/main.rs` | `rmpc/src/main.rs` | MPD connect/IPC/remote/cli_config removed; interactive shell on `Backend` (fixture only) |
 | `src/shared/args.rs` | `rmpc/src/shared/args.rs` | ported |
 | `src/shared/clipboard.rs` | `rmpc/src/shared/clipboard.rs` | ported |
 | `src/shared/cmp.rs` | `rmpc/src/shared/cmp.rs` | ported |
@@ -87,13 +89,27 @@ ledger" section of `specs/melba-tui/plan.md`, not here.
 | `src/ui/input/events.rs` | `rmpc/src/ui/input/events.rs` | ported |
 | `src/ui/input/manager.rs` | `rmpc/src/ui/input/manager.rs` | ported |
 | `src/ui/input/mod.rs` | `rmpc/src/ui/input/mod.rs` | ported |
-| `src/ui/mod.rs` | `rmpc/src/ui/mod.rs` | partial port (input machinery, event enums, style helpers); `Ui`/modals land in tranche 3b |
+| `src/ui/mod.rs` | `rmpc/src/ui/mod.rs` | full `Ui`; unsupported actions route to `unsupported_action`; MPD-only action arms removed |
+| `src/ui/modals/confirm_modal.rs` | `rmpc/src/ui/modals/confirm_modal.rs` | `QueryResult` rename |
+| `src/ui/modals/info_list_modal.rs` | `rmpc/src/ui/modals/info_list_modal.rs` | `crate::model` types |
+| `src/ui/modals/info_modal.rs` | `rmpc/src/ui/modals/info_modal.rs` | `QueryResult` rename |
+| `src/ui/modals/input_modal.rs` | `rmpc/src/ui/modals/input_modal.rs` | `crate::model` types |
+| `src/ui/modals/keybinds.rs` | `rmpc/src/ui/modals/keybinds.rs` | `QueryResult` rename |
+| `src/ui/modals/menu/input_section.rs` | `rmpc/src/ui/modals/menu/input_section.rs` | `crate::model` types |
+| `src/ui/modals/menu/list_section.rs` | `rmpc/src/ui/modals/menu/list_section.rs` | `crate::model` types |
+| `src/ui/modals/menu/mod.rs` | `rmpc/src/ui/modals/menu/mod.rs` | sticker/playlist modal constructors dropped; `Backend::enqueue_multiple` |
+| `src/ui/modals/menu/modal.rs` | `rmpc/src/ui/modals/menu/modal.rs` | `QueryResult` rename |
+| `src/ui/modals/menu/multi_action_section.rs` | `rmpc/src/ui/modals/menu/multi_action_section.rs` | `crate::model` types |
+| `src/ui/modals/menu/select_section.rs` | `rmpc/src/ui/modals/menu/select_section.rs` | `crate::model` types |
+| `src/ui/modals/mod.rs` | `rmpc/src/ui/modals/mod.rs` | module list drops add_random/decoders/downloads/outputs |
+| `src/ui/modals/select_modal.rs` | `rmpc/src/ui/modals/select_modal.rs` | `crate::model` types |
 | `src/ui/panes/empty.rs` | `rmpc/src/ui/panes/empty.rs` | ported |
 | `src/ui/panes/header.rs` | `rmpc/src/ui/panes/header.rs` | ported |
 | `src/ui/panes/mod.rs` | `rmpc/src/ui/panes/mod.rs` | subset `Panes`/`PaneContainer`; unported pane types resolve to EmptyPane (warn once) |
 | `src/ui/panes/progress_bar.rs` | `rmpc/src/ui/panes/progress_bar.rs` | ported |
 | `src/ui/panes/property.rs` | `rmpc/src/ui/panes/property.rs` | ported |
-| `src/ui/panes/queue_header.rs` | `rmpc/src/ui/panes/queue_header.rs` | MPD command-list sort -> per-move `Backend::move_in_queue`; sticker column sorts empty |
+| `src/ui/panes/queue.rs` | `rmpc/src/ui/panes/queue.rs` | stickers/server-playlist/add-random/DB-add/external-cmd removed; moves/sorts via `swap_in_queue` |
+| `src/ui/panes/queue_header.rs` | `rmpc/src/ui/panes/queue_header.rs` | MPD command-list sort -> per-swap `Backend::swap_in_queue`; sticker column sorts empty |
 | `src/ui/panes/tabs.rs` | `rmpc/src/ui/panes/tabs.rs` | ported |
 | `src/ui/panes/volume.rs` | `rmpc/src/ui/panes/volume.rs` | ported |
 | `src/ui/song_ext.rs` | `rmpc/src/ui/song_ext.rs` | sticker preview/as_line/matches paths resolve via `default` |
@@ -122,11 +138,16 @@ ledger" section of `specs/melba-tui/plan.md`, not here.
 - `src/shared/env.rs`, `src/shared/paths.rs`, `src/shared/version.rs` — local
   reimplementation of the `rmpc_shared` env/path/version helpers we actually
   use (`rmpc-shared` is excluded scope).
-## Melba-side files (new code, no upstream counterpart)
-
 - `src/tests/render_smoke.rs` — headless layout/tab render smoke test.
 - `src/tests/provenance.rs` — guard test keeping this ledger in sync with
   file headers.
-- `src/lib.rs`, `src/main.rs`, `src/shared/mod.rs`, `src/config/mod.rs`
+- `src/tests/snapshots.rs` + `src/tests/snapshots/*.txt` — deterministic
+  full-`Ui` render snapshots (invented data).
+- `src/tests/no_network.rs` — source guard against accidental socket/HTTP use.
+- `src/tests/unsupported_actions.rs` — every unsupported `GlobalAction` warns.
+- `src/core/backend_thread.rs` — backend driver thread replacing upstream
+  `core/client.rs` (replace_id coalescing + `Backend::take_events` drain).
+- `tests/pty_smoke.py` — PTY smoke test (not wired into CI).
+- `src/lib.rs`, `src/shared/mod.rs`, `src/config/mod.rs`
   module wiring, `assets/synthetic_art.png` (generated placeholder art
   replacing upstream `assets/default.jpg`).

@@ -1,22 +1,48 @@
 // Derived from rmpc rmpc/src/ui/mod.rs @ 3f5bb1e5d47ad16caff0f43960a9319e0d209a58.
 // rmpc is BSD-3-Clause: (c) 2024 mierak and contributors; see licenses/LICENSE-rmpc.txt and PROVENANCE.md.
-// Adapted: tranche-3a subset -- input machinery, render substrate
-// (widgets/dirstack/panes/tab_screen), StatusMessage/UiEvent enums and style
-// helpers. Modals and the `Ui`/`App` shell land in tranche 3b
-// (specs/melba-tui/plan.md).
+// Adapted: `rmpc_mpd` -> `crate::model`/`crate::backend`; MPD-only actions
+// (outputs/decoders/partitions/stickers/downloads/add-random/update/rescan/
+// external commands/CLI) route to `unsupported_action`; IPC/remote removed.
 pub mod dir_or_song;
 pub mod dirstack;
 pub mod input;
+pub mod modals;
 pub mod panes;
 pub mod song_ext;
 pub mod tab_screen;
 pub mod widgets;
 
-use ratatui::style::{Color, Style};
+use std::collections::HashMap;
+
+use anyhow::{Context as _, Result, anyhow};
+use itertools::Itertools as _;
+use ratatui::{
+    Frame,
+    layout::Rect,
+    style::{Color, Style},
+    widgets::Block,
+};
 
 use crate::{
-    config::{Config, tabs::TabName, theme::level_styles::LevelStyles},
-    shared::{events::Level, id::Id},
+    config::keys::{CommonAction, GlobalAction},
+    config::{
+        Config,
+        tabs::{SizedPaneOrSplit, TabName},
+        theme::level_styles::LevelStyles,
+    },
+    ctx::Ctx,
+    model::{BackendEvent, State, ValueChange},
+    shared::{events::Level, id::Id, keys::ActionEvent, mouse_event::MouseEvent, version::Version},
+    ui::{
+        input::InputResultEvent,
+        modals::{
+            Modal,
+            info_list_modal::{InfoListModal, SongCtx},
+            keybinds::KeybindsModal,
+        },
+        panes::{Pane, PaneContainer, Panes, pane_call},
+        tab_screen::TabScreen,
+    },
 };
 
 pub const FILTER_PREFIX: &str = "[FILTER]:";
@@ -50,7 +76,7 @@ pub enum UiAppEvent {
     PopModal(Id),
     PopConfigErrorModal,
     ChangeTab(TabName),
-    // Modal(Box<dyn Modal + Send + Sync>) arrives with the modals tranche.
+    Modal(Box<dyn modals::Modal + Send + Sync>),
 }
 
 #[derive(Debug)]
@@ -75,8 +101,723 @@ pub enum UiEvent {
     DisableQueueHighlight,
 }
 
+pub struct Ui<'ui> {
+    panes: PaneContainer<'ui>,
+    modals: Vec<Box<dyn Modal>>,
+    tabs: HashMap<TabName, TabScreen>,
+    layout: SizedPaneOrSplit,
+    area: Rect,
+}
+
+macro_rules! active_tab_call {
+    ($self:ident, $ctx:ident, $fn:ident($($param:expr),+)) => {
+        $self.tabs
+            .get_mut(&$ctx.active_tab)
+            .context(anyhow!("Expected tab '{}' to be defined. Please report this along with your config.", $ctx.active_tab))?
+            .$fn(&mut $self.panes, $($param),+)
+    }
+}
+
+impl<'ui> Ui<'ui> {
+    pub fn new(ctx: &Ctx) -> Result<Ui<'ui>> {
+        Ok(Self {
+            panes: PaneContainer::new(ctx)?,
+            layout: ctx.config.theme.layout.clone(),
+            modals: Vec::default(),
+            area: Rect::default(),
+            tabs: Self::init_tabs(ctx)?,
+        })
+    }
+
+    fn init_tabs(ctx: &Ctx) -> Result<HashMap<TabName, TabScreen>> {
+        ctx.config
+            .tabs
+            .tabs
+            .iter()
+            .map(|(name, screen)| -> Result<_> {
+                Ok((name.clone(), TabScreen::new(screen.panes.clone())?))
+            })
+            .try_collect()
+    }
+
+    fn calc_areas(&mut self, area: Rect, _ctx: &Ctx) {
+        self.area = area;
+    }
+
+    pub fn change_tab(&mut self, new_tab: TabName, ctx: &mut Ctx) -> Result<()> {
+        self.layout.for_each_pane(
+            self.area,
+            &mut |pane, _, _, _, _| {
+                match self.panes.get_mut(&pane.pane, ctx)? {
+                    Panes::TabContent => {
+                        active_tab_call!(self, ctx, on_hide(ctx))?;
+                    }
+                    _ => {}
+                }
+                Ok(())
+            },
+            ctx,
+        )?;
+
+        ctx.active_tab = new_tab.clone();
+        self.on_event(UiEvent::TabChanged(new_tab), ctx)?;
+
+        self.layout.for_each_pane(
+            self.area,
+            &mut |pane, pane_area, _, _, _| {
+                match self.panes.get_mut(&pane.pane, ctx)? {
+                    Panes::TabContent => {
+                        active_tab_call!(self, ctx, before_show(pane_area, ctx))?;
+                    }
+                    _ => {}
+                }
+                Ok(())
+            },
+            ctx,
+        )
+    }
+
+    pub fn render(&mut self, frame: &mut Frame, ctx: &mut Ctx) -> Result<()> {
+        self.area = frame.area();
+        if let Some(bg_color) = ctx.config.theme.background_color {
+            frame.render_widget(
+                Block::default().style(Style::default().bg(bg_color)),
+                frame.area(),
+            );
+        }
+
+        self.layout.for_each_pane_custom_data(
+            self.area,
+            &mut *frame,
+            &mut |pane, pane_area, block, block_area, bg_color, frame| {
+                match self.panes.get_mut(&pane.pane, ctx)? {
+                    Panes::TabContent => {
+                        active_tab_call!(self, ctx, render(frame, pane_area, ctx))?;
+                    }
+                    mut pane_instance => {
+                        pane_call!(pane_instance, render(frame, pane_area, ctx))?;
+                    }
+                }
+                if let Some(bg_color) = bg_color {
+                    frame.render_widget(
+                        Block::default().style(Style::default().bg(bg_color)),
+                        pane_area,
+                    );
+                }
+                let border_style = pane
+                    .border_style
+                    .unwrap_or_else(|| ctx.config.as_border_style());
+                frame.render_widget(block.border_style(border_style), block_area);
+                Ok(())
+            },
+            &mut |block, block_area, background_color, frame| {
+                if let Some(bg_color) = background_color {
+                    frame.render_widget(
+                        Block::default().style(Style::default().bg(bg_color)),
+                        block.inner(block_area),
+                    );
+                }
+                frame.render_widget(block, block_area);
+                Ok(())
+            },
+            ctx,
+        )?;
+
+        if ctx.config.theme.modal_backdrop && !self.modals.is_empty() {
+            let buffer = frame.buffer_mut();
+            buffer.set_style(*buffer.area(), Style::default().fg(Color::DarkGray));
+        }
+
+        for modal in &mut self.modals {
+            modal.render(frame, ctx)?;
+        }
+
+        Ok(())
+    }
+
+    pub fn handle_mouse_event(&mut self, event: MouseEvent, ctx: &mut Ctx) -> Result<()> {
+        if let Some(ref mut modal) = self.modals.last_mut() {
+            modal.handle_mouse_event(event, ctx)?;
+            return Ok(());
+        }
+
+        self.layout.for_each_pane(
+            self.area,
+            &mut |pane, _, _, _, _| {
+                match self.panes.get_mut(&pane.pane, ctx)? {
+                    Panes::TabContent => {
+                        active_tab_call!(self, ctx, handle_mouse_event(event, ctx))?;
+                    }
+                    mut pane_instance => {
+                        pane_call!(pane_instance, handle_mouse_event(event, ctx))?;
+                    }
+                }
+                Ok(())
+            },
+            ctx,
+        )?;
+
+        ctx.render()?;
+
+        Ok(())
+    }
+
+    pub fn handle_action(
+        &mut self,
+        key: &mut ActionEvent,
+        ctx: &mut Ctx,
+    ) -> Result<KeyHandleResult> {
+        if let Some(ref mut modal) = self.modals.last_mut() {
+            if ctx.config.quit_closes_modal
+                && let Some(action) = key.claim_global()
+            {
+                if matches!(action, GlobalAction::Quit) {
+                    modal.hide(ctx)?;
+                    return Ok(KeyHandleResult::None);
+                }
+
+                key.abandon();
+            }
+
+            modal.handle_key(key, ctx)?;
+            return Ok(KeyHandleResult::None);
+        }
+
+        active_tab_call!(self, ctx, handle_action(key, ctx))?;
+
+        if let Some(action) = key.claim_global() {
+            match action {
+                GlobalAction::Partition { .. } => {
+                    unsupported_action("Partitions");
+                }
+                GlobalAction::Command { .. } | GlobalAction::CommandMode => {
+                    // No CLI subcommand runner (and no yt-dlp) in melba-tui.
+                    unsupported_action("CLI commands");
+                }
+                GlobalAction::NextTrack if ctx.status.state != State::Stop => {
+                    ctx.command(move |_, client| {
+                        client.next()?;
+                        Ok(())
+                    });
+                }
+                GlobalAction::PreviousTrack if ctx.status.state != State::Stop => {
+                    let rewind_to_start = ctx.config.rewind_to_start_sec;
+                    let elapsed_sec = ctx.status.elapsed.as_secs();
+                    ctx.command(move |_, client| {
+                        match rewind_to_start {
+                            Some(value) if elapsed_sec >= value => {
+                                client.seek_current(ValueChange::Set(0))?;
+                            }
+                            Some(_value) => {
+                                client.prev()?;
+                            }
+                            None => {
+                                client.prev()?;
+                            }
+                        }
+                        Ok(())
+                    });
+                }
+                GlobalAction::Stop if matches!(ctx.status.state, State::Play | State::Pause) => {
+                    ctx.command(move |_, client| {
+                        client.stop()?;
+                        Ok(())
+                    });
+                }
+                GlobalAction::ToggleRepeat => {
+                    let repeat = !ctx.status.repeat;
+                    ctx.command(move |_, client| {
+                        client.repeat(repeat)?;
+                        Ok(())
+                    });
+                }
+                GlobalAction::ToggleRandom => {
+                    let random = !ctx.status.random;
+                    ctx.command(move |_, client| {
+                        client.random(random)?;
+                        Ok(())
+                    });
+                }
+                GlobalAction::ToggleSingle => {
+                    let single = ctx.status.single;
+                    ctx.command(move |_, client| {
+                        if client.version() < Version::new(0, 21, 0) {
+                            client.single(single.cycle_skip_oneshot())?;
+                        } else {
+                            client.single(single.cycle())?;
+                        }
+                        Ok(())
+                    });
+                }
+                GlobalAction::ToggleConsume => {
+                    let consume = ctx.status.consume;
+                    ctx.command(move |_, client| {
+                        if client.version() < Version::new(0, 24, 0) {
+                            client.consume(consume.cycle_skip_oneshot())?;
+                        } else {
+                            client.consume(consume.cycle())?;
+                        }
+                        Ok(())
+                    });
+                }
+                GlobalAction::ToggleSingleOnOff => {
+                    let single = ctx.status.single;
+                    ctx.command(move |_, client| {
+                        client.single(single.cycle_skip_oneshot())?;
+                        Ok(())
+                    });
+                }
+                GlobalAction::ToggleConsumeOnOff => {
+                    let consume = ctx.status.consume;
+                    ctx.command(move |_, client| {
+                        client.consume(consume.cycle_skip_oneshot())?;
+                        Ok(())
+                    });
+                }
+                GlobalAction::TogglePause => {
+                    if matches!(ctx.status.state, State::Play | State::Pause) {
+                        ctx.command(move |_, client| {
+                            client.toggle_pause()?;
+                            Ok(())
+                        });
+                    } else {
+                        ctx.command(move |_, client| {
+                            client.play()?;
+                            Ok(())
+                        });
+                    }
+                }
+                GlobalAction::Pause => {
+                    if matches!(ctx.status.state, State::Play) {
+                        ctx.command(move |_, client| {
+                            client.pause(true)?;
+                            Ok(())
+                        });
+                    } else {
+                        crate::status_warn!("Can't pause when not playing");
+                    }
+                }
+                GlobalAction::Unpause => {
+                    if matches!(ctx.status.state, State::Pause) {
+                        ctx.command(move |_, client| {
+                            client.pause(false)?;
+                            Ok(())
+                        });
+                    } else {
+                        crate::status_warn!("Can't unpause when not paused");
+                    }
+                }
+                GlobalAction::VolumeUp => {
+                    let step = ctx.config.volume_step;
+                    ctx.command(move |_, client| {
+                        client.volume(ValueChange::Increase(step.into()))?;
+                        Ok(())
+                    });
+                }
+                GlobalAction::VolumeDown => {
+                    let step = ctx.config.volume_step;
+                    ctx.command(move |_, client| {
+                        client.volume(ValueChange::Decrease(step.into()))?;
+                        Ok(())
+                    });
+                }
+                GlobalAction::CrossfadeUp | GlobalAction::CrossfadeDown => {
+                    unsupported_action("Crossfade");
+                }
+                GlobalAction::SeekForward
+                    if matches!(ctx.status.state, State::Play | State::Pause) =>
+                {
+                    ctx.command(move |_, client| {
+                        client.seek_current(ValueChange::Increase(5))?;
+                        Ok(())
+                    });
+                }
+                GlobalAction::SeekBack
+                    if matches!(ctx.status.state, State::Play | State::Pause) =>
+                {
+                    ctx.command(move |_, client| {
+                        client.seek_current(ValueChange::Decrease(5))?;
+                        Ok(())
+                    });
+                }
+                GlobalAction::SeekToStart
+                    if matches!(ctx.status.state, State::Play | State::Pause) =>
+                {
+                    ctx.command(move |_, client| {
+                        client.seek_current(ValueChange::Set(0))?;
+                        Ok(())
+                    });
+                }
+                GlobalAction::Update => {
+                    unsupported_action("Updating the music database");
+                }
+                GlobalAction::Rescan => {
+                    unsupported_action("Rescanning the music database");
+                }
+                GlobalAction::NextTab => {
+                    self.change_tab(ctx.config.next_screen(&ctx.active_tab), ctx)?;
+                    ctx.render()?;
+                }
+                GlobalAction::PreviousTab => {
+                    self.change_tab(ctx.config.prev_screen(&ctx.active_tab), ctx)?;
+                    ctx.render()?;
+                }
+                GlobalAction::SwitchToTab(name) => {
+                    if ctx.config.tabs.names.contains(name) {
+                        self.change_tab(name.clone(), ctx)?;
+                        ctx.render()?;
+                    } else {
+                        crate::status_error!(
+                            "Tab with name '{}' does not exist. Check your configuration.",
+                            name
+                        );
+                    }
+                }
+                GlobalAction::NextTrack => {}
+                GlobalAction::PreviousTrack => {}
+                GlobalAction::Stop => {}
+                GlobalAction::SeekBack => {}
+                GlobalAction::SeekForward => {}
+                GlobalAction::SeekToStart => {}
+                GlobalAction::ExternalCommand { .. } => {
+                    unsupported_action("External commands");
+                }
+                GlobalAction::Quit => return Ok(KeyHandleResult::Quit),
+                GlobalAction::ShowHelp => {
+                    let modal = KeybindsModal::new(ctx);
+                    crate::modal!(ctx, modal);
+                }
+                GlobalAction::ShowOutputs => {
+                    unsupported_action("Outputs");
+                }
+                GlobalAction::ShowDecoders => {
+                    unsupported_action("Decoders");
+                }
+                GlobalAction::ShowCurrentSongInfo => {
+                    if let Some(current_song) = ctx.current_song() {
+                        crate::modal!(
+                            ctx,
+                            InfoListModal::builder()
+                                .items(SongCtx(current_song, ctx))
+                                .title("Song info")
+                                .column_widths(&[30, 70])
+                                .build()
+                        );
+                    } else {
+                        crate::status_info!("No song is currently playing");
+                    }
+                }
+                GlobalAction::AddRandom => {
+                    unsupported_action("Adding random songs");
+                }
+                GlobalAction::ShowDownloads => {
+                    unsupported_action("Downloads");
+                }
+            }
+        } else if let Some(action) = key.claim_common() {
+            match action {
+                CommonAction::Rate { current: true, .. } => {
+                    unsupported_action("Rating songs");
+                }
+                CommonAction::Save { current: true, .. } => {
+                    unsupported_action("Saving songs to a playlist");
+                }
+                _ => {}
+            }
+        }
+
+        Ok(KeyHandleResult::None)
+    }
+
+    pub fn handle_insert_mode(
+        &mut self,
+        action: Option<&mut ActionEvent>,
+        buf: &[crate::config::keys::Key],
+        ctx: &mut Ctx,
+    ) -> Result<()> {
+        if let Some(action) = action {
+            // We got some resolved keybind in insert mode. Currently only
+            // Confirm and Close are possible to be bound there so
+            // this is fine.
+            let kind = match action.claim_common() {
+                Some(CommonAction::Confirm) => InputResultEvent::Confirm,
+                Some(CommonAction::Close) => InputResultEvent::Cancel,
+                other => {
+                    log::error!(other:?; "Expected Confirm or Close action in insert mode");
+                    return Ok(());
+                }
+            };
+
+            if let Some(ref mut modal) = self.modals.last_mut() {
+                modal.handle_insert_mode(kind, ctx)?;
+            } else {
+                active_tab_call!(self, ctx, handle_insert_mode(kind, ctx))?;
+            }
+
+            ctx.input.normal_mode();
+        } else {
+            // Resolve each buffered key individually
+            for key in buf {
+                if let Some(kind) = ctx
+                    .input
+                    .handle_input(crate::ui::input::InputEvent::from_key_event(*key))
+                {
+                    if let Some(ref mut modal) = self.modals.last_mut() {
+                        modal.handle_insert_mode(kind, ctx)?;
+                    } else {
+                        active_tab_call!(self, ctx, handle_insert_mode(kind, ctx))?;
+                    }
+                }
+            }
+        }
+
+        ctx.render()?;
+        Ok(())
+    }
+
+    pub fn before_show(&mut self, area: Rect, ctx: &mut Ctx) -> Result<()> {
+        self.calc_areas(area, ctx);
+
+        self.layout.for_each_pane(
+            self.area,
+            &mut |pane, pane_area, _, _, _| {
+                match self.panes.get_mut(&pane.pane, ctx)? {
+                    Panes::TabContent => {
+                        active_tab_call!(self, ctx, before_show(pane_area, ctx))?;
+                    }
+                    mut pane_instance => {
+                        pane_call!(pane_instance, calculate_areas(pane_area, ctx))?;
+                        pane_call!(pane_instance, before_show(ctx))?;
+                    }
+                }
+                Ok(())
+            },
+            ctx,
+        )
+    }
+
+    pub fn on_ui_app_event(&mut self, event: UiAppEvent, ctx: &mut Ctx) -> Result<()> {
+        match event {
+            UiAppEvent::Modal(modal) => {
+                let existing_modal = modal.replacement_id().and_then(|id| {
+                    self.modals
+                        .iter_mut()
+                        .find(|m| m.replacement_id().as_ref().is_some_and(|m_id| *m_id == id))
+                });
+
+                if let Some(existing_modal) = existing_modal {
+                    *existing_modal = modal;
+                } else {
+                    self.modals.push(modal);
+                }
+
+                self.on_event(UiEvent::ModalOpened, ctx)?;
+                ctx.render()?;
+            }
+            UiAppEvent::PopConfigErrorModal => {
+                let original_len = self.modals.len();
+                self.modals.retain(|m| {
+                    m.replacement_id()
+                        .is_none_or(|id| id != crate::core::config_watcher::ERROR_CONFIG_MODAL_ID)
+                });
+                let new_len = self.modals.len();
+                if original_len != new_len {
+                    if new_len == 0 {
+                        self.on_event(UiEvent::ModalClosed, ctx)?;
+                    }
+                    ctx.render()?;
+                }
+            }
+            UiAppEvent::PopModal(id) => {
+                let original_len = self.modals.len();
+                self.modals.retain(|m| m.id() != id);
+                let new_len = self.modals.len();
+                if original_len != new_len {
+                    if new_len == 0 {
+                        self.on_event(UiEvent::ModalClosed, ctx)?;
+                    }
+                    ctx.render()?;
+                }
+            }
+            UiAppEvent::ChangeTab(tab_name) => {
+                self.change_tab(tab_name, ctx)?;
+                ctx.render()?;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn resize(&mut self, area: Rect, ctx: &Ctx) -> Result<()> {
+        log::trace!(area:?; "Terminal was resized");
+        self.calc_areas(area, ctx);
+
+        self.layout.for_each_pane(
+            self.area,
+            &mut |pane, pane_area, _, _, _| {
+                match self.panes.get_mut(&pane.pane, ctx)? {
+                    Panes::TabContent => {
+                        active_tab_call!(self, ctx, resize(pane_area, ctx))?;
+                    }
+                    mut pane_instance => {
+                        pane_call!(pane_instance, calculate_areas(pane_area, ctx))?;
+                        pane_call!(pane_instance, resize(pane_area, ctx))?;
+                    }
+                }
+                Ok(())
+            },
+            ctx,
+        )
+    }
+
+    pub fn on_event(&mut self, mut event: UiEvent, ctx: &mut Ctx) -> Result<()> {
+        match event {
+            UiEvent::Database => {
+                ctx.input.clear_all_buffers();
+                crate::status_warn!(
+                    "The music database has been updated. Some parts of the UI may have been reinitialized to prevent inconsistent behaviours."
+                );
+            }
+            UiEvent::ConfigChanged => {
+                // Call on_hide for all panes in the current tab and current
+                // layout because they might not be visible
+                // after the change
+                self.layout.for_each_pane(
+                    self.area,
+                    &mut |pane, _, _, _, _| {
+                        match self.panes.get_mut(&pane.pane, ctx)? {
+                            Panes::TabContent => {
+                                active_tab_call!(self, ctx, on_hide(ctx))?;
+                            }
+                            mut pane_instance => {
+                                pane_call!(pane_instance, on_hide(ctx))?;
+                            }
+                        }
+                        Ok(())
+                    },
+                    ctx,
+                )?;
+
+                self.layout = ctx.config.theme.layout.clone();
+                let new_active_tab = ctx
+                    .config
+                    .tabs
+                    .names
+                    .iter()
+                    .find(|tab| tab == &&ctx.active_tab)
+                    .or(ctx.config.tabs.names.first())
+                    .context("Expected at least one tab")?;
+
+                let mut old_other_panes = std::mem::take(&mut self.panes.others);
+                for (key, new_other_pane) in PaneContainer::init_other_panes(ctx) {
+                    let old = old_other_panes.remove(&key);
+                    self.panes.others.insert(key, old.unwrap_or(new_other_pane));
+                }
+                // We have to be careful about the order of operations here as
+                // they might cause a panic if done incorrectly
+                self.tabs = Self::init_tabs(ctx)?;
+                ctx.active_tab = new_active_tab.clone();
+                self.on_event(UiEvent::TabChanged(new_active_tab.clone()), ctx)?;
+
+                // Call before_show here, because we have "hidden" all the panes
+                // before and this will force them to
+                // reinitialize
+                self.before_show(self.area, ctx)?;
+            }
+            _ => {}
+        }
+
+        for pane_type in &ctx.config.active_panes {
+            let visible = self
+                .tabs
+                .get(&ctx.active_tab)
+                .is_some_and(|tab| tab.panes.panes_iter().any(|pane| pane.pane == *pane_type))
+                || self.layout.panes_iter().any(|pane| pane.pane == *pane_type);
+
+            match self.panes.get_mut(pane_type, ctx)? {
+                Panes::Queue(p) => p.on_event(&mut event, visible, ctx),
+                Panes::QueueHeader(p) => p.on_event(&mut event, visible, ctx),
+                Panes::ProgressBar(p) => p.on_event(&mut event, visible, ctx),
+                Panes::Header(p) => p.on_event(&mut event, visible, ctx),
+                Panes::Tabs(p) => p.on_event(&mut event, visible, ctx),
+                Panes::Others(p) => p.on_event(&mut event, visible, ctx),
+                // Property and the dummy TabContent pane do not need to receive
+                // events
+                Panes::Property(_) | Panes::TabContent => Ok(()),
+                // Empty pane is a noop, no events
+                Panes::Empty(_) => Ok(()),
+            }?;
+        }
+
+        for modal in &mut self.modals {
+            modal.on_event(&mut event, ctx)?;
+        }
+
+        Ok(())
+    }
+
+    pub(crate) fn on_command_finished(
+        &mut self,
+        id: &'static str,
+        pane: Option<crate::config::tabs::PaneType>,
+        mut data: crate::backend::QueryResult,
+        ctx: &mut Ctx,
+    ) -> Result<()> {
+        match pane {
+            Some(pane_type) => {
+                let visible =
+                    self.tabs.get(&ctx.active_tab).is_some_and(|tab| {
+                        tab.panes.panes_iter().any(|pane| pane.pane == pane_type)
+                    }) || self.layout.panes_iter().any(|pane| pane.pane == pane_type);
+
+                match self.panes.get_mut(&pane_type, ctx)? {
+                    Panes::Queue(p) => p.on_query_finished(id, data, visible, ctx),
+                    Panes::QueueHeader(p) => p.on_query_finished(id, data, visible, ctx),
+                    Panes::ProgressBar(p) => p.on_query_finished(id, data, visible, ctx),
+                    Panes::Header(p) => p.on_query_finished(id, data, visible, ctx),
+                    Panes::Tabs(p) => p.on_query_finished(id, data, visible, ctx),
+                    Panes::Others(p) => p.on_query_finished(id, data, visible, ctx),
+                    // Property and the dummy TabContent pane do not need to
+                    // receive command notifications
+                    Panes::Property(_) | Panes::TabContent => Ok(()),
+                    // Empty pane is a noop, no commands
+                    Panes::Empty(_) => Ok(()),
+                }?;
+            }
+            None => {
+                // Upstream routes unclaimed query results to all open modals;
+                // the Outputs/Decoders modal ids do not exist in melba-tui.
+                for modal in &mut self.modals {
+                    modal.on_query_finished(id, &mut data, ctx)?;
+                }
+            }
+        }
+
+        Ok(())
+    }
+}
+
+impl TryFrom<BackendEvent> for UiEvent {
+    type Error = ();
+
+    fn try_from(event: BackendEvent) -> Result<Self, ()> {
+        Ok(match event {
+            BackendEvent::Player => UiEvent::Player,
+            BackendEvent::Database => UiEvent::Database,
+            BackendEvent::StoredPlaylist => UiEvent::StoredPlaylist,
+            BackendEvent::Output => UiEvent::Output,
+            _ => return Err(()),
+        })
+    }
+}
+
+/// Central sink for keybind actions that have no Melba equivalent. Emits a
+/// warn status message so unsupported actions never panic and never silently
+/// no-op (plan: unsupported keybinds warn, they don't panic).
+pub(crate) fn unsupported_action(description: &str) {
+    crate::status_warn!("{description} is not available in melba-tui");
+}
+
 #[derive(Debug)]
-#[allow(dead_code)] // consumed by the Ui shell in tranche 3b
 pub enum KeyHandleResult {
     None,
     Quit,
@@ -107,7 +848,6 @@ impl Level {
 }
 
 impl Config {
-    #[allow(dead_code)] // consumed by the Ui shell in tranche 3b
     fn next_screen(&self, current_screen: &TabName) -> TabName {
         let names = &self.tabs.names;
         names
@@ -119,7 +859,6 @@ impl Config {
             .clone()
     }
 
-    #[allow(dead_code)]
     fn prev_screen(&self, current_screen: &TabName) -> TabName {
         let names = &self.tabs.names;
         self.tabs

@@ -594,6 +594,26 @@ pub enum LsInfoEntry {
     Playlist(Playlist),
 }
 
+/// Item to enqueue; shape from upstream `mpd_client_ext::Enqueue`. `Playlist`
+/// and `Find` have no Melba equivalent yet — the backend counts them as
+/// errors (they land only if Melba grows server playlists/DB search).
+#[derive(Debug, Clone)]
+#[allow(dead_code)]
+pub enum Enqueue {
+    File {
+        path: String,
+    },
+    Directory {
+        path: String,
+    },
+    Playlist {
+        name: String,
+    },
+    Find {
+        filter: Vec<(Tag, FilterKind, String)>,
+    },
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {

@@ -5,13 +5,12 @@ pub mod fixture;
 
 use std::collections::{HashMap, HashSet};
 
-use anyhow::Result;
-
 use crate::{
     config::tabs::PaneType,
-    model::{OnOffOneshot, QueuePosition, Song, State, Status, ValueChange, Volume},
+    model::{BackendEvent, OnOffOneshot, QueuePosition, Song, State, Status, ValueChange, Volume},
     shared::version::Version,
 };
+use anyhow::Result;
 
 pub use fixture::Fixture;
 
@@ -32,6 +31,18 @@ pub trait Backend {
     // --- reads ---
     fn get_status(&mut self) -> Result<Status>;
     fn get_current_song(&mut self) -> Result<Option<Song>>;
+    /// Upstream `get_status_and_current_song`; provided method so backends
+    /// only implement the two reads.
+    fn get_status_and_current_song(&mut self) -> Result<(Status, Option<Song>)> {
+        Ok((self.get_status()?, self.get_current_song()?))
+    }
+
+    /// Backend events accumulated since the last drain (the Melba
+    /// replacement for MPD idle events). The backend thread polls this after
+    /// every request and every timeout tick.
+    fn take_events(&mut self) -> Vec<BackendEvent> {
+        Vec::new()
+    }
     fn playlist_info(&mut self) -> Result<Option<Vec<Song>>>;
     fn lyrics(&mut self, song: &Song) -> Result<Option<String>> {
         let _ = song;
@@ -46,6 +57,9 @@ pub trait Backend {
     // --- transport ---
     fn play(&mut self) -> Result<()>;
     fn play_pos(&mut self, pos: usize) -> Result<()>;
+    /// MPD `playid` equivalent: play the queue entry with the given song id.
+    /// Unknown ids are a no-op `Ok(())`.
+    fn play_id(&mut self, id: u32) -> Result<()>;
     fn pause(&mut self, pause: bool) -> Result<()>;
     fn toggle_pause(&mut self) -> Result<()>;
     fn stop(&mut self) -> Result<()>;
@@ -71,6 +85,86 @@ pub trait Backend {
     fn play_next(&mut self, file: &str) -> Result<()>;
     fn clear_queue(&mut self) -> Result<()>;
     fn shuffle_queue(&mut self) -> Result<()>;
+
+    /// Play a queue entry by position, tolerating a stale index the way
+    /// upstream `play_position_safe` does (backend raced queue edits).
+    fn play_position_safe(&mut self, pos: usize) -> Result<()> {
+        if let Err(err) = self.play_pos(pos) {
+            log::warn!(error:? = err; "Failed to autoplay song");
+        }
+        Ok(())
+    }
+
+    /// Upstream `MpdClientExt::enqueue_multiple` adapted: `Enqueue::File` and
+    /// `Enqueue::Directory` map onto `add_to_queue`; `Enqueue::Playlist` and
+    /// `Enqueue::Find` have no Melba equivalent and count as errors.
+    fn enqueue_multiple(
+        &mut self,
+        mut items: Vec<crate::model::Enqueue>,
+        autoplay_idx: Option<usize>,
+        position: Option<crate::model::QueuePosition>,
+        replace: bool,
+    ) -> Result<()> {
+        use crate::model::{Enqueue, QueuePosition};
+
+        if items.is_empty() {
+            return Ok(());
+        }
+        let should_reverse = match position {
+            Some(QueuePosition::RelativeAdd(_)) => true,
+            Some(QueuePosition::RelativeSub(_)) => false,
+            Some(QueuePosition::Absolute(_)) => true,
+            None => false,
+        };
+
+        if should_reverse {
+            items.reverse();
+        }
+
+        if replace {
+            self.clear_queue()?;
+        }
+
+        let items_len = items.len();
+        let mut errors = 0;
+        for item in &items {
+            match item {
+                Enqueue::File { path } | Enqueue::Directory { path } => {
+                    if let Err(err) = self.add_to_queue(path, position) {
+                        log::error!(error:? = err; "Failed to add item to the queue");
+                        errors += 1;
+                    }
+                }
+                Enqueue::Playlist { .. } | Enqueue::Find { .. } => {
+                    log::warn!("Enqueueing playlists/find queries is not available in melba-tui");
+                    errors += 1;
+                }
+            }
+        }
+        if errors == 0 {
+            if items_len == 1 {
+                crate::status_info!("Added 1 item to the queue");
+            } else {
+                crate::status_info!("Added {items_len} items to the queue");
+            }
+        } else {
+            if items_len == 1 {
+                crate::status_info!("No items added to the queue, an error occurred");
+            } else {
+                crate::status_info!(
+                    "Added {} items to the queue, {} errors occurred",
+                    items_len.saturating_sub(errors),
+                    errors
+                );
+            }
+        }
+
+        if let Some(autoplay_idx) = autoplay_idx {
+            self.play_position_safe(autoplay_idx)?;
+        }
+
+        Ok(())
+    }
 }
 
 /// Result of an async backend query; counterpart of upstream `QueryResult`.
@@ -78,7 +172,13 @@ pub trait Backend {
 #[derive(Debug)]
 #[allow(dead_code)]
 pub enum QueryResult {
-    Status(Status),
+    /// Payload for `GLOBAL_STATUS_UPDATE`: status + current-song snapshot and
+    /// the backend event that triggered it (upstream `MpdQueryResult::Status`).
+    Status {
+        status: Status,
+        current_song: Option<Song>,
+        source_event: Option<BackendEvent>,
+    },
     Queue(Vec<Song>),
     CurrentSong(Option<Song>),
     Lyrics(Option<String>),
@@ -188,4 +288,76 @@ impl PreviewGroup {
     pub fn push(&mut self, item: ratatui::widgets::ListItem<'static>) {
         self.items.push(item);
     }
+}
+
+/// Upstream `MpdClientExt::resolve_and_enqueue` (a static helper that takes
+/// `&Ctx`): resolves `AddOpts` into a queue position + autoplay index and
+/// enqueues via `enqueue_multiple`.
+#[allow(dead_code)]
+pub(crate) fn resolve_and_enqueue(
+    ctx: &crate::ctx::Ctx,
+    items: Vec<crate::model::Enqueue>,
+    position: crate::config::keys::actions::Position,
+    autoplay: crate::config::keys::actions::AutoplayKind,
+    current_song_idx: Option<usize>,
+    hovered_song_idx: Option<usize>,
+) {
+    use crate::config::keys::actions::AddOpts;
+
+    let opts = AddOpts {
+        autoplay,
+        position,
+        all: false,
+        preserve_order: true,
+    };
+    let replace = matches!(position, crate::config::keys::actions::Position::Replace);
+    let (autoplay_idx, position) = match opts.autoplay_idx_and_queue_position(
+        &ctx.queue,
+        current_song_idx,
+        hovered_song_idx,
+    ) {
+        Ok(v) => v,
+        Err(err) => {
+            crate::status_warn!("{}", err);
+            return;
+        }
+    };
+
+    ctx.command(move |_, client| {
+        client.enqueue_multiple(items, autoplay_idx, position, replace)?;
+        Ok(())
+    });
+}
+
+/// Query ids for the periodic global updates (upstream
+/// `shared/mpd_query.rs`); sticker/outputs/external-command ids have no Melba
+/// equivalent and are omitted.
+pub const GLOBAL_STATUS_UPDATE: &str = "global_status_update";
+pub const GLOBAL_VOLUME_UPDATE: &str = "global_volume_update";
+pub const GLOBAL_QUEUE_UPDATE: &str = "global_queue_update";
+
+/// Upstream `run_status_update` scheduler callback: enqueues the global
+/// status query on the backend thread.
+pub(crate) fn run_status_update(
+    (_, client_tx): &(
+        crossbeam::channel::Sender<crate::AppEvent>,
+        crossbeam::channel::Sender<crate::shared::events::ClientRequest>,
+    ),
+) {
+    crate::try_skip!(
+        client_tx.send(BackendRequest::Query(BackendQuery {
+            id: GLOBAL_STATUS_UPDATE,
+            target: None,
+            replace_id: Some("status"),
+            callback: Box::new(move |client| {
+                let (status, current_song) = client.get_status_and_current_song()?;
+                Ok(QueryResult::Status {
+                    status,
+                    current_song,
+                    source_event: None,
+                })
+            }),
+        })),
+        "Failed to send status update query"
+    );
 }

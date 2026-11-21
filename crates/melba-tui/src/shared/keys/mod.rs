@@ -2,6 +2,7 @@
 // rmpc is BSD-3-Clause: (c) 2024 mierak and contributors; see licenses/LICENSE-rmpc.txt and PROVENANCE.md.
 mod action_event;
 mod actions;
+pub use actions::Actions;
 mod key_resolver;
 mod trie;
 

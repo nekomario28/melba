@@ -1,6 +1,6 @@
 // Derived from rmpc rmpc/src/ui/panes/queue_header.rs @ 3f5bb1e5d47ad16caff0f43960a9319e0d209a58.
 // rmpc is BSD-3-Clause: (c) 2024 mierak and contributors; see licenses/LICENSE-rmpc.txt and PROVENANCE.md.
-// Adapted: `rmpc_mpd` -> `crate::model`; `QueuePane::init` inlined (queue pane lands in 3b); MPD command-list sort -> per-swap `Backend::swap_in_queue`; sticker column resolves via `default`.
+// Adapted: `rmpc_mpd` -> `crate::model`; MPD command-list sort -> per-swap `Backend::swap_in_queue`; sticker column resolves via `default`.
 use std::{cmp::Ordering, collections::HashMap};
 
 use crate::model::Song;
@@ -20,7 +20,11 @@ use crate::{
         keys::ActionEvent,
         mouse_event::{MouseEvent, MouseEventKind},
     },
-    ui::{UiEvent, panes::Pane, song_ext::SongExt as _},
+    ui::{
+        UiEvent,
+        panes::{Pane, queue::QueuePane},
+        song_ext::SongExt as _,
+    },
 };
 
 #[derive(Debug)]
@@ -33,33 +37,13 @@ pub struct QueueHeaderPane {
 
 impl QueueHeaderPane {
     pub fn new(ctx: &Ctx) -> Self {
-        let (column_widths, column_formats) = Self::init(ctx);
+        let (column_widths, column_formats) = QueuePane::init(ctx);
         Self {
             area: Rect::default(),
             column_widths,
             column_formats,
             song: Song::default(),
         }
-    }
-
-    /// `QueuePane::init` upstream; moved here because the queue pane lands in
-    /// tranche 3b while the header needs the same column config now.
-    fn init(ctx: &Ctx) -> (Vec<Constraint>, Vec<Property<SongProperty>>) {
-        (
-            ctx.config
-                .theme
-                .song_table_format
-                .iter()
-                // This 0 is fine - song_table_format should never have the Ratio constraint
-                .map(|v| v.width.into_constraint(0))
-                .collect_vec(),
-            ctx.config
-                .theme
-                .song_table_format
-                .iter()
-                .map(|v| v.prop.clone())
-                .collect_vec(),
-        )
     }
 
     pub fn calculate_swaps<T>(evald: &[(u32, T)], ctx: &Ctx) -> Result<Vec<(usize, usize)>> {
@@ -235,7 +219,7 @@ impl Pane for QueueHeaderPane {
     fn on_event(&mut self, event: &mut UiEvent, _is_visible: bool, ctx: &Ctx) -> Result<()> {
         match event {
             UiEvent::ConfigChanged => {
-                let (column_widths, column_formats) = Self::init(ctx);
+                let (column_widths, column_formats) = QueuePane::init(ctx);
                 self.column_formats = column_formats;
                 self.column_widths = column_widths;
             }

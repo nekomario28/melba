@@ -2,7 +2,7 @@
 //! render through `TabScreen`/`SizedPaneOrSplit` + `PaneContainer` on
 //! ratatui's `TestBackend` without panicking, including degenerate sizes and
 //! unported pane types (`EmptyPane` fallback). Mirrors `Ui::render`'s
-//! dispatch (`TabContent` -> active tab screen), which lands with `Ui` in tranche 3b.
+//! dispatch (`TabContent` -> active tab screen).
 
 use std::{collections::HashMap, time::Duration};
 

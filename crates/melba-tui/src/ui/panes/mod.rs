@@ -1,6 +1,6 @@
 // Derived from rmpc rmpc/src/ui/panes/mod.rs @ 3f5bb1e5d47ad16caff0f43960a9319e0d209a58.
 // rmpc is BSD-3-Clause: (c) 2024 mierak and contributors; see licenses/LICENSE-rmpc.txt and PROVENANCE.md.
-// Adapted: subset `Panes`/`PaneContainer` (queue lands in 3b, browser/tag/art/lyrics in 4) -- unported pane types resolve to `EmptyPane`, warned once; `MpdQueryResult` -> `QueryResult`; sticker and ActiveOutputs/ActiveOutput properties resolve via `default` (no MPD sticker/output surfaces).
+// Adapted: subset `Panes`/`PaneContainer` (browser/tag/art/lyrics land in 4) -- unported pane types resolve to `EmptyPane`, warned once; `MpdQueryResult` -> `QueryResult`; sticker and ActiveOutputs/ActiveOutput properties resolve via `default` (no MPD sticker/output surfaces).
 use std::{
     collections::{HashMap, VecDeque},
     time::Duration,
@@ -11,6 +11,7 @@ use either::Either;
 use header::HeaderPane;
 use progress_bar::ProgressBarPane;
 use property::PropertyPane;
+use queue::QueuePane;
 use queue_header::QueueHeaderPane;
 use ratatui::{Frame, layout::Layout, prelude::Rect, style::Color, text::Span, widgets::Block};
 use strum::{Display, IntoDiscriminant};
@@ -50,12 +51,14 @@ pub mod empty;
 pub mod header;
 pub mod progress_bar;
 pub mod property;
+pub mod queue;
 pub mod queue_header;
 pub mod tabs;
 pub mod volume;
 
 #[derive(Debug, Display, strum::EnumDiscriminants)]
 pub enum Panes<'pane_ref, 'pane> {
+    Queue(&'pane_ref mut QueuePane),
     QueueHeader(&'pane_ref mut QueueHeaderPane),
     ProgressBar(&'pane_ref mut ProgressBarPane),
     Header(&'pane_ref mut HeaderPane),
@@ -72,6 +75,7 @@ impl<P: Pane + std::fmt::Debug> BoxedPane for P {}
 
 #[derive(Debug)]
 pub struct PaneContainer<'panes> {
+    pub queue: QueuePane,
     pub queue_header: QueueHeaderPane,
     pub progress_bar: ProgressBarPane,
     pub header: HeaderPane,
@@ -83,6 +87,7 @@ pub struct PaneContainer<'panes> {
 impl<'panes> PaneContainer<'panes> {
     pub fn new(ctx: &Ctx) -> Result<Self> {
         Ok(Self {
+            queue: QueuePane::new(ctx),
             queue_header: QueueHeaderPane::new(ctx),
             progress_bar: ProgressBarPane::new(),
             header: HeaderPane::new(),
@@ -111,8 +116,8 @@ impl<'panes> PaneContainer<'panes> {
     }
 
     /// Single resolution point from configured pane type to a pane
-    /// implementation. Pane types whose port has not landed yet (queue in
-    /// tranche 3b, browser/tag/search/art/lyrics in tranche 4) resolve to the
+    /// implementation. Pane types whose port has not landed yet (browser/tag/search/art/lyrics in
+    /// tranche 4) resolve to the
     /// `EmptyPane`, logged once per type.
     pub fn get_mut<'pane_ref, 'pane_type_ref: 'pane_ref>(
         &'pane_ref mut self,
@@ -120,6 +125,7 @@ impl<'panes> PaneContainer<'panes> {
         ctx: &Ctx,
     ) -> Result<Panes<'pane_ref, 'panes>> {
         match pane {
+            PaneType::Queue => Ok(Panes::Queue(&mut self.queue)),
             PaneType::QueueHeader() => Ok(Panes::QueueHeader(&mut self.queue_header)),
             PaneType::ProgressBar => Ok(Panes::ProgressBar(&mut self.progress_bar)),
             PaneType::Header => Ok(Panes::Header(&mut self.header)),
@@ -164,6 +170,7 @@ impl<'panes> PaneContainer<'panes> {
 macro_rules! pane_call {
     ($screen:ident, $fn:ident($($param:expr),+)) => {
         match &mut $screen {
+            Panes::Queue(s) => s.$fn($($param),+),
             Panes::QueueHeader(s) => s.$fn($($param),+),
             Panes::ProgressBar(s) => s.$fn($($param),+),
             Panes::Header(s) => s.$fn($($param),+),

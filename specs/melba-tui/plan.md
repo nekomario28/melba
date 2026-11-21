@@ -103,9 +103,9 @@ Local commits, unpublished until the slice-2 gates below all pass.
 | --- | --- | --- | --- |
 | 1 | 2.1a | landed `de22a02`, `0f5af7a` | config/theme engine, shared leaf utils, terminal, model/backend spine, license tooling |
 | 2 | 2.1b | landed `4613cc9` | events, ctx, input buffers, keys/resolver, scheduler, input/config_watcher, logging, clipboard, config_read |
-| 3a | 2.2 | landed (this commit) | render substrate: widgets (minus browser), `dir_or_song`, `ui/song_ext`, dirstack, `panes/mod` (Pane trait, property formatting, subset `Panes`/`PaneContainer`), empty/header/progress_bar/volume/tabs/property/queue_header panes, `tab_screen` |
-| 3b | 2.2 | next | interaction shell: modals (confirm/info/input/select/keybinds/info_list/menu), queue pane, full `Ui`, `core/event_loop`, Melba-side backend thread, interactive `main.rs`, TestBackend snapshots, PTY smoke, ledger guard |
-| 4 | 2.3 | after 3b | browser widget + `ui/browser`, tag browser, playlists, search, recently played, lyrics, album art + image facade (no ueberzug) + Melba-side image worker |
+| 3a | 2.2 | landed `7aa9e26` | render substrate: widgets (minus browser), `dir_or_song`, `ui/song_ext`, dirstack, `panes/mod` (Pane trait, property formatting, subset `Panes`/`PaneContainer`), empty/header/progress_bar/volume/tabs/property/queue_header panes, `tab_screen` |
+| 3b | 2.2 | landed (this commit) | interaction shell: modals (confirm/info/input/select/keybinds/info_list/menu), queue pane, full `Ui`, `core/event_loop`, Melba-side backend thread, interactive `main.rs`, TestBackend snapshots, PTY smoke, ledger guard |
+| 4 | 2.3 | next | browser widget + `ui/browser`, tag browser, playlists, search, recently played, lyrics, album art + image facade (no ueberzug) + Melba-side image worker |
 | — | 3 | after slice 2 | `Melbad` backend over D-Bus/MPRIS |
 | — | 4 | after 3 | MusicKit read boundary |
 | — | 5 | last | audit, notices, evidence, release inclusion |

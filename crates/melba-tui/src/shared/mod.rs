@@ -15,7 +15,6 @@ pub mod id;
 pub mod image;
 pub mod keys;
 pub mod logging;
-#[allow(unused_macros, unused_imports)] // consumers land with the UI tranche
 pub mod macros;
 pub mod mouse_event;
 pub mod paths;

@@ -1,69 +1,172 @@
-// melba-tui entry point — slice 2 foundation. The interactive UI is not wired
-// yet; this binary proves the config/model/backend spine end-to-end by
-// exercising the fixture backend. The ratatui shell lands in the next tranche.
-use anyhow::Result;
+// Derived from rmpc rmpc/src/main.rs @ 3f5bb1e5d47ad16caff0f43960a9319e0d209a58.
+// rmpc is BSD-3-Clause: (c) 2024 mierak and contributors; see licenses/LICENSE-rmpc.txt and PROVENANCE.md.
+// Adapted: MPD connect/IPC socket/remote verbs/cli_config removed; the
+// interactive shell runs on the `Backend` trait (fixture only for now,
+// `--backend melbad` keeps the slice-3 bail). Terminal setup/restore and the
+// panic hook come from `shared::terminal`.
+use std::io::IsTerminal as _;
+
+use anyhow::{Context as _, Result};
 use clap::Parser;
+use crossbeam::channel::unbounded;
 use melba_tui::{
+    AppEvent, Ctx,
     backend::{Backend, fixture::Fixture},
     config::{
         BackendKind, Config,
         cli::{Args, BackendKindArg, Command},
     },
-    model::State,
+    core::{self, scheduler::Scheduler},
+    shared::{
+        config_read::{self, ConfigReadError},
+        events::{ClientRequest, WorkRequest},
+        logging,
+        terminal::Terminal,
+    },
 };
 
 fn main() -> Result<()> {
-    let args = Args::parse();
+    let mut args = Args::parse();
+
+    let (worker_tx, worker_rx) = unbounded::<WorkRequest>();
+    let (client_tx, client_rx) = unbounded::<ClientRequest>();
+    let (event_tx, event_rx) = unbounded::<AppEvent>();
+    let _logger = logging::init(event_tx.clone()).expect("Logger to initialize");
+
+    match args.command {
+        Some(Command::DebugConfig) => {
+            let config = if args.clean {
+                Config::default()
+            } else {
+                match config_read::read_config_and_theme(&args) {
+                    Ok(result) => result.config,
+                    Err(err) => {
+                        eprintln!("Error: Failed to read config: {err}; showing defaults");
+                        Config::default()
+                    }
+                }
+            };
+            println!("{config:#?}");
+            return Ok(());
+        }
+        Some(Command::Config { .. } | Command::Theme) => {
+            // Bundled example config/theme are not shipped yet; keep the bail.
+            anyhow::bail!("config/theme printing is not available in melba-tui yet");
+        }
+        None => {}
+    }
 
     if args.version {
         println!("melba-tui {}", env!("CARGO_PKG_VERSION"));
         return Ok(());
     }
 
-    let config = if args.clean {
-        Config::default()
-    } else {
-        // Config file loading lands with the UI tranche; until then the
-        // fixture runs on built-in defaults.
-        Config::default()
-    };
-    config.validate()?;
-
-    match args.command {
-        Some(Command::DebugConfig) => {
-            println!("{config:#?}");
-            return Ok(());
-        }
-        Some(Command::Config { .. } | Command::Theme) => {
-            anyhow::bail!("config/theme printing arrives with the UI tranche");
-        }
-        None => {}
+    if !std::io::stdout().is_terminal() {
+        eprintln!("melba-tui is an interactive terminal UI and must be run on a TTY");
+        std::process::exit(1);
     }
 
-    let backend_kind = match args.backend.unwrap_or(BackendKindArg::Fixture) {
+    let config_read::ConfigResult {
+        config,
+        config_path,
+        theme_path,
+    } = config_read::read_config_and_theme(&args).unwrap_or_else(|err| {
+        if let ConfigReadError::ConfigNotFound = err {
+            // Config not being found is not considered an error.
+            // But the user should still be warned to setup
+            // their config file.
+            log::warn!("No config file was found. Using default values.");
+            log::warn!(target: "{status_bar}", "No config file was found. Using default values.");
+        } else {
+            eprintln!("Error: Failed to read config");
+            eprintln!("Caused by:");
+            eprintln!("  {err}");
+            eprintln!("Using the default values");
+            if let Err(err) = event_tx.send(AppEvent::InfoModal {
+                message: vec![
+                    "Error: Failed to read config".to_string(),
+                    "Caused by:".to_string(),
+                    format!("  {err}"),
+                    String::new(),
+                    "Using the default values".to_string(),
+                ],
+                replacement_id: Some(core::config_watcher::ERROR_CONFIG_MODAL_ID.into()),
+                title: None,
+                size: None,
+            }) {
+                log::error!("Failed to send info modal request: {err}");
+            }
+        }
+
+        config_read::ConfigResult {
+            config: Config::default_cli(&mut args),
+            config_path: None,
+            theme_path: None,
+        }
+    });
+
+    config.validate()?;
+
+    let backend_kind = args.backend.map_or(config.backend, |b| match b {
         BackendKindArg::Fixture => BackendKind::Fixture,
-        BackendKindArg::Melbad => {
+        BackendKindArg::Melbad => BackendKind::Melbad,
+    });
+
+    let mut backend: Box<dyn Backend + Send> = match backend_kind {
+        BackendKind::Fixture => Box::<Fixture>::default(),
+        BackendKind::Melbad => {
             anyhow::bail!("the melbad backend lands in slice 3; use --backend fixture")
         }
     };
-    let _ = backend_kind;
 
-    let mut backend = Fixture::default();
-    let status = backend.get_status()?;
-    let queue = backend.playlist_info()?.unwrap_or_default();
+    let tx_clone = event_tx.clone();
+    let ctx = Ctx::try_new(
+        backend.as_mut(),
+        config,
+        tx_clone,
+        worker_tx.clone(),
+        client_tx.clone(),
+        Scheduler::new((event_tx.clone(), client_tx.clone())),
+    )
+    .context("Failed to create app context")?;
 
-    println!("fixture backend: {:?}", status.state);
-    if status.state == State::Play
-        && let Some(song) = backend.get_current_song()?
-    {
-        let title = song
-            .metadata
-            .get("title")
-            .map(|t| t.join("/").into_owned())
-            .unwrap_or_default();
-        println!("now playing: {title}");
-    }
-    println!("queue: {} track(s)", queue.len());
+    core::backend_thread::init(backend, client_rx.clone(), event_tx.clone())?;
+
+    let _config_watcher_guard = if let Some(config_path) = config_path {
+        if ctx.config.enable_config_hot_reload {
+            log::debug!("Enabling config hot reload for '{}'", config_path.display());
+            Some(
+                core::config_watcher::init(config_path, theme_path, event_tx.clone()).inspect_err(
+                    |e| {
+                        log::warn!("Failed to initialize config watcher: {e}");
+                    },
+                ),
+            )
+        } else {
+            None
+        }
+    } else {
+        log::warn!("No config file was detected, not watching config for changes");
+        None
+    };
+
+    let enable_mouse = ctx.config.enable_mouse;
+    let enable_focus_events = ctx.config.enable_focus_events;
+    let terminal =
+        Terminal::setup(enable_mouse, enable_focus_events).context("Failed to setup terminal")?;
+    core::input::init(event_tx.clone())?;
+
+    let event_loop_handle = core::event_loop::init(ctx, event_rx, terminal)?;
+
+    log::info!("Application initialized successfully");
+
+    event_loop_handle.join().expect("event loop to not panic");
+
+    Terminal::restore(enable_mouse, enable_focus_events);
+
+    // Keep the work channel alive for the process lifetime; no worker
+    // consumes WorkRequests in this tranche (plan decision).
+    drop(worker_rx);
 
     Ok(())
 }

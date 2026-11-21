@@ -64,6 +64,18 @@ macro_rules! csi_move {
 
 pub(crate) use csi_move;
 
+macro_rules! modal {
+    ( $i:ident, $e:expr ) => {{
+        if let Err(err) = $i.app_event_sender
+            .send(crate::AppEvent::UiAppEvent(crate::ui::UiAppEvent::Modal(Box::new($e))))
+        {
+            log::error!("Failed to open a modal: {err}");
+            log::error!(target: "{status_bar}", "Failed to open a modal: {err}");
+        }
+    }};
+}
+
+pub(crate) use modal;
 pub(crate) use status_error;
 pub(crate) use status_info;
 pub(crate) use status_warn;

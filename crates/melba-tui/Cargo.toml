@@ -38,6 +38,7 @@ unicase = "2" # case-insensitive pane/property names in the theme schema
 unicode-segmentation = "1" # grapheme-aware text truncation in shared/ext
 unicode-width = "0.2" # input-buffer cursor/column math
 winnow = "0.7" # keybind sequence parser (keys/key.rs)
+textwrap = "0.16.4"
 
 [dev-dependencies]
 rstest = "0.26"

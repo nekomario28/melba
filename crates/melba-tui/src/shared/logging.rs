@@ -8,7 +8,7 @@ use flexi_logger::{FileSpec, FlexiLoggerError, LoggerHandle};
 use super::events::Level;
 use crate::AppEvent;
 
-pub(crate) fn init(tx: Sender<AppEvent>) -> Result<LoggerHandle, FlexiLoggerError> {
+pub fn init(tx: Sender<AppEvent>) -> Result<LoggerHandle, FlexiLoggerError> {
     #[cfg(debug_assertions)]
     return init_debug(tx);
     #[cfg(not(debug_assertions))]

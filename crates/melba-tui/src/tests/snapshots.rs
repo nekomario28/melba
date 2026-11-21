@@ -1,0 +1,237 @@
+//! Full-`Ui` render snapshots on ratatui's `TestBackend` with deterministic
+//! invented data (no fixture demo songs, no wall-clock values). Rewrite with
+//! `MELBA_TUI_UPDATE_SNAPSHOTS=1 cargo test snapshots`; otherwise the first
+//! differing row fails the test with a readable diff.
+
+use std::{collections::HashMap, path::PathBuf, time::Duration};
+
+use chrono::{DateTime, TimeZone, Utc};
+use rstest::rstest;
+
+use crate::{
+    ctx::Ctx,
+    model::{MetadataTag, Song, State, Status},
+    tests::fixtures::{ctx, terminal},
+    ui::{
+        Ui, UiAppEvent,
+        modals::{
+            confirm_modal::{Action, ConfirmModal},
+            keybinds::KeybindsModal,
+        },
+    },
+};
+
+#[allow(clippy::unwrap_used)]
+fn fixed_last_modified() -> DateTime<Utc> {
+    Utc.with_ymd_and_hms(2024, 5, 5, 5, 5, 5).unwrap()
+}
+
+fn invented_song(id: u32, title: &str, artist: &str, album: &str, track: &str) -> Song {
+    let metadata: HashMap<String, MetadataTag> = [
+        ("title", title),
+        ("artist", artist),
+        ("album", album),
+        ("track", track),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.to_owned(), MetadataTag::Single(v.to_owned())))
+    .collect();
+
+    Song {
+        id,
+        file: format!("library/{artist}/{album}/{track} - {title}.flac"),
+        duration: Some(Duration::from_secs(180 + u64::from(id) * 30)),
+        metadata,
+        last_modified: fixed_last_modified(),
+        added: Some(fixed_last_modified()),
+    }
+}
+
+fn invented_queue() -> Vec<Song> {
+    vec![
+        invented_song(11, "Aurora Lines", "Cassia", "Northern Fields", "01"),
+        invented_song(12, "Meadow Static", "Cassia", "Northern Fields", "02"),
+        invented_song(13, "Copper Veins", "The Quiet Meridian", "Low Tide", "03"),
+        invented_song(14, "Glass Meridian", "The Quiet Meridian", "Low Tide", "04"),
+        invented_song(
+            15,
+            "Paper Satellites",
+            "Vesper Alder",
+            "Late Arrivals",
+            "05",
+        ),
+    ]
+}
+
+fn fixed_status() -> Status {
+    Status {
+        volume: crate::model::Volume::new(42),
+        state: State::Play,
+        elapsed: Duration::from_secs(73),
+        duration: Duration::from_secs(210),
+        playlistlength: 5,
+        song: Some(0),
+        songid: Some(11),
+        ..Status::default()
+    }
+}
+
+fn seeded_ctx(mut ctx: Ctx) -> Ctx {
+    ctx.active_tab = ctx
+        .config
+        .tabs
+        .names
+        .first()
+        .expect("a default tab")
+        .clone();
+    ctx.set_queue(invented_queue());
+    ctx.status = fixed_status();
+    ctx.current_song = ctx.queue.first().cloned();
+    ctx
+}
+
+fn buffer_lines(terminal: &ratatui::Terminal<ratatui::backend::TestBackend>) -> Vec<String> {
+    terminal
+        .backend()
+        .buffer()
+        .content()
+        .chunks(terminal.backend().buffer().area().width as usize)
+        .map(|row| {
+            row.iter()
+                .map(|cell| cell.symbol())
+                .collect::<String>()
+                .trim_end()
+                .to_owned()
+        })
+        .collect()
+}
+
+fn snapshot_path(name: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("src/tests/snapshots")
+        .join(format!("{name}.txt"))
+}
+
+#[allow(clippy::unwrap_used)]
+fn assert_snapshot(name: &str, actual: &[String]) {
+    let path = snapshot_path(name);
+    if std::env::var("MELBA_TUI_UPDATE_SNAPSHOTS").is_ok() {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, actual.join("\n") + "\n").unwrap();
+        return;
+    }
+
+    let expected = std::fs::read_to_string(&path).unwrap_or_else(|_| {
+        panic!("missing snapshot {path:?}; run with MELBA_TUI_UPDATE_SNAPSHOTS=1")
+    });
+    let expected_lines: Vec<&str> = expected.lines().collect();
+
+    if expected_lines != actual {
+        let first_diff = expected_lines
+            .iter()
+            .zip(actual.iter())
+            .enumerate()
+            .find(|(_, (e, a))| e != a)
+            .map_or_else(
+                || {
+                    format!(
+                        "line counts differ: expected {} got {}",
+                        expected_lines.len(),
+                        actual.len()
+                    )
+                },
+                |(i, (e, a))| format!("row {i}: expected {e:?} got {a:?}"),
+            );
+        panic!("snapshot {name} mismatch: {first_diff}");
+    }
+}
+
+fn render_ui(
+    ui: &mut Ui,
+    ctx: &mut Ctx,
+    terminal: &mut ratatui::Terminal<ratatui::backend::TestBackend>,
+) -> Vec<String> {
+    let size = terminal.backend().buffer().area();
+    ui.before_show(*size, ctx).expect("before_show");
+    terminal
+        .draw(|frame| ui.render(frame, ctx).expect("render"))
+        .expect("draw");
+    buffer_lines(terminal)
+}
+
+#[rstest]
+fn default_tab_120x40(ctx: Ctx, terminal: ratatui::Terminal<ratatui::backend::TestBackend>) {
+    let mut ctx = seeded_ctx(ctx);
+    let mut terminal = terminal;
+    terminal.backend_mut().resize(120, 40);
+    let mut ui = Ui::new(&ctx).expect("ui");
+    let lines = render_ui(&mut ui, &mut ctx, &mut terminal);
+    assert_snapshot("default_tab_120x40", &lines);
+}
+
+#[rstest]
+fn default_tab_80x24(ctx: Ctx, terminal: ratatui::Terminal<ratatui::backend::TestBackend>) {
+    let mut ctx = seeded_ctx(ctx);
+    let mut terminal = terminal;
+    terminal.backend_mut().resize(80, 24);
+    let mut ui = Ui::new(&ctx).expect("ui");
+    let lines = render_ui(&mut ui, &mut ctx, &mut terminal);
+    assert_snapshot("default_tab_80x24", &lines);
+}
+
+#[rstest]
+fn keybinds_modal_120x40(ctx: Ctx, terminal: ratatui::Terminal<ratatui::backend::TestBackend>) {
+    let mut ctx = seeded_ctx(ctx);
+    let mut terminal = terminal;
+    terminal.backend_mut().resize(120, 40);
+    let mut ui = Ui::new(&ctx).expect("ui");
+    ui.on_ui_app_event(
+        UiAppEvent::Modal(Box::new(KeybindsModal::new(&mut ctx))),
+        &mut ctx,
+    )
+    .expect("keybinds modal");
+    let lines = render_ui(&mut ui, &mut ctx, &mut terminal);
+    assert_snapshot("keybinds_modal_120x40", &lines);
+}
+
+#[rstest]
+fn confirm_clear_modal_120x40(
+    ctx: Ctx,
+    terminal: ratatui::Terminal<ratatui::backend::TestBackend>,
+) {
+    let mut ctx = seeded_ctx(ctx);
+    let mut terminal = terminal;
+    terminal.backend_mut().resize(120, 40);
+    let mut ui = Ui::new(&ctx).expect("ui");
+    ui.on_ui_app_event(
+        UiAppEvent::Modal(Box::new(
+            ConfirmModal::builder()
+                .ctx(&ctx)
+                .message(vec![
+                    "Are you sure you want to clear the queue?",
+                    "This action cannot be undone.",
+                ])
+                .action(Action::Single {
+                    on_confirm: Box::new(|_ctx| Ok(())),
+                    confirm_label: Some("Clear"),
+                    cancel_label: None,
+                })
+                .size((45, 6))
+                .build(),
+        )),
+        &mut ctx,
+    )
+    .expect("confirm modal");
+    let lines = render_ui(&mut ui, &mut ctx, &mut terminal);
+    assert_snapshot("confirm_clear_modal_120x40", &lines);
+}
+
+#[rstest]
+fn tiny_20x5(ctx: Ctx, terminal: ratatui::Terminal<ratatui::backend::TestBackend>) {
+    let mut ctx = seeded_ctx(ctx);
+    let mut terminal = terminal;
+    terminal.backend_mut().resize(20, 5);
+    let mut ui = Ui::new(&ctx).expect("ui");
+    let lines = render_ui(&mut ui, &mut ctx, &mut terminal);
+    assert_snapshot("tiny_20x5", &lines);
+}
