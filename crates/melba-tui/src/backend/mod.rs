@@ -64,6 +64,9 @@ pub trait Backend {
     // --- queue ---
     fn delete_from_queue(&mut self, songs: Vec<u32>) -> Result<()>;
     fn move_in_queue(&mut self, from: usize, to: usize) -> Result<()>;
+    /// MPD `swap` semantics: exchange the songs at two queue positions.
+    /// Out-of-range positions are a no-op `Ok(())`, like `move_in_queue`.
+    fn swap_in_queue(&mut self, a: usize, b: usize) -> Result<()>;
     fn add_to_queue(&mut self, file: &str, position: Option<QueuePosition>) -> Result<()>;
     fn play_next(&mut self, file: &str) -> Result<()>;
     fn clear_queue(&mut self) -> Result<()>;
@@ -160,5 +163,29 @@ pub fn state_from_str(s: &str) -> State {
         "Playing" => State::Play,
         "Paused" => State::Pause,
         _ => State::Stop,
+    }
+}
+
+/// Grouped list items for song/file previews; counterpart of upstream
+/// `rmpc/src/shared/mpd_query.rs::PreviewGroup`.
+#[derive(Debug, Clone, Default)]
+#[allow(dead_code)]
+pub struct PreviewGroup {
+    pub name: Option<&'static str>,
+    pub items: Vec<ratatui::widgets::ListItem<'static>>,
+    pub header_style: Option<ratatui::style::Style>,
+}
+
+impl PreviewGroup {
+    pub fn new(name: Option<&'static str>, header_style: Option<ratatui::style::Style>) -> Self {
+        Self {
+            name,
+            items: Vec::new(),
+            header_style,
+        }
+    }
+
+    pub fn push(&mut self, item: ratatui::widgets::ListItem<'static>) {
+        self.items.push(item);
     }
 }

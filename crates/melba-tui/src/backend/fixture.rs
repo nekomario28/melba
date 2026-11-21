@@ -192,6 +192,14 @@ impl Default for Fixture {
 }
 
 impl Fixture {
+    #[cfg(test)]
+    pub(crate) fn with_queue(queue: Vec<Song>) -> Self {
+        Self {
+            queue,
+            ..Default::default()
+        }
+    }
+
     fn elapsed(&self) -> Duration {
         match self.state {
             State::Play => self.started_at.map_or(self.paused_elapsed, |t| t.elapsed()),
@@ -424,6 +432,14 @@ impl Backend for Fixture {
         if from < self.queue.len() && to < self.queue.len() {
             let song = self.queue.remove(from);
             self.queue.insert(to, song);
+            self.bump();
+        }
+        Ok(())
+    }
+
+    fn swap_in_queue(&mut self, a: usize, b: usize) -> Result<()> {
+        if a < self.queue.len() && b < self.queue.len() {
+            self.queue.swap(a, b);
             self.bump();
         }
         Ok(())

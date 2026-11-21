@@ -92,9 +92,43 @@ pane tied to its own log plumbing; may return later).
 5. **Audit + release.** packaging/licenses.py third graph (registered and
    regenerating real bundles as of tranche 1; `about.toml` policy passes on
    the melba-tui graph as measured) + BSD/MIT-tabs notices in the bundle,
-   synthetic-data screenshots,
    synthetic-data screenshots, PTY/restore/resize/leak/resource evidence,
    gates rerun; only then any packaging/release inclusion.
+
+## Tranche ledger (slice 2 execution)
+
+Local commits, unpublished until the slice-2 gates below all pass.
+
+| Tranche | Plan step | State | Content |
+| --- | --- | --- | --- |
+| 1 | 2.1a | landed `de22a02`, `0f5af7a` | config/theme engine, shared leaf utils, terminal, model/backend spine, license tooling |
+| 2 | 2.1b | landed `4613cc9` | events, ctx, input buffers, keys/resolver, scheduler, input/config_watcher, logging, clipboard, config_read |
+| 3a | 2.2 | landed (this commit) | render substrate: widgets (minus browser), `dir_or_song`, `ui/song_ext`, dirstack, `panes/mod` (Pane trait, property formatting, subset `Panes`/`PaneContainer`), empty/header/progress_bar/volume/tabs/property/queue_header panes, `tab_screen` |
+| 3b | 2.2 | next | interaction shell: modals (confirm/info/input/select/keybinds/info_list/menu), queue pane, full `Ui`, `core/event_loop`, Melba-side backend thread, interactive `main.rs`, TestBackend snapshots, PTY smoke, ledger guard |
+| 4 | 2.3 | after 3b | browser widget + `ui/browser`, tag browser, playlists, search, recently played, lyrics, album art + image facade (no ueberzug) + Melba-side image worker |
+| — | 3 | after slice 2 | `Melbad` backend over D-Bus/MPRIS |
+| — | 4 | after 3 | MusicKit read boundary |
+| — | 5 | last | audit, notices, evidence, release inclusion |
+
+Decisions fixed for tranches 3–4:
+
+- Pane types whose port has not landed resolve to `EmptyPane` (logged once),
+  so the upstream default tab layout loads and renders without panicking.
+- Actions without a Melba equivalent (stickers/rating/like, add-random,
+  outputs, decoders, downloads, partitions, DB update/rescan, server
+  playlist save/load, external commands) keep parsing from config and show
+  a `status_warn` "not available in melba-tui" message — never a panic,
+  never a silent no-op.
+- `core/command.rs` (external process execution) and `core/work.rs`
+  (yt-dlp/lrc worker) stay out per the #103 security reduction. Tranche 3
+  keeps the `WorkRequest` receiver alive without a worker; tranche 4 adds a
+  Melba-side image worker for album art only.
+- The client thread is Melba-side code (`core/backend_thread.rs`); upstream
+  `core/client.rs` is excluded. Backend push events come from
+  `Backend::take_events()` drained after each request and on a tick.
+- tmux hooks, IPC socket, lyrics watcher stay unwired.
+- CI TUI clippy moves to `-D warnings` once lib dead-code warnings reach
+  zero (expected at the end of tranche 4).
 
 ## License and provenance mechanics (every code PR)
 

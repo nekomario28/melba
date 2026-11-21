@@ -1205,6 +1205,7 @@ dependencies = [
  "crossbeam",
  "crossterm",
  "derive_more",
+ "either",
  "enum-map",
  "flexi_logger",
  "image",

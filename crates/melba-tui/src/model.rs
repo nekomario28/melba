@@ -563,6 +563,37 @@ pub enum BackendEvent {
     Mount,
 }
 
+/// Directory entry as returned by `lsinfo`-style catalog reads; field shape
+/// from upstream `rmpc_mpd::commands::lsinfo`. `LsInfo`/`LsInfoEntry` exist so
+/// ported `dir_or_song`/browser code keeps its upstream types.
+#[derive(Debug, Default, PartialEq, Eq)]
+#[allow(dead_code)]
+pub struct Dir {
+    /// Last segment of the path, the dir name
+    pub name: String,
+    /// full path from the catalog root
+    pub full_path: String,
+    pub last_modified: DateTime<Utc>,
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+#[allow(dead_code)]
+pub struct Playlist {
+    /// Last segment of the path, the playlist name
+    pub name: String,
+    /// full path from the catalog root
+    pub full_path: String,
+    pub last_modified: DateTime<Utc>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+#[allow(dead_code)]
+pub enum LsInfoEntry {
+    Dir(Dir),
+    File(Song),
+    Playlist(Playlist),
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
