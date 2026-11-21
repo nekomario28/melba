@@ -1,0 +1,216 @@
+// Derived from rmpc rmpc/src/ctx.rs @ 3f5bb1e5d47ad16caff0f43960a9319e0d209a58.
+// rmpc is BSD-3-Clause: (c) 2024 mierak and contributors; see licenses/LICENSE-rmpc.txt and PROVENANCE.md.
+// Adapted: `Client`/MPD APIs -> `&mut dyn crate::backend::Backend`;
+// stickers, partitions/outputs, local-lrc index and yt-dlp manager removed
+// (excluded scope). `ctx.command` closures keep the upstream
+// (Sender<AppEvent>, client) signature so ported call sites stay verbatim.
+use std::{
+    cell::Cell,
+    collections::HashSet,
+    ops::AddAssign,
+    time::{Duration, Instant},
+};
+
+use anyhow::{Context, Result, bail};
+use bon::bon;
+use crossbeam::channel::{SendError, Sender, bounded};
+
+use crate::{
+    AppEvent, BackendCommand, BackendQuery, BackendQuerySync, QueryResult, WorkRequest,
+    backend::Backend,
+    config::{
+        Config,
+        tabs::{PaneType, TabName},
+    },
+    core::scheduler::{Scheduler, time_provider::DefaultTimeProvider},
+    model::{Song, State, Status},
+    shared::{events::ClientRequest, keys::KeyResolver, ring_vec::RingVec, version::Version},
+    ui::{StatusMessage, input::InputManager},
+};
+
+#[derive(derive_more::Debug)]
+pub struct Ctx {
+    pub(crate) backend_version: Version,
+    pub(crate) config: std::sync::Arc<Config>,
+    pub(crate) status: Status,
+    #[cfg(test)]
+    pub(crate) current_song: Option<Song>,
+    #[cfg(not(test))]
+    current_song: Option<Song>,
+    pub(crate) queue: Vec<Song>,
+    pub(crate) active_tab: TabName,
+    /// Backend-reported capability names (fixture: empty; melbad fills it).
+    pub(crate) supported_commands: HashSet<String>,
+    pub(crate) db_update_start: Option<Instant>,
+    #[debug(skip)]
+    pub(crate) app_event_sender: Sender<AppEvent>,
+    #[debug(skip)]
+    pub(crate) work_sender: Sender<WorkRequest>,
+    #[debug(skip)]
+    pub(crate) client_request_sender: Sender<ClientRequest>,
+    pub(crate) needs_render: Cell<bool>,
+    pub(crate) rendered_frames: u64,
+    #[debug(skip)]
+    pub(crate) scheduler: Scheduler<(Sender<AppEvent>, Sender<ClientRequest>), DefaultTimeProvider>,
+    pub(crate) messages: RingVec<10, StatusMessage>,
+    pub(crate) last_status_update: Instant,
+    pub(crate) song_played: Option<Duration>,
+    pub(crate) input: InputManager,
+    pub(crate) key_resolver: KeyResolver,
+    pub(crate) cached_queue_time_total: Duration,
+}
+
+#[bon]
+impl Ctx {
+    pub(crate) fn try_new(
+        client: &mut dyn Backend,
+        config: Config,
+        app_event_sender: Sender<AppEvent>,
+        work_sender: Sender<WorkRequest>,
+        client_request_sender: Sender<ClientRequest>,
+        mut scheduler: Scheduler<(Sender<AppEvent>, Sender<ClientRequest>), DefaultTimeProvider>,
+    ) -> Result<Self> {
+        let supported_commands: HashSet<String> = client.supported_commands();
+
+        let status = client.get_status()?;
+        let queue = client.playlist_info()?.unwrap_or_default();
+        let current_song = client.get_current_song()?;
+        let cached_queue_time_total = queue.iter().filter_map(|s| s.duration).sum();
+
+        log::trace!(config:? = config; "Resolved config");
+
+        let key_resolver = KeyResolver::new(&config);
+
+        let active_tab = config
+            .tabs
+            .names
+            .first()
+            .context("Expected at least one tab")?
+            .clone();
+        scheduler.start();
+        Ok(Self {
+            backend_version: client.version(),
+            config: std::sync::Arc::new(config),
+            status,
+            queue,
+            current_song,
+            active_tab,
+            supported_commands,
+            db_update_start: None,
+            app_event_sender,
+            work_sender,
+            scheduler,
+            client_request_sender,
+            needs_render: Cell::new(false),
+            rendered_frames: 0,
+            messages: RingVec::default(),
+            song_played: None,
+            last_status_update: Instant::now(),
+            input: InputManager::default(),
+            key_resolver,
+            cached_queue_time_total,
+        })
+    }
+
+    // TODO: Error comes from crossebeam, try to remove later if it gets solved
+    // upstream
+    #[allow(clippy::result_large_err)]
+    pub(crate) fn render(&self) -> Result<(), SendError<AppEvent>> {
+        if self.needs_render.get() {
+            return Ok(());
+        }
+
+        self.needs_render.replace(true);
+        self.app_event_sender.send(AppEvent::RequestRender)
+    }
+
+    pub(crate) fn finish_frame(&mut self) {
+        self.needs_render.replace(false);
+        self.rendered_frames.add_assign(1);
+    }
+
+    pub(crate) fn query_sync<T: Send + Sync + 'static>(
+        &self,
+        on_done: impl FnOnce(&mut dyn Backend) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        let (tx, rx) = bounded(1);
+        let query = BackendQuerySync {
+            callback: Box::new(|client| Ok(QueryResult::Any(Box::new((on_done)(client)?)))),
+            tx,
+        };
+
+        if let Err(err) = self
+            .client_request_sender
+            .send(ClientRequest::QuerySync(query))
+        {
+            log::error!(error:? = err; "Failed to send query request");
+            bail!("Failed to send sync query request");
+        }
+
+        if let QueryResult::Any(any) = rx.recv()? {
+            if let Ok(val) = any.downcast::<T>() {
+                return Ok(*val);
+            }
+            bail!("Received unknown type answer for sync query request");
+        }
+
+        bail!("Received unknown QueryResult for sync query request");
+    }
+
+    #[builder(finish_fn(name = query))]
+    pub(crate) fn query(
+        &self,
+        #[builder(finish_fn)] on_done: impl FnOnce(&mut dyn Backend) -> Result<QueryResult>
+        + Send
+        + 'static,
+        id: &'static str,
+        target: Option<PaneType>,
+        replace_id: Option<&'static str>,
+    ) {
+        let query = BackendQuery {
+            id,
+            target,
+            replace_id,
+            callback: Box::new(on_done),
+        };
+        if let Err(err) = self.client_request_sender.send(ClientRequest::Query(query)) {
+            log::error!(error:? = err; "Failed to send query request");
+        }
+    }
+
+    /// Upstream closure signature preserved: panes write
+    /// `ctx.command(|_app_event_sender, client| ...)`.
+    pub(crate) fn command(
+        &self,
+        callback: impl FnOnce(&Sender<AppEvent>, &mut dyn Backend) -> Result<()> + Send + 'static,
+    ) {
+        let app_event_sender = self.app_event_sender.clone();
+        let command = BackendCommand {
+            callback: Box::new(move |client| callback(&app_event_sender, client)),
+        };
+        if let Err(err) = self
+            .client_request_sender
+            .send(ClientRequest::Command(command))
+        {
+            log::error!(error:? = err; "Failed to send command request");
+        }
+    }
+
+    pub(crate) fn set_current_song(&mut self, song: Option<Song>) {
+        self.current_song = song;
+    }
+
+    pub(crate) fn current_song(&self) -> Option<&Song> {
+        if self.status.state == State::Stop {
+            return None;
+        }
+        self.current_song.as_ref()
+    }
+
+    pub(crate) fn current_song_index(&self) -> Option<usize> {
+        if self.status.state == State::Stop {
+            return None;
+        }
+        self.status.song
+    }
+}

@@ -21,17 +21,21 @@ derive_more = { version = "2", features = ["into_iterator", "into", "as_ref", "d
 enum-map = "2" # KeyConfig's per-input-mode action maps
 image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png"] } # album-art decode/encode helpers
 itertools = "0.14"
+flexi_logger = "0.31" # file logger + status-bar writer (shared/logging.rs)
+notify-debouncer-full = "0.7" # config/theme hot reload (core/config_watcher.rs)
 log = { version = "0.4", features = ["kv"] }
 parking_lot = "0.12" # tty reader/writer locks
 ratatui = { version = "0.30", features = ["all-widgets"] }
 ron = "0.10" # rmpc-compatible config/theme file format
 rustix = { version = "1", features = ["termios", "fs", "stdio", "process"] } # tty fd handling
+serde_path_to_error = "0.1" # path context in RON config parse errors
 serde = { version = "1", features = ["derive", "rc"] }
 serde_with = "3" # theme RON field adapters (durations, styles)
 strum = { version = "0.27", features = ["derive"] }
 thiserror = "2"
 unicase = "2" # case-insensitive pane/property names in the theme schema
 unicode-segmentation = "1" # grapheme-aware text truncation in shared/ext
+unicode-width = "0.2" # input-buffer cursor/column math
 winnow = "0.7" # keybind sequence parser (keys/key.rs)
 
 [dev-dependencies]

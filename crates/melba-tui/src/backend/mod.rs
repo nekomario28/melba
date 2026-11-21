@@ -3,7 +3,7 @@
 //! implementation; `Melbad` (D-Bus/MPRIS) lands in slice 3.
 pub mod fixture;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use anyhow::Result;
 
@@ -22,6 +22,12 @@ pub use fixture::Fixture;
 pub trait Backend {
     /// Protocol-ish version string used by panes that gate features on it.
     fn version(&self) -> Version;
+
+    /// Capability names the backend advertises (MPD `commands` equivalent).
+    /// Fixture reports an empty set; melbad fills it in slice 3.
+    fn supported_commands(&self) -> HashSet<String> {
+        HashSet::new()
+    }
 
     // --- reads ---
     fn get_status(&mut self) -> Result<Status>;
