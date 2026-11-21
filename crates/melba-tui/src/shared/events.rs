@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use super::mouse_event::MouseEvent;
 use crate::{
     backend::QueryResult,
-    config::{Config, Size, cli::Command, keys::Key, tabs::PaneType, theme::UiConfig},
+    config::{Config, Size, keys::Key, tabs::PaneType, theme::UiConfig},
     shared::keys::ActionEvent,
     ui::{UiAppEvent, UiEvent},
 };
@@ -23,24 +23,14 @@ pub use crate::backend::BackendRequest;
 #[allow(unused)]
 pub type ClientRequest = BackendRequest;
 
-/// Worker-thread request; counterpart of upstream `WorkRequest` minus the
-/// excluded subsystems (local lrc index, yt-dlp). Image-resize work returns
-/// with the facade in tranche 4.
-#[allow(unused)]
+/// Worker-thread request; upstream `WorkRequest` minus the excluded
+/// subsystems (local lrc index, yt-dlp, MPD `Command`, external album-art
+/// loaders). `ResizeImage` runs image decode/resize/encode off the UI thread
+/// for the album-art facade.
 pub enum WorkRequest {
-    Command(Command),
-    LoadAlbumArt {
-        file: String,
-        loader: std::sync::Arc<Vec<String>>,
-    },
-}
-
-#[derive(Debug)]
-pub enum LoadAlbumArtResult {
-    Loaded { file: String, data: Vec<u8> },
-    DisplayDefault { file: String },
-    Fallback { file: String },
-    Failure { file: String, message: String },
+    ResizeImage(
+        Box<dyn FnOnce() -> anyhow::Result<crate::ui::image::facade::EncodeData> + Send + Sync>,
+    ),
 }
 
 #[derive(Debug)]
@@ -51,8 +41,8 @@ pub enum WorkDone {
         target: Option<PaneType>,
         data: QueryResult,
     },
-    AlbumArtLoaded {
-        result: LoadAlbumArtResult,
+    ImageResized {
+        data: anyhow::Result<crate::ui::image::facade::EncodeData>,
     },
     None,
 }

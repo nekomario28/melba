@@ -34,8 +34,6 @@ pub struct Terminal {
     kitty_keyboard_protocol: bool,
     kitty_graphics: LazyLock<bool>,
     pub sixel: LazyLock<bool>,
-    ueberzug_x11: LazyLock<bool>,
-    ueberzug_wayland: LazyLock<bool>,
     pub resolved_backend: OnceLock<ImageMethod>,
     zellij: bool,
 }
@@ -65,17 +63,12 @@ impl Terminal {
         });
         let resolved_backend = OnceLock::new();
 
-        let ueberzug_x11: LazyLock<bool> = LazyLock::new(features::detect_ueberzug_x11);
-        let ueberzug_wayland: LazyLock<bool> = LazyLock::new(features::detect_ueberzug_wayland);
-
         Terminal {
             tty: Tty::new(),
             emulator,
             kitty_keyboard_protocol,
             kitty_graphics,
             sixel,
-            ueberzug_x11,
-            ueberzug_wayland,
             zellij,
             resolved_backend,
         }
@@ -93,14 +86,6 @@ impl Terminal {
         self.emulator
     }
 
-    pub fn ueberzug_x11(&self) -> bool {
-        *self.ueberzug_x11
-    }
-
-    pub fn ueberzug_wayland(&self) -> bool {
-        *self.ueberzug_wayland
-    }
-
     pub fn keyboard_protocol_kitty(&self) -> bool {
         self.kitty_keyboard_protocol
     }
@@ -111,17 +96,10 @@ impl Terminal {
 
     pub fn resolve_image_backend(&self, requested_backend: ImageMethodFile) -> ImageMethod {
         let result = match requested_backend {
-            ImageMethodFile::UeberzugWayland if self.ueberzug_wayland() => {
-                ImageMethod::UeberzugWayland
-            }
-            ImageMethodFile::UeberzugWayland => {
-                log::warn!("UeberzugWayland requested but not supported, falling back to Block");
-                ImageMethod::Block
-            }
-            ImageMethodFile::UeberzugX11 if self.ueberzug_x11() => ImageMethod::UeberzugX11,
-            ImageMethodFile::UeberzugX11 => {
-                log::warn!("UeberzugX11 requested but not supported, falling back to Block");
-                ImageMethod::Block
+            // Ueberzug is excluded scope; the file variants are dropped at
+            // conversion with a compat warning so they cannot reach here.
+            ImageMethodFile::UeberzugWayland | ImageMethodFile::UeberzugX11 => {
+                self.autodetect_image_backend().into()
             }
             ImageMethodFile::Iterm2 => ImageMethod::Iterm2,
             ImageMethodFile::Kitty => ImageMethod::Kitty,
@@ -166,13 +144,6 @@ impl Terminal {
             _ => all_backends.retain(|b| !matches!(b, B::Iterm2)),
         }
 
-        // Ueberzugpp should be tested for for all terminals except Konsole(size
-        // and position issues) if no other backend was found before it.
-        if !matches!(self.emulator, Emulator::Konsole) {
-            all_backends.push(B::UeberzugWayland);
-            all_backends.push(B::UeberzugX11);
-        }
-
         for backend in all_backends {
             if self.is_backend_supported(backend) {
                 return backend;
@@ -190,8 +161,6 @@ impl Terminal {
             // it is asked for.
             ImageBackend::Iterm2 => true,
             ImageBackend::Sixel => *self.sixel,
-            ImageBackend::UeberzugWayland => *self.ueberzug_wayland,
-            ImageBackend::UeberzugX11 => *self.ueberzug_x11,
             // Block should be supported everywhere.
             ImageBackend::Block => true,
         }

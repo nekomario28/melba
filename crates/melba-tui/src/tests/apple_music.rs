@@ -142,6 +142,46 @@ fn removed_config_names_load_with_warnings() {
     let names = warnings::take();
     assert!(names.iter().any(|w| w.contains("browser_song_sort")));
     assert!(names.iter().any(|w| w.contains("directories_sort")));
+
+    // 4c removals: inert MPD-era options keep deserializing but warn once
+    // when the file sets a non-default value; Ueberzug drops to auto.
+    warnings::take();
+    let file: crate::config::ConfigFile = ron::from_str(
+        r#"(
+            cache_dir: Some("/tmp/x"),
+            backend_read_timeout_ms: 1,
+            enable_keepalive: false,
+            keep_state_on_song_change: false,
+            reflect_changes_to_playlist: true,
+            directories_hidden_dirs: [".git"],
+            show_playlists_in_browser: All,
+            ignore_leading_the: true,
+            album_art: (method: UeberzugX11, order: FileFirst, custom_loader: Some(["prog"])),
+        )"#,
+    )
+    .unwrap();
+    let _config = file
+        .into_config(crate::config::theme::UiConfig::default(), true)
+        .unwrap();
+    let names = warnings::take();
+    for name in [
+        "cache_dir",
+        "backend_read_timeout_ms",
+        "enable_keepalive",
+        "keep_state_on_song_change",
+        "reflect_changes_to_playlist",
+        "directories_hidden_dirs",
+        "show_playlists_in_browser",
+        "ignore_leading_the",
+        "Ueberzug",
+        "order",
+        "custom_loader",
+    ] {
+        assert!(
+            names.iter().any(|w| w.contains(name)),
+            "missing warning for {name}: {names:?}"
+        );
+    }
 }
 
 #[test]

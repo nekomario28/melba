@@ -16,6 +16,7 @@ use ratatui::{prelude::Rect, widgets::ListState};
 
 use crate::{
     backend::{Backend, QueryResult},
+    config::artists::AlbumDisplayMode,
     config::tabs::PaneType,
     ctx::Ctx,
     model::{AlbumSummary, ArtistSummary, Enqueue, Song},
@@ -73,10 +74,10 @@ impl TagBrowserPane {
         )
     }
 
-    fn album_dir(album: &AlbumSummary) -> DirOrSong {
-        let display = match album.year {
-            Some(year) => format!("{} ({year})", album.name),
-            None => album.name.clone(),
+    fn album_dir(album: &AlbumSummary, display_mode: AlbumDisplayMode) -> DirOrSong {
+        let display = match (display_mode, album.year) {
+            (AlbumDisplayMode::SplitByDate, Some(year)) => format!("{} ({year})", album.name),
+            _ => album.name.clone(),
         };
         DirOrSong::name_display_name_with_metadata(
             album.id.clone(),
@@ -203,9 +204,23 @@ impl Pane for TagBrowserPane {
             }
             (FETCH_ALBUMS, QueryResult::AlbumList { data, path }) => {
                 let Some(dir_path) = path else { return Ok(()) };
+                let mut data = data;
+                // `artists.album_sort_by`/`album_display_mode` shape the
+                // artist -> albums level like upstream.
+                match ctx.config.artists.album_sort_by {
+                    crate::config::artists::AlbumSortMode::Name => {
+                        data.sort_by(|a, b| a.name.cmp(&b.name));
+                    }
+                    crate::config::artists::AlbumSortMode::Date => {
+                        data.sort_by_key(|a| a.year);
+                    }
+                }
+                let display_mode = ctx.config.artists.album_display_mode;
                 self.stack.insert_or_append(
                     dir_path,
-                    data.iter().map(Self::album_dir).collect::<Vec<_>>(),
+                    data.iter()
+                        .map(|album| Self::album_dir(album, display_mode))
+                        .collect::<Vec<_>>(),
                 );
                 self.fetch_data_internal(ctx)?;
                 ctx.render()?;

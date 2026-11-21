@@ -8,7 +8,7 @@ use std::collections::{HashMap, HashSet};
 use crate::{
     config::tabs::PaneType,
     model::{
-        AlbumSummary, ArtistSummary, BackendEvent, Delete, PlaylistSummary, QueuePosition,
+        AlbumSummary, ArtistSummary, BackendEvent, Delete, Lyrics, PlaylistSummary, QueuePosition,
         RepeatMode, SearchKind, SearchResults, SearchScope, Song, State, Status, ValueChange,
         Volume,
     },
@@ -48,7 +48,8 @@ pub trait Backend {
         Vec::new()
     }
     fn playlist_info(&mut self) -> Result<Option<Vec<Song>>>;
-    fn lyrics(&mut self, song: &Song) -> Result<Option<String>> {
+    /// `mk.lyrics` (Apple synced lyrics, LRCLIB fallback) in slice 4.
+    fn lyrics(&mut self, song: &Song) -> Result<Option<Lyrics>> {
         let _ = song;
         Ok(None)
     }
@@ -294,7 +295,7 @@ pub enum QueryResult {
     RecentlyPlayedList(Vec<Song>),
     SearchList(Box<SearchResults>),
     CurrentSong(Option<Song>),
-    Lyrics(Option<String>),
+    Lyrics(Option<crate::model::Lyrics>),
     AlbumArt(Option<Vec<u8>>),
     Any(Box<dyn std::any::Any + Send + Sync>),
 }

@@ -20,20 +20,8 @@ pub enum ImageBackend {
     Kitty,
     Iterm2,
     Sixel,
-    UeberzugWayland,
-    UeberzugX11,
     #[default]
     Block,
-}
-
-pub(super) fn detect_ueberzug_wayland() -> bool {
-    // ueberzugpp detection deferred with shared/dependencies.rs
-    false
-}
-
-pub(super) fn detect_ueberzug_x11() -> bool {
-    // ueberzugpp detection deferred with shared/dependencies.rs
-    false
 }
 
 pub(super) fn detect_kitty_graphics() -> Result<bool> {

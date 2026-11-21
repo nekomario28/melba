@@ -1,6 +1,7 @@
 // Module wiring for melba-tui; subset of upstream shared/mod.rs (excluded:
 // args, ipc, lrc, mpd_client_ext, mpd_query (re-created as crate::backend
 // types), ytdlp; added: env, paths, version, events reimplementation).
+pub mod album_art;
 pub mod args;
 pub mod clipboard;
 pub mod cmp;

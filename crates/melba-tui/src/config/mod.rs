@@ -3,11 +3,10 @@
 // Adapted: MPD address/password/timeouts -> backend selection + backend
 // timeouts; cava, yt-dlp, local-lrc and arbitrary command hooks removed
 // (excluded scope / unreviewed hooks).
-use std::{collections::HashMap, path::PathBuf, str::FromStr, sync::Arc, time::Duration};
+use std::{collections::HashMap, path::PathBuf, str::FromStr, time::Duration};
 
-use crate::shared::paths::utils::absolute_env_var_expand_path;
 use album_art::{AlbumArtConfig, AlbumArtConfigFile, ImageMethodFile};
-use anyhow::{Context, Result};
+use anyhow::Result;
 use artists::{Artists, ArtistsFile};
 use clap::Parser;
 use cli::{Args, OnOff};
@@ -55,7 +54,6 @@ pub enum BackendKind {
 #[derive(Debug, Clone)]
 pub struct Config {
     pub backend: BackendKind,
-    pub cache_dir: Option<PathBuf>,
     pub volume_step: u8,
     pub max_fps: u32,
     pub scrolloff: usize,
@@ -67,29 +65,23 @@ pub struct Config {
     pub enable_focus_events: bool,
     pub scroll_amount: usize,
     pub enable_config_hot_reload: bool,
-    pub enable_keepalive: bool,
     pub status_update_interval_ms: Option<u64>,
     pub select_current_song_on_change: bool,
     pub center_current_song_on_change: bool,
-    pub reflect_changes_to_playlist: bool,
     pub rewind_to_start_sec: Option<u64>,
-    pub keep_state_on_song_change: bool,
-    pub backend_read_timeout: Duration,
-    pub backend_write_timeout: Duration,
-    pub backend_idle_read_timeout_ms: Option<Duration>,
     pub theme: UiConfig,
-    pub theme_name: Option<String>,
     pub album_art: AlbumArtConfig,
     pub search: Search,
     pub artists: Artists,
     pub tabs: Tabs,
     pub original_tabs_definition: TabsFile,
     pub active_panes: Vec<PaneType>,
-    pub show_playlists_in_browser: ShowPlaylistsMode,
-    pub directories_hidden_dirs: Arc<Vec<String>>,
     pub duration_format: DurationFormat,
     pub quit_closes_modal: bool,
     pub queue_disable_current_item_style_timeout_ms: Option<Duration>,
+    /// Synced-lyrics timing shift in milliseconds (upstream
+    /// `lyrics_offset_ms`/`LrcOffset`).
+    pub lyrics_offset_ms: i64,
 }
 
 impl Default for Config {
@@ -151,6 +143,7 @@ pub struct ConfigFile {
     pub duration_format: String,
     pub quit_closes_modal: bool,
     pub queue_disable_current_item_style_timeout_ms: Option<u64>,
+    pub lyrics_offset_ms: i64,
 }
 
 #[derive(Debug, Serialize, Deserialize, Copy, Clone, PartialEq, Eq)]
@@ -224,6 +217,7 @@ impl Default for ConfigFile {
             duration_format: "%m:%S".to_string(),
             quit_closes_modal: false,
             queue_disable_current_item_style_timeout_ms: None,
+            lyrics_offset_ms: 0,
         }
     }
 }
@@ -270,6 +264,46 @@ impl ConfigFile {
         let active_panes = Config::calc_active_panes(&tabs.tabs, &theme.layout);
 
         let album_art_method = self.album_art.method;
+        for (name, set) in [
+            ("cache_dir", self.cache_dir.is_some()),
+            (
+                "backend_read_timeout_ms",
+                self.backend_read_timeout_ms != 10_000,
+            ),
+            (
+                "backend_write_timeout_ms",
+                self.backend_write_timeout_ms != 5_000,
+            ),
+            (
+                "backend_idle_read_timeout_ms",
+                self.backend_idle_read_timeout_ms.is_some(),
+            ),
+            ("enable_keepalive", !self.enable_keepalive),
+            ("keep_state_on_song_change", !self.keep_state_on_song_change),
+            (
+                "reflect_changes_to_playlist",
+                self.reflect_changes_to_playlist,
+            ),
+            (
+                "directories_hidden_dirs",
+                !self.directories_hidden_dirs.is_empty(),
+            ),
+            (
+                "show_playlists_in_browser",
+                self.show_playlists_in_browser != ShowPlaylistsMode::NonRoot,
+            ),
+            ("ignore_leading_the", self.ignore_leading_the),
+        ] {
+            if set {
+                warnings::removed("config option", name);
+            }
+        }
+        if matches!(
+            self.image_method.unwrap_or(self.album_art.method),
+            album_art::ImageMethodFile::UeberzugWayland | album_art::ImageMethodFile::UeberzugX11
+        ) {
+            warnings::removed("image method", "Ueberzug");
+        }
         if self.browser_song_sort != defaults::default_song_sort() {
             warnings::removed("config option", "browser_song_sort");
         }
@@ -283,13 +317,6 @@ impl ConfigFile {
         }
         let mut config = Config {
             backend: self.backend,
-            theme_name: self.theme,
-            cache_dir: self
-                .cache_dir
-                .map_or(Ok(None), |v| -> Result<Option<PathBuf>> {
-                    absolute_env_var_expand_path(&v)
-                })
-                .context("Invalid cache_dir path")?,
             tabs,
             original_tabs_definition,
             active_panes,
@@ -298,16 +325,10 @@ impl ConfigFile {
             scrolloff: self.scrolloff,
             wrap_navigation: self.wrap_navigation,
             status_update_interval_ms: self.status_update_interval_ms.map(|v| v.max(100)),
-            backend_read_timeout: Duration::from_millis(self.backend_read_timeout_ms),
-            backend_write_timeout: Duration::from_millis(self.backend_write_timeout_ms),
-            backend_idle_read_timeout_ms: self
-                .backend_idle_read_timeout_ms
-                .map(Duration::from_millis),
             enable_mouse: self.enable_mouse,
             enable_focus_events: self.enable_focus_events,
             scroll_amount: self.scroll_amount,
             enable_config_hot_reload: self.enable_config_hot_reload,
-            enable_keepalive: self.enable_keepalive,
             normal_timeout_ms: self.normal_timeout_ms,
             insert_timeout_ms: self.insert_timeout_ms,
             keybinds: self.keybinds.try_into()?,
@@ -316,17 +337,14 @@ impl ConfigFile {
             search: self.search.try_into()?,
             artists: self.artists.into(),
             album_art: self.album_art.into(),
-            show_playlists_in_browser: self.show_playlists_in_browser,
-            directories_hidden_dirs: Arc::new(self.directories_hidden_dirs),
             theme,
             rewind_to_start_sec: self.rewind_to_start_sec,
-            keep_state_on_song_change: self.keep_state_on_song_change,
-            reflect_changes_to_playlist: self.reflect_changes_to_playlist,
             duration_format: DurationFormat::parse(&self.duration_format)?,
             quit_closes_modal: self.quit_closes_modal,
             queue_disable_current_item_style_timeout_ms: self
                 .queue_disable_current_item_style_timeout_ms
                 .map(Duration::from_millis),
+            lyrics_offset_ms: self.lyrics_offset_ms,
         };
 
         if skip_album_art_check {
@@ -338,8 +356,8 @@ impl ConfigFile {
             tmux::enable_passthrough()?;
         }
 
-        config.album_art.method =
-            TERMINAL.resolve_image_backend(self.image_method.unwrap_or(album_art_method));
+        let requested_method = self.image_method.unwrap_or(album_art_method);
+        config.album_art.method = TERMINAL.resolve_image_backend(requested_method);
 
         Ok(config)
     }

@@ -6,9 +6,11 @@ use std::{
     time::Duration,
 };
 
+use album_art::AlbumArtPane;
 use anyhow::{Context, Result};
 use either::Either;
 use header::HeaderPane;
+use lyrics::LyricsPane;
 use playlists::PlaylistsPane;
 use progress_bar::ProgressBarPane;
 use property::PropertyPane;
@@ -51,8 +53,10 @@ use crate::{
     },
 };
 
+pub mod album_art;
 pub mod empty;
 pub mod header;
+pub mod lyrics;
 pub mod playlists;
 pub mod progress_bar;
 pub mod property;
@@ -73,6 +77,8 @@ pub enum Panes<'pane_ref, 'pane> {
     Playlists(&'pane_ref mut PlaylistsPane),
     RecentlyPlayed(&'pane_ref mut RecentlyPlayedPane),
     Search(&'pane_ref mut SearchPane),
+    AlbumArt(&'pane_ref mut AlbumArtPane),
+    Lyrics(&'pane_ref mut LyricsPane),
     ProgressBar(&'pane_ref mut ProgressBarPane),
     Header(&'pane_ref mut HeaderPane),
     Tabs(&'pane_ref mut TabsPane<'pane>),
@@ -95,6 +101,8 @@ pub struct PaneContainer<'panes> {
     pub playlists: PlaylistsPane,
     pub recently_played: RecentlyPlayedPane,
     pub search: SearchPane,
+    pub album_art: AlbumArtPane,
+    pub lyrics: LyricsPane,
     pub progress_bar: ProgressBarPane,
     pub header: HeaderPane,
     pub tabs: TabsPane<'panes>,
@@ -112,6 +120,8 @@ impl<'panes> PaneContainer<'panes> {
             playlists: PlaylistsPane::new(ctx),
             recently_played: RecentlyPlayedPane::new(PaneType::RecentlyPlayed, vec![], None, ctx),
             search: SearchPane::new(ctx),
+            album_art: AlbumArtPane::new(ctx),
+            lyrics: LyricsPane::new(ctx),
             progress_bar: ProgressBarPane::new(),
             header: HeaderPane::new(),
             tabs: TabsPane::new(ctx)?,
@@ -155,6 +165,8 @@ impl<'panes> PaneContainer<'panes> {
             PaneType::Playlists => Ok(Panes::Playlists(&mut self.playlists)),
             PaneType::RecentlyPlayed => Ok(Panes::RecentlyPlayed(&mut self.recently_played)),
             PaneType::Search => Ok(Panes::Search(&mut self.search)),
+            PaneType::AlbumArt => Ok(Panes::AlbumArt(&mut self.album_art)),
+            PaneType::Lyrics => Ok(Panes::Lyrics(&mut self.lyrics)),
             PaneType::ProgressBar => Ok(Panes::ProgressBar(&mut self.progress_bar)),
             PaneType::Header => Ok(Panes::Header(&mut self.header)),
             PaneType::Tabs => Ok(Panes::Tabs(&mut self.tabs)),
@@ -205,6 +217,8 @@ macro_rules! pane_call {
             Panes::Playlists(s) => s.$fn($($param),+),
             Panes::RecentlyPlayed(s) => s.$fn($($param),+),
             Panes::Search(s) => s.$fn($($param),+),
+            Panes::AlbumArt(s) => s.$fn($($param),+),
+            Panes::Lyrics(s) => s.$fn($($param),+),
             Panes::ProgressBar(s) => s.$fn($($param),+),
             Panes::Header(s) => s.$fn($($param),+),
             Panes::Tabs(s) => s.$fn($($param),+),

@@ -193,6 +193,41 @@ pub(crate) fn parse_audio_format(audio: &str) -> (Option<u32>, Option<u32>, Opti
     (samplerate, second.and_then(|v| v.parse().ok()), channels)
 }
 
+/// Lyrics for a track; mirrors Melba's GUI type
+/// (`crates/melba/src/lyrics.rs:36-49`) exactly. Slice 4 fills it from Apple
+/// synced lyrics (`mk.lyrics`) with the LRCLIB fallback.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Lyrics {
+    pub lines: Vec<LyricLine>,
+    /// Every line has a time, so the pane can follow the song.
+    pub synced: bool,
+    /// The track is known to have no words.
+    pub instrumental: bool,
+}
+
+/// One lyrics row; `at_ms` is `None` in lyrics that carry no timing
+/// (`crates/melba/src/lyrics.rs` `Line`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LyricLine {
+    pub at_ms: Option<u32>,
+    pub text: String,
+}
+
+impl Lyrics {
+    /// The line being sung at `position_ms`, or `None` before the first one
+    /// starts and for lyrics without timing. Same logic as Melba's
+    /// `Lyrics::active_line`.
+    pub fn active_line(&self, position_ms: u32) -> Option<usize> {
+        if !self.synced {
+            return None;
+        }
+        let started = self
+            .lines
+            .partition_point(|line| line.at_ms.is_some_and(|at| at <= position_ms));
+        started.checked_sub(1)
+    }
+}
+
 #[derive(Default, Serialize, PartialEq, Eq, Clone)]
 pub struct Song {
     pub id: u32,
@@ -448,15 +483,6 @@ impl FromStr for ValueChange {
             v => Ok(ValueChange::Set(v.parse()?)),
         }
     }
-}
-
-#[derive(Debug, Default, Clone, Copy)]
-pub enum AlbumArtOrder {
-    #[default]
-    EmbeddedFirst,
-    FileFirst,
-    EmbeddedOnly,
-    FileOnly,
 }
 
 #[derive(Debug, PartialEq, Eq, Clone, Display)]

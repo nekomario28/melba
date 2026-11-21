@@ -362,3 +362,94 @@ fn search_results_120x40(ctx: Ctx, terminal: ratatui::Terminal<ratatui::backend:
     let lines = render_ui(&mut ui, &mut ctx, &mut terminal);
     assert_snapshot("search_results_120x40", &lines);
 }
+
+#[rstest]
+#[allow(clippy::unwrap_used)]
+fn lyrics_synced_80x20(ctx: Ctx, terminal: ratatui::Terminal<ratatui::backend::TestBackend>) {
+    use crate::{
+        backend::QueryResult,
+        model::{LyricLine, Lyrics},
+        ui::panes::{
+            Pane,
+            lyrics::{LYRICS, LyricsPane},
+        },
+    };
+    let mut ctx = seeded_ctx(ctx);
+    ctx.status.elapsed = Duration::from_millis(4_500);
+    let mut terminal = terminal;
+    terminal.backend_mut().resize(80, 20);
+
+    let lyrics = Lyrics {
+        synced: true,
+        instrumental: false,
+        lines: vec![
+            LyricLine {
+                at_ms: Some(0),
+                text: "quiet static on the morning line".to_owned(),
+            },
+            LyricLine {
+                at_ms: Some(4_000),
+                text: "copper wires bend beneath the frost".to_owned(),
+            },
+            LyricLine {
+                at_ms: Some(8_000),
+                text: "a lantern flickers out at sea".to_owned(),
+            },
+        ],
+    };
+    let mut pane = LyricsPane::new(&ctx);
+    pane.on_query_finished(LYRICS, QueryResult::Lyrics(Some(lyrics)), true, &ctx)
+        .expect("lyrics query");
+
+    terminal
+        .draw(|frame| pane.render(frame, frame.area(), &ctx).expect("render"))
+        .expect("draw");
+    assert_snapshot("lyrics_synced_80x20", &buffer_lines(&terminal));
+}
+
+#[rstest]
+#[allow(clippy::unwrap_used, clippy::used_underscore_binding)]
+fn block_art_40x20(ctx: Ctx, _terminal: ratatui::Terminal<ratatui::backend::TestBackend>) {
+    use crate::{
+        backend::Backend as _,
+        config::{
+            Size,
+            album_art::{HorizontalAlign, VerticalAlign},
+        },
+        ui::image::{Backend as _, block::Block},
+    };
+    // Deterministic ansi256 path regardless of the host's COLORTERM.
+    unsafe { std::env::set_var("COLORTERM", "") };
+    let ctx = ctx;
+
+    let mut fixture = crate::backend::Fixture::default();
+    let song = fixture
+        .playlist_info()
+        .unwrap()
+        .unwrap()
+        .into_iter()
+        .next()
+        .unwrap();
+    let png = crate::backend::Backend::album_art(&mut fixture, &song)
+        .unwrap()
+        .unwrap();
+
+    let data = Block::create_data(
+        &png,
+        ratatui::layout::Rect::new(0, 0, 40, 20),
+        Size::default(),
+        HorizontalAlign::Center,
+        VerticalAlign::Center,
+    )
+    .expect("encode");
+    let mut buf = Vec::new();
+    Block.display(&mut buf, data, &ctx).expect("display");
+
+    // Escape the ANSI bytes so the snapshot stays a readable text diff.
+    let text = String::from_utf8_lossy(&buf)
+        .replace('\x1b', "<ESC>")
+        .lines()
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    assert_snapshot("block_art_40x20", &text);
+}

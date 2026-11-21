@@ -11,34 +11,37 @@ publish = false
 
 [dependencies]
 anyhow = { version = "1", features = ["backtrace"] }
+base64 = "0.22" # kitty/iterm2 image payload encoding
 bitflags = { version = "2", features = ["serde"] }
 bon = "3" # Builder derive the ported config/theme types rely on
 chrono = { version = "0.4", features = ["serde"] } # Song.last_modified timestamps
 clap = { version = "4.5", features = ["derive", "cargo", "string"] }
+color_quant = "1" # sixel palette quantization
 crossbeam = "0.8" # UI<->client-thread channels (BackendQuery/BackendCommand)
 crossterm = { version = "0.29", features = ["serde", "osc52"] }
 derive_more = { version = "2", features = ["into_iterator", "into", "as_ref", "display", "deref", "debug"] }
 either = "1" # Either<Span, Vec<Span>> in property/header templates
 enum-map = "2" # KeyConfig's per-input-mode action maps
+flate2 = "1" # kitty image deflate compression
+flexi_logger = "0.31" # file logger + status-bar writer (shared/logging.rs)
 image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png"] } # album-art decode/encode helpers
 itertools = "0.14"
-flexi_logger = "0.31" # file logger + status-bar writer (shared/logging.rs)
-notify-debouncer-full = "0.7" # config/theme hot reload (core/config_watcher.rs)
 log = { version = "0.4", features = ["kv"] }
+notify-debouncer-full = "0.7" # config/theme hot reload (core/config_watcher.rs)
 parking_lot = "0.12" # tty reader/writer locks
 ratatui = { version = "0.30", features = ["all-widgets"] }
 ron = "0.10" # rmpc-compatible config/theme file format
 rustix = { version = "1", features = ["termios", "fs", "stdio", "process"] } # tty fd handling
-serde_path_to_error = "0.1" # path context in RON config parse errors
 serde = { version = "1", features = ["derive", "rc"] }
+serde_path_to_error = "0.1" # path context in RON config parse errors
 serde_with = "3" # theme RON field adapters (durations, styles)
 strum = { version = "0.27", features = ["derive"] }
+textwrap = "0.16.4" # word wrapping in modals and keybind help
 thiserror = "2"
 unicase = "2" # case-insensitive pane/property names in the theme schema
 unicode-segmentation = "1" # grapheme-aware text truncation in shared/ext
 unicode-width = "0.2" # input-buffer cursor/column math
 winnow = "0.7" # keybind sequence parser (keys/key.rs)
-textwrap = "0.16.4"
 
 [dev-dependencies]
 rstest = "0.26"

@@ -3,6 +3,7 @@
 pub mod apple_music;
 pub mod browse_panes;
 pub mod fixtures;
+pub mod lyrics_and_art;
 pub mod no_network;
 pub mod provenance;
 pub mod render_smoke;

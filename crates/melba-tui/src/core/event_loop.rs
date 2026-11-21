@@ -306,8 +306,14 @@ fn main_task<B: RatatuiBackend + std::io::Write>(
                     }
                 }
                 AppEvent::WorkDone(Ok(result)) => match result {
-                    WorkDone::AlbumArtLoaded { .. } => {
-                        // Image work is excluded scope; no consumer yet.
+                    WorkDone::ImageResized { data } => {
+                        let event = match data {
+                            Ok(data) => UiEvent::ImageEncoded { data },
+                            Err(err) => UiEvent::ImageEncodeFailed { err },
+                        };
+                        if let Err(err) = ui.on_event(event, &mut ctx) {
+                            log::error!(error:? = err; "UI failed to handle image encode result");
+                        }
                     }
                     WorkDone::CommandFinished { id, target, data } => match (id, target, data) {
                         (GLOBAL_STATUS_UPDATE, None, QueryResult::Status(update)) => {

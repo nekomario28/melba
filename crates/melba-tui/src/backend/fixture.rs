@@ -669,10 +669,77 @@ impl Backend for Fixture {
         std::mem::take(&mut self.events)
     }
 
-    fn lyrics(&mut self, _song: &Song) -> Result<Option<String>> {
-        Ok(Some(
-            "[00:00.00] (synthetic fixture lyrics)\n[00:02.00] This is generated demo text\n[00:04.00] for the melba-tui lyrics pane\n[00:06.00] no real lyric content\n".to_owned(),
-        ))
+    /// Invented fixture lyrics (no real lyric content): one synced song, one
+    /// unsynced, one instrumental; everything else returns `None`.
+    fn lyrics(&mut self, song: &Song) -> Result<Option<crate::model::Lyrics>> {
+        use crate::model::{LyricLine, Lyrics};
+        let line = |at_ms: Option<u32>, text: &str| LyricLine {
+            at_ms,
+            text: text.to_owned(),
+        };
+        Ok(match song.file.as_str() {
+            "stream:1001" => Some(Lyrics {
+                synced: true,
+                instrumental: false,
+                lines: vec![
+                    line(Some(0), "morning wires hum below the frost"),
+                    line(Some(5_000), "copper static settles on the coast"),
+                    line(Some(10_000), "a quiet signal threads the grey"),
+                    line(Some(15_000), "and every window fades away"),
+                ],
+            }),
+            "stream:1002" => Some(Lyrics {
+                synced: false,
+                instrumental: false,
+                lines: vec![
+                    line(None, "paper lanterns on a wire"),
+                    line(None, "counting down the old desire"),
+                    line(None, "nothing real was ever sung"),
+                    line(None, "these are words a fixture spun"),
+                ],
+            }),
+            "stream:1003" => Some(Lyrics {
+                synced: false,
+                instrumental: true,
+                lines: Vec::new(),
+            }),
+            _ => None,
+        })
+    }
+
+    /// Deterministic generated art: one colour-banded 64x64 PNG per library
+    /// album; songs outside the library albums (catalog-only) return `None`.
+    fn album_art(&mut self, song: &Song) -> Result<Option<Vec<u8>>> {
+        let Some(idx) = self
+            .library
+            .albums
+            .iter()
+            .position(|(_, _, uris)| uris.contains(&song.file))
+        else {
+            return Ok(None);
+        };
+        let [r, g, b] = [
+            [90u8, 60, 130],
+            [40, 110, 80],
+            [150, 80, 50],
+            [60, 80, 140],
+            [120, 100, 40],
+            [80, 50, 90],
+        ][idx % 6];
+        let mut img = image::RgbaImage::new(64, 64);
+        for y in 0..64u32 {
+            for x in 0..64u32 {
+                let px = if (x + y) % 16 < 4 {
+                    [200, 200, 200, 255]
+                } else {
+                    [r, g, b, 255]
+                };
+                img.put_pixel(x, y, image::Rgba(px));
+            }
+        }
+        let mut buf = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(img).write_to(&mut buf, image::ImageFormat::Png)?;
+        Ok(Some(buf.into_inner()))
     }
 
     fn play(&mut self) -> Result<()> {

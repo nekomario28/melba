@@ -58,6 +58,7 @@ ledger" section of `specs/melba-tui/plan.md`, not here.
 | `src/shared/ext.rs` | `rmpc/src/shared/ext.rs` | ported |
 | `src/shared/geometry.rs` | `rmpc/src/shared/geometry.rs` | ported |
 | `src/shared/id.rs` | `rmpc/src/shared/id.rs` | ported |
+| `src/shared/album_art.rs` | `rmpc/src/shared/album_art.rs` | `Backend::album_art` query; MPD loader/order paths removed |
 | `src/shared/image.rs` | `rmpc/src/shared/image.rs` | ported |
 | `src/shared/keys/action_event.rs` | `rmpc/src/shared/keys/action_event.rs` | ported |
 | `src/shared/keys/actions.rs` | `rmpc/src/shared/keys/actions.rs` | ported |
@@ -102,6 +103,14 @@ ledger" section of `specs/melba-tui/plan.md`, not here.
 | `src/ui/modals/menu/multi_action_section.rs` | `rmpc/src/ui/modals/menu/multi_action_section.rs` | `crate::model` types |
 | `src/ui/modals/menu/select_section.rs` | `rmpc/src/ui/modals/menu/select_section.rs` | `crate::model` types |
 | `src/ui/modals/mod.rs` | `rmpc/src/ui/modals/mod.rs` | module list drops add_random/decoders/downloads/outputs |
+| `src/ui/image/block.rs` | `rmpc/src/ui/image/block.rs` | `ansi_colours` dep replaced with local rgb->ansi256 lookup |
+| `src/ui/image/facade.rs` | `rmpc/src/ui/image/facade.rs` | ueberzug backend excluded |
+| `src/ui/image/iterm2.rs` | `rmpc/src/ui/image/iterm2.rs` | `shared::tmux` -> `crate::tmux` |
+| `src/ui/image/kitty.rs` | `rmpc/src/ui/image/kitty.rs` | `shared::tmux` -> `crate::tmux` |
+| `src/ui/image/mod.rs` | `rmpc/src/ui/image/mod.rs` | ueberzug module excluded |
+| `src/ui/image/sixel.rs` | `rmpc/src/ui/image/sixel.rs` | `shared::tmux` -> `crate::tmux` |
+| `src/ui/panes/album_art.rs` | `rmpc/src/ui/panes/album_art.rs` | `Backend::album_art` source; `UiEvent::Displayed` arm dropped (no tmux emitter) |
+| `src/ui/panes/lyrics.rs` | `rmpc/src/ui/panes/lyrics.rs` | `Lrc` -> `model::Lyrics` (Apple synced lyrics), backend query instead of lrc index |
 | `src/ui/browser.rs` | `rmpc/src/ui/browser.rs` | `Client` -> `dyn Backend`; `Enqueue::Song/Album/Playlist`, `Delete::{Playlist,PlaylistItems}`; rename/sticker/external removed; trait widened to `pub(crate)` for tests |
 | `src/ui/modals/select_modal.rs` | `rmpc/src/ui/modals/select_modal.rs` | `crate::model` types |
 | `src/ui/panes/empty.rs` | `rmpc/src/ui/panes/empty.rs` | ported |
@@ -158,6 +167,12 @@ ledger" section of `specs/melba-tui/plan.md`, not here.
   compat warnings, default surface guard, repeat cycle, favorites, playlists).
 - `src/core/backend_thread.rs` — backend driver thread replacing upstream
   `core/client.rs` (replace_id coalescing + `Backend::take_events` drain).
+- `src/core/image_worker.rs` — image decode/resize/encode worker thread;
+  replaces upstream `core/work.rs` (whose yt-dlp/lrc/MPD-command arms are
+  excluded scope).
+- `src/tests/lyrics_and_art.rs` — lyrics/album-art behavior tests (line
+  boundaries, render modes, query replace, encoders, worker roundtrip,
+  stale-image ordering, artists config).
 - `tests/pty_smoke.py` — PTY smoke test (not wired into CI).
 - `src/lib.rs`, `src/shared/mod.rs`, `src/config/mod.rs`
   module wiring, `assets/synthetic_art.png` (generated placeholder art

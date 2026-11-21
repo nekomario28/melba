@@ -9,6 +9,7 @@
 pub mod browser;
 pub mod dir_or_song;
 pub mod dirstack;
+pub mod image;
 pub mod input;
 pub mod modals;
 pub mod panes;
@@ -98,6 +99,12 @@ pub enum UiEvent {
     ConfigChanged,
     PlaybackStateChanged,
     DisableQueueHighlight,
+    ImageEncoded {
+        data: crate::ui::image::facade::EncodeData,
+    },
+    ImageEncodeFailed {
+        err: anyhow::Error,
+    },
 }
 
 pub struct Ui<'ui> {
@@ -686,6 +693,8 @@ impl<'ui> Ui<'ui> {
                 Panes::Playlists(p) => p.on_event(&mut event, visible, ctx),
                 Panes::RecentlyPlayed(p) => p.on_event(&mut event, visible, ctx),
                 Panes::Search(p) => p.on_event(&mut event, visible, ctx),
+                Panes::AlbumArt(p) => p.on_event(&mut event, visible, ctx),
+                Panes::Lyrics(p) => p.on_event(&mut event, visible, ctx),
                 Panes::ProgressBar(p) => p.on_event(&mut event, visible, ctx),
                 Panes::Header(p) => p.on_event(&mut event, visible, ctx),
                 Panes::Tabs(p) => p.on_event(&mut event, visible, ctx),
@@ -728,6 +737,8 @@ impl<'ui> Ui<'ui> {
                     Panes::Playlists(p) => p.on_query_finished(id, data, visible, ctx),
                     Panes::RecentlyPlayed(p) => p.on_query_finished(id, data, visible, ctx),
                     Panes::Search(p) => p.on_query_finished(id, data, visible, ctx),
+                    Panes::AlbumArt(p) => p.on_query_finished(id, data, visible, ctx),
+                    Panes::Lyrics(p) => p.on_query_finished(id, data, visible, ctx),
                     Panes::ProgressBar(p) => p.on_query_finished(id, data, visible, ctx),
                     Panes::Header(p) => p.on_query_finished(id, data, visible, ctx),
                     Panes::Tabs(p) => p.on_query_finished(id, data, visible, ctx),

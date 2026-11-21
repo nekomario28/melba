@@ -131,6 +131,7 @@ fn main() -> Result<()> {
     .context("Failed to create app context")?;
 
     core::backend_thread::init(backend, client_rx.clone(), event_tx.clone())?;
+    core::image_worker::init(worker_rx, event_tx.clone())?;
 
     let _config_watcher_guard = if let Some(config_path) = config_path {
         if ctx.config.enable_config_hot_reload {
@@ -163,10 +164,6 @@ fn main() -> Result<()> {
     event_loop_handle.join().expect("event loop to not panic");
 
     Terminal::restore(enable_mouse, enable_focus_events);
-
-    // Keep the work channel alive for the process lifetime; no worker
-    // consumes WorkRequests in this tranche (plan decision).
-    drop(worker_rx);
 
     Ok(())
 }

@@ -4,5 +4,6 @@
 pub mod backend_thread;
 pub mod config_watcher;
 pub mod event_loop;
+pub mod image_worker;
 pub mod input;
 pub mod scheduler;

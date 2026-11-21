@@ -1303,15 +1303,18 @@ name = "melba-tui"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "base64 0.22.1",
  "bitflags 2.13.2",
  "bon",
  "chrono",
  "clap",
+ "color_quant",
  "crossbeam",
  "crossterm",
  "derive_more",
  "either",
  "enum-map",
+ "flate2",
  "flexi_logger",
  "image",
  "itertools",

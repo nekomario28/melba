@@ -1,9 +1,5 @@
 // Derived from rmpc rmpc/src/config/album_art.rs @ 3f5bb1e5d47ad16caff0f43960a9319e0d209a58.
 // rmpc is BSD-3-Clause: (c) 2024 mierak and contributors; see licenses/LICENSE-rmpc.txt and PROVENANCE.md.
-use std::sync::Arc;
-
-use crate::model::AlbumArtOrder;
-use crate::shared::paths::utils::tilde_expand;
 use serde::{Deserialize, Serialize};
 use strum::Display;
 
@@ -39,12 +35,10 @@ impl Default for AlbumArtConfigFile {
 #[derive(Debug, Default, Clone)]
 pub struct AlbumArtConfig {
     pub method: ImageMethod,
-    pub order: AlbumArtOrder,
     pub max_size_px: Size,
     pub disabled_protocols: Vec<String>,
     pub vertical_align: VerticalAlign,
     pub horizontal_align: HorizontalAlign,
-    pub custom_loader: Option<Arc<Vec<String>>>,
 }
 
 #[derive(Default, Display, Debug, Serialize, Deserialize, Clone, Copy, PartialEq, Eq)]
@@ -102,8 +96,6 @@ pub enum ImageMethodFile {
 #[derive(Default, Display, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ImageMethod {
     Kitty,
-    UeberzugWayland,
-    UeberzugX11,
     Iterm2,
     Sixel,
     None,
@@ -114,14 +106,14 @@ pub enum ImageMethod {
 impl From<AlbumArtConfigFile> for AlbumArtConfig {
     fn from(value: AlbumArtConfigFile) -> Self {
         let size = value.max_size_px;
+        if value.order != AlbumArtOrderFile::EmbeddedFirst {
+            crate::config::warnings::removed("album_art option", "order");
+        }
+        if value.custom_loader.is_some() {
+            crate::config::warnings::removed("album_art option", "custom_loader");
+        }
         AlbumArtConfig {
             method: ImageMethod::default(),
-            order: match value.order {
-                AlbumArtOrderFile::EmbeddedFirst => AlbumArtOrder::EmbeddedFirst,
-                AlbumArtOrderFile::FileFirst => AlbumArtOrder::FileFirst,
-                AlbumArtOrderFile::EmbeddedOnly => AlbumArtOrder::EmbeddedOnly,
-                AlbumArtOrderFile::FileOnly => AlbumArtOrder::FileOnly,
-            },
             max_size_px: Size {
                 width: if size.width == 0 {
                     u16::MAX
@@ -137,13 +129,6 @@ impl From<AlbumArtConfigFile> for AlbumArtConfig {
             disabled_protocols: value.disabled_protocols,
             vertical_align: value.vertical_align.into(),
             horizontal_align: value.horizontal_align.into(),
-            custom_loader: value.custom_loader.map(|arr| {
-                Arc::new(
-                    arr.into_iter()
-                        .map(|v| tilde_expand(&v).into_owned())
-                        .collect(),
-                )
-            }),
         }
     }
 }
@@ -174,8 +159,6 @@ impl From<ImageBackend> for ImageMethod {
             ImageBackend::Kitty => ImageMethod::Kitty,
             ImageBackend::Iterm2 => ImageMethod::Iterm2,
             ImageBackend::Sixel => ImageMethod::Sixel,
-            ImageBackend::UeberzugWayland => ImageMethod::UeberzugWayland,
-            ImageBackend::UeberzugX11 => ImageMethod::UeberzugX11,
             ImageBackend::Block => ImageMethod::Block,
         }
     }

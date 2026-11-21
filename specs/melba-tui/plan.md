@@ -106,9 +106,9 @@ Local commits, unpublished until the slice-2 gates below all pass.
 | 3a | 2.2 | landed `7aa9e26` | render substrate: widgets (minus browser), `dir_or_song`, `ui/song_ext`, dirstack, `panes/mod` (Pane trait, property formatting, subset `Panes`/`PaneContainer`), empty/header/progress_bar/volume/tabs/property/queue_header panes, `tab_screen` |
 | 3b | 2.2 | landed `2fb498c` | interaction shell: modals (confirm/info/input/select/keybinds/info_list/menu), queue pane, full `Ui`, `core/event_loop`, Melba-side backend thread, interactive `main.rs`, TestBackend snapshots, PTY smoke, ledger guard |
 | 4a | 2.3 | landed `08980b1` | Apple Music alignment of what has landed: drop MPD-only surface, remap favorite/playlist/repeat to Apple Music semantics, Apple-Music-shaped `Backend` + fixture (see capability matrix) |
-| 4b | 2.3 | landed (this commit) | browser widget + `ui/browser`; Artists and Albums (library) via tag browser, Playlists (library: open, play, remove songs, delete), Search (one query, catalog or library scope, kind filter), Recently Played (Apple history, not stickers); one coherent invented fixture library |
-| 4c | 2.3 | next | Lyrics (Melba-side synced-lyrics type, no `shared/lrc`), album art + image facade (kitty/sixel/iterm2/block, no ueberzug) + Melba-side image worker |
-| 4d | 2.3 | after 4c | Apple Music features rmpc lacks (matrix "add" rows): favorite state in song lists, add/remove library, Made for You / recommendations, artist page (top songs + albums), add-to-playlist duplicate check |
+| 4b | 2.3 | landed `58324b1` | browser widget + `ui/browser`; Artists and Albums (library) via tag browser, Playlists (library: open, play, remove songs, delete), Search (one query, catalog or library scope, kind filter), Recently Played (Apple history, not stickers); one coherent invented fixture library |
+| 4c | 2.3 | landed (this commit) | Lyrics (Melba-side synced-lyrics type, no `shared/lrc`), album art + image facade (kitty/sixel/iterm2/block, no ueberzug) + Melba-side image worker |
+| 4d | 2.3 | next | Apple Music features rmpc lacks (matrix "add" rows): favorite state in song lists, add/remove library, Made for You / recommendations, artist page (top songs + albums), add-to-playlist duplicate check |
 | — | 3 | after slice 2 | `Melbad` backend over D-Bus/MPRIS |
 | — | 4 | after 3 | MusicKit read boundary |
 | — | 5 | last | audit, notices, evidence, release inclusion |
