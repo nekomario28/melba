@@ -1,6 +1,6 @@
 // Derived from rmpc rmpc/src/ui/panes/mod.rs @ 3f5bb1e5d47ad16caff0f43960a9319e0d209a58.
 // rmpc is BSD-3-Clause: (c) 2024 mierak and contributors; see licenses/LICENSE-rmpc.txt and PROVENANCE.md.
-// Adapted: subset `Panes`/`PaneContainer` (browser/tag/art/lyrics land in 4) -- unported pane types resolve to `EmptyPane`, warned once; `MpdQueryResult` -> `QueryResult`; sticker properties resolve via `default`; Single/Consume/Partition/Crossfade/ActiveOutput(s) properties removed (no Apple Music equivalent); `Repeat` renders `RepeatMode`; `WidgetProperty::States` renders Repeat/Shuffle only.
+// Adapted: subset `Panes`/`PaneContainer` -- browser panes land in 4b (Artists/Albums via `tag_browser`, Playlists, Search, RecentlyPlayed); unported pane types resolve to `EmptyPane`, warned once; `MpdQueryResult` -> `QueryResult`; sticker properties resolve via `default`; Single/Consume/Partition/Crossfade/ActiveOutput(s) properties removed (no Apple Music equivalent); `Repeat` renders `RepeatMode`; `WidgetProperty::States` renders Repeat/Shuffle only.
 use std::{
     collections::{HashMap, VecDeque},
     time::Duration,
@@ -9,13 +9,17 @@ use std::{
 use anyhow::{Context, Result};
 use either::Either;
 use header::HeaderPane;
+use playlists::PlaylistsPane;
 use progress_bar::ProgressBarPane;
 use property::PropertyPane;
 use queue::QueuePane;
 use queue_header::QueueHeaderPane;
 use ratatui::{Frame, layout::Layout, prelude::Rect, style::Color, text::Span, widgets::Block};
+use recently_played::RecentlyPlayedPane;
+use search::SearchPane;
 use strum::{Display, IntoDiscriminant};
 use tabs::TabsPane;
+use tag_browser::{LibraryKind, TagBrowserPane};
 use volume::VolumePane;
 
 use super::{
@@ -49,17 +53,26 @@ use crate::{
 
 pub mod empty;
 pub mod header;
+pub mod playlists;
 pub mod progress_bar;
 pub mod property;
 pub mod queue;
 pub mod queue_header;
+pub mod recently_played;
+pub mod search;
 pub mod tabs;
+pub mod tag_browser;
 pub mod volume;
 
 #[derive(Debug, Display, strum::EnumDiscriminants)]
 pub enum Panes<'pane_ref, 'pane> {
     Queue(&'pane_ref mut QueuePane),
     QueueHeader(&'pane_ref mut QueueHeaderPane),
+    Artists(&'pane_ref mut TagBrowserPane),
+    Albums(&'pane_ref mut TagBrowserPane),
+    Playlists(&'pane_ref mut PlaylistsPane),
+    RecentlyPlayed(&'pane_ref mut RecentlyPlayedPane),
+    Search(&'pane_ref mut SearchPane),
     ProgressBar(&'pane_ref mut ProgressBarPane),
     Header(&'pane_ref mut HeaderPane),
     Tabs(&'pane_ref mut TabsPane<'pane>),
@@ -77,6 +90,11 @@ impl<P: Pane + std::fmt::Debug> BoxedPane for P {}
 pub struct PaneContainer<'panes> {
     pub queue: QueuePane,
     pub queue_header: QueueHeaderPane,
+    pub artists: TagBrowserPane,
+    pub albums: TagBrowserPane,
+    pub playlists: PlaylistsPane,
+    pub recently_played: RecentlyPlayedPane,
+    pub search: SearchPane,
     pub progress_bar: ProgressBarPane,
     pub header: HeaderPane,
     pub tabs: TabsPane<'panes>,
@@ -89,6 +107,11 @@ impl<'panes> PaneContainer<'panes> {
         Ok(Self {
             queue: QueuePane::new(ctx),
             queue_header: QueueHeaderPane::new(ctx),
+            artists: TagBrowserPane::new(LibraryKind::Artists, PaneType::Artists, ctx),
+            albums: TagBrowserPane::new(LibraryKind::Albums, PaneType::Albums, ctx),
+            playlists: PlaylistsPane::new(ctx),
+            recently_played: RecentlyPlayedPane::new(PaneType::RecentlyPlayed, vec![], None, ctx),
+            search: SearchPane::new(ctx),
             progress_bar: ProgressBarPane::new(),
             header: HeaderPane::new(),
             tabs: TabsPane::new(ctx)?,
@@ -127,6 +150,11 @@ impl<'panes> PaneContainer<'panes> {
         match pane {
             PaneType::Queue => Ok(Panes::Queue(&mut self.queue)),
             PaneType::QueueHeader() => Ok(Panes::QueueHeader(&mut self.queue_header)),
+            PaneType::Artists => Ok(Panes::Artists(&mut self.artists)),
+            PaneType::Albums => Ok(Panes::Albums(&mut self.albums)),
+            PaneType::Playlists => Ok(Panes::Playlists(&mut self.playlists)),
+            PaneType::RecentlyPlayed => Ok(Panes::RecentlyPlayed(&mut self.recently_played)),
+            PaneType::Search => Ok(Panes::Search(&mut self.search)),
             PaneType::ProgressBar => Ok(Panes::ProgressBar(&mut self.progress_bar)),
             PaneType::Header => Ok(Panes::Header(&mut self.header)),
             PaneType::Tabs => Ok(Panes::Tabs(&mut self.tabs)),
@@ -172,6 +200,11 @@ macro_rules! pane_call {
         match &mut $screen {
             Panes::Queue(s) => s.$fn($($param),+),
             Panes::QueueHeader(s) => s.$fn($($param),+),
+            Panes::Artists(s) => s.$fn($($param),+),
+            Panes::Albums(s) => s.$fn($($param),+),
+            Panes::Playlists(s) => s.$fn($($param),+),
+            Panes::RecentlyPlayed(s) => s.$fn($($param),+),
+            Panes::Search(s) => s.$fn($($param),+),
             Panes::ProgressBar(s) => s.$fn($($param),+),
             Panes::Header(s) => s.$fn($($param),+),
             Panes::Tabs(s) => s.$fn($($param),+),

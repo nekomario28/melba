@@ -235,3 +235,130 @@ fn tiny_20x5(ctx: Ctx, terminal: ratatui::Terminal<ratatui::backend::TestBackend
     let lines = render_ui(&mut ui, &mut ctx, &mut terminal);
     assert_snapshot("tiny_20x5", &lines);
 }
+
+fn invented_album(
+    id: &str,
+    name: &str,
+    artist: &str,
+    year: u16,
+    tracks: usize,
+) -> crate::model::AlbumSummary {
+    crate::model::AlbumSummary {
+        id: id.to_owned(),
+        name: name.to_owned(),
+        artist: artist.to_owned(),
+        year: Some(year),
+        track_count: tracks,
+    }
+}
+
+/// Feed a backend query result to the pane the way the event loop does.
+fn deliver(
+    ui: &mut Ui,
+    ctx: &mut Ctx,
+    id: &'static str,
+    target: crate::config::tabs::PaneType,
+    data: crate::backend::QueryResult,
+) {
+    ui.on_command_finished(id, Some(target), data, ctx)
+        .expect("on_command_finished");
+}
+
+#[rstest]
+fn artists_drilled_120x40(ctx: Ctx, terminal: ratatui::Terminal<ratatui::backend::TestBackend>) {
+    use crate::{
+        backend::QueryResult, config::tabs::PaneType, model::ArtistSummary, ui::dirstack::Path,
+    };
+    let mut ctx = seeded_ctx(ctx);
+    ctx.active_tab = "Artists".into();
+    let mut terminal = terminal;
+    terminal.backend_mut().resize(120, 40);
+    let mut ui = Ui::new(&ctx).expect("ui");
+
+    deliver(
+        &mut ui,
+        &mut ctx,
+        "init",
+        PaneType::Artists,
+        QueryResult::ArtistList {
+            data: vec![
+                ArtistSummary {
+                    id: "ar-1".into(),
+                    name: "Cassia".into(),
+                },
+                ArtistSummary {
+                    id: "ar-2".into(),
+                    name: "The Quiet Meridian".into(),
+                },
+                ArtistSummary {
+                    id: "ar-3".into(),
+                    name: "Vesper Alder".into(),
+                },
+            ],
+            path: None,
+        },
+    );
+    deliver(
+        &mut ui,
+        &mut ctx,
+        "fetch_albums",
+        PaneType::Artists,
+        QueryResult::AlbumList {
+            data: vec![
+                invented_album("al-1", "Northern Fields", "Cassia", 2021, 5),
+                invented_album("al-2", "Paper Satellites", "Cassia", 2023, 3),
+            ],
+            path: Some(Path::from("ar-1".to_owned())),
+        },
+    );
+    // Open artist dir, then album dir.
+    for _ in 0..2 {
+        crate::ui::browser::BrowserPane::open(&mut ui.panes.artists, false, &ctx).expect("open");
+    }
+    deliver(
+        &mut ui,
+        &mut ctx,
+        "fetch_songs",
+        PaneType::Artists,
+        QueryResult::SongsList {
+            data: invented_queue()[..2].to_vec(),
+            path: Some(Path::from("ar-1".to_owned()).join("al-1")),
+        },
+    );
+    crate::ui::browser::BrowserPane::open(&mut ui.panes.artists, false, &ctx).expect("enter album");
+
+    let lines = render_ui(&mut ui, &mut ctx, &mut terminal);
+    assert_snapshot("artists_drilled_120x40", &lines);
+}
+
+#[rstest]
+fn search_results_120x40(ctx: Ctx, terminal: ratatui::Terminal<ratatui::backend::TestBackend>) {
+    use crate::{
+        backend::QueryResult,
+        config::tabs::PaneType,
+        model::{SearchKind, SearchResults, SearchScope},
+    };
+    let mut ctx = seeded_ctx(ctx);
+    ctx.active_tab = "Search".into();
+    let mut terminal = terminal;
+    terminal.backend_mut().resize(120, 40);
+    let mut ui = Ui::new(&ctx).expect("ui");
+
+    ui.panes.search.set_query_for_test("aurora", &ctx);
+    ui.panes
+        .search
+        .set_filters_for_test(SearchScope::Library, SearchKind::Songs);
+    deliver(
+        &mut ui,
+        &mut ctx,
+        "search",
+        PaneType::Search,
+        QueryResult::SearchList(Box::new(SearchResults {
+            songs: invented_queue()[..3].to_vec(),
+            ..Default::default()
+        })),
+    );
+
+    let lines = render_ui(&mut ui, &mut ctx, &mut terminal);
+    assert_snapshot("search_results_120x40", &lines);
+}

@@ -155,7 +155,7 @@ impl QueuePane {
                     acc.1 = Some(idx);
                 }
 
-                acc.0.push(Enqueue::File { path });
+                acc.0.push(Enqueue::Song { uri: path });
 
                 acc
             })

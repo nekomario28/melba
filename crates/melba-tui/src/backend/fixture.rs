@@ -12,19 +12,22 @@ use chrono::Utc;
 use crate::{
     backend::{Backend, metadata},
     model::{
-        Bound, PlaylistSummary, QueuePosition, RepeatMode, Song, State, Status, ValueChange, Volume,
+        AlbumSummary, ArtistSummary, Bound, PlaylistSummary, QueuePosition, RepeatMode, SearchKind,
+        SearchResults, SearchScope, Song, State, Status, ValueChange, Volume,
     },
     shared::version::Version,
 };
 
 static PLAY_STARTED: AtomicU64 = AtomicU64::new(0);
 
+#[allow(clippy::too_many_arguments)] // invented catalog rows read like a table
 fn demo_song(
     id: u32,
     file: &str,
     title: &str,
     artist: &str,
     album: &str,
+    year: u16,
     secs: u64,
     track: u32,
 ) -> Song {
@@ -34,8 +37,8 @@ fn demo_song(
         ("album", album),
         ("albumartist", artist),
         ("track", &track.to_string()),
-        ("date", "2026"),
-        ("genre", "J-Pop"),
+        ("date", &year.to_string()),
+        ("genre", "Ambient Pop"),
         ("format", "44100:16:2"),
     ]);
     meta.insert("disc".to_owned(), "1".into());
@@ -44,120 +47,457 @@ fn demo_song(
         file: file.to_owned(),
         duration: Some(Duration::from_secs(secs)),
         metadata: meta,
-        last_modified: Utc::now(),
+        last_modified: chrono::DateTime::from_timestamp(1_700_000_000, 0).unwrap_or_else(Utc::now),
         added: None,
     }
 }
 
-fn demo_queue() -> Vec<Song> {
-    vec![
-        demo_song(
-            1,
-            "stream:1679278167",
-            "アイドル",
-            "YOASOBI",
-            "アイドル",
-            213,
-            1,
-        ),
-        demo_song(
-            2,
-            "stream:1789988130",
-            "夜に駆ける",
-            "YOASOBI",
-            "THE BOOK",
-            260,
-            2,
-        ),
-        demo_song(
-            3,
-            "stream:1540031343",
-            "怪獣の花唄",
-            "Vaundy",
-            "replica",
-            227,
-            3,
-        ),
-        demo_song(
-            4,
-            "stream:1613835530",
-            "ドライフラワー",
-            "優里",
-            "壱",
-            280,
-            4,
-        ),
-        demo_song(5, "stream:1804813663", "唱", "Ado", "唱", 195, 5),
-        demo_song(
-            6,
-            "stream:1696826782",
-            "Subtitle",
-            "Official髭男dism",
-            "Subtitle",
-            305,
-            6,
-        ),
-        demo_song(
-            7,
-            "stream:1771554857",
-            "新時代",
-            "Ado",
-            "ONE PIECE FILM RED",
-            230,
-            7,
-        ),
-        demo_song(
-            8,
-            "stream:1661407794",
-            "KICK BACK",
-            "米津玄師",
-            "KICK BACK",
-            195,
-            8,
-        ),
-        demo_song(
-            9,
-            "stream:1617414240",
-            "残響散歌",
-            "Aimer",
-            "残響散歌",
-            190,
-            9,
-        ),
-        demo_song(
-            10,
-            "stream:1727121366",
-            "ミックスナッツ",
-            "Official髭男dism",
-            "ミックスナッツ",
-            213,
-            10,
-        ),
-        demo_song(
-            11,
-            "stream:1700414219",
-            "逆光",
-            "Ado",
-            "ウタの歌 ONE PIECE FILM RED",
-            241,
-            11,
-        ),
-        demo_song(
-            12,
-            "stream:1661639767",
-            "W/X/Y",
-            "Tani Yuuki",
-            "W/X/Y",
-            231,
-            12,
-        ),
-    ]
+/// One coherent invented library: 4 artists, 6 albums (Cassia Vale and The
+/// Quiet Array have two each), 25 songs, plus a handful of catalog-only items
+/// that exist for search but are not in the user's library. No real artist,
+/// album or song names.
+struct LibraryData {
+    artists: Vec<ArtistSummary>,
+    /// (summary, artist id, song uris in track order)
+    albums: Vec<(AlbumSummary, String, Vec<String>)>,
+    /// every song the fixture knows, library and catalog extras
+    catalog: Vec<Song>,
+    /// uris that are in the user's library
+    library_uris: std::collections::HashSet<String>,
+    /// catalog-only artists/albums (searchable in Catalog scope)
+    extra_artists: Vec<ArtistSummary>,
+    extra_albums: Vec<AlbumSummary>,
+    recently: Vec<String>,
+}
+
+fn library_data() -> LibraryData {
+    let mut artists = Vec::new();
+    let mut albums = Vec::new();
+    let mut catalog = Vec::new();
+    let mut library_uris = std::collections::HashSet::new();
+
+    let push_album = |artist: &ArtistSummary,
+                      id: &str,
+                      name: &str,
+                      year: u16,
+                      songs: Vec<Song>,
+                      artists: &mut Vec<ArtistSummary>,
+                      albums: &mut Vec<(AlbumSummary, String, Vec<String>)>,
+                      catalog: &mut Vec<Song>| {
+        if !artists.contains(artist) {
+            artists.push(artist.clone());
+        }
+        let uris: Vec<String> = songs.iter().map(|s| s.file.clone()).collect();
+        albums.push((
+            AlbumSummary {
+                id: id.to_owned(),
+                name: name.to_owned(),
+                artist: artist.name.clone(),
+                year: Some(year),
+                track_count: uris.len(),
+            },
+            artist.id.clone(),
+            uris,
+        ));
+        catalog.extend(songs);
+    };
+
+    let cassia = ArtistSummary {
+        id: "ar-1".into(),
+        name: "Cassia Vale".into(),
+    };
+    push_album(
+        &cassia,
+        "al-1",
+        "Northern Fields",
+        2021,
+        vec![
+            demo_song(
+                0,
+                "stream:1001",
+                "Aurora Lines",
+                "Cassia Vale",
+                "Northern Fields",
+                2021,
+                510,
+                1,
+            ),
+            demo_song(
+                0,
+                "stream:1002",
+                "Meadow Static",
+                "Cassia Vale",
+                "Northern Fields",
+                2021,
+                540,
+                2,
+            ),
+            demo_song(
+                0,
+                "stream:1003",
+                "Paper Field",
+                "Cassia Vale",
+                "Northern Fields",
+                2021,
+                480,
+                3,
+            ),
+            demo_song(
+                0,
+                "stream:1004",
+                "Tide Pool",
+                "Cassia Vale",
+                "Northern Fields",
+                2021,
+                465,
+                4,
+            ),
+            demo_song(
+                0,
+                "stream:1005",
+                "Winter Lattice",
+                "Cassia Vale",
+                "Northern Fields",
+                2021,
+                570,
+                5,
+            ),
+        ],
+        &mut artists,
+        &mut albums,
+        &mut catalog,
+    );
+    push_album(
+        &cassia,
+        "al-2",
+        "Paper Satellites",
+        2023,
+        vec![
+            demo_song(
+                0,
+                "stream:1006",
+                "Orbit Fold",
+                "Cassia Vale",
+                "Paper Satellites",
+                2023,
+                495,
+                1,
+            ),
+            demo_song(
+                0,
+                "stream:1007",
+                "Static Bloom",
+                "Cassia Vale",
+                "Paper Satellites",
+                2023,
+                450,
+                2,
+            ),
+            demo_song(
+                0,
+                "stream:1008",
+                "Late Meridian",
+                "Cassia Vale",
+                "Paper Satellites",
+                2023,
+                525,
+                3,
+            ),
+        ],
+        &mut artists,
+        &mut albums,
+        &mut catalog,
+    );
+
+    let quiet = ArtistSummary {
+        id: "ar-2".into(),
+        name: "The Quiet Array".into(),
+    };
+    push_album(
+        &quiet,
+        "al-3",
+        "Low Tide",
+        2020,
+        vec![
+            demo_song(
+                0,
+                "stream:1009",
+                "Copper Veins",
+                "The Quiet Array",
+                "Low Tide",
+                2020,
+                570,
+                1,
+            ),
+            demo_song(
+                0,
+                "stream:1010",
+                "Glass Meridian",
+                "The Quiet Array",
+                "Low Tide",
+                2020,
+                600,
+                2,
+            ),
+            demo_song(
+                0,
+                "stream:1011",
+                "Salt Lines",
+                "The Quiet Array",
+                "Low Tide",
+                2020,
+                465,
+                3,
+            ),
+            demo_song(
+                0,
+                "stream:1012",
+                "Drift Mark",
+                "The Quiet Array",
+                "Low Tide",
+                2020,
+                435,
+                4,
+            ),
+        ],
+        &mut artists,
+        &mut albums,
+        &mut catalog,
+    );
+    push_album(
+        &quiet,
+        "al-4",
+        "Second Weather",
+        2022,
+        vec![
+            demo_song(
+                0,
+                "stream:1013",
+                "Quiet Front",
+                "The Quiet Array",
+                "Second Weather",
+                2022,
+                480,
+                1,
+            ),
+            demo_song(
+                0,
+                "stream:1014",
+                "Hollow Rain",
+                "The Quiet Array",
+                "Second Weather",
+                2022,
+                510,
+                2,
+            ),
+            demo_song(
+                0,
+                "stream:1015",
+                "Mist Count",
+                "The Quiet Array",
+                "Second Weather",
+                2022,
+                420,
+                3,
+            ),
+        ],
+        &mut artists,
+        &mut albums,
+        &mut catalog,
+    );
+
+    let vesper = ArtistSummary {
+        id: "ar-3".into(),
+        name: "Vesper Line".into(),
+    };
+    push_album(
+        &vesper,
+        "al-5",
+        "Late Arrivals",
+        2024,
+        vec![
+            demo_song(
+                0,
+                "stream:1016",
+                "Paper Signal",
+                "Vesper Line",
+                "Late Arrivals",
+                2024,
+                480,
+                1,
+            ),
+            demo_song(
+                0,
+                "stream:1017",
+                "Night Ledger",
+                "Vesper Line",
+                "Late Arrivals",
+                2024,
+                540,
+                2,
+            ),
+            demo_song(
+                0,
+                "stream:1018",
+                "Vesper Bell",
+                "Vesper Line",
+                "Late Arrivals",
+                2024,
+                465,
+                3,
+            ),
+            demo_song(
+                0,
+                "stream:1019",
+                "Arrival Gate",
+                "Vesper Line",
+                "Late Arrivals",
+                2024,
+                510,
+                4,
+            ),
+            demo_song(
+                0,
+                "stream:1020",
+                "Last Platform",
+                "Vesper Line",
+                "Late Arrivals",
+                2024,
+                555,
+                5,
+            ),
+        ],
+        &mut artists,
+        &mut albums,
+        &mut catalog,
+    );
+
+    let maren = ArtistSummary {
+        id: "ar-4".into(),
+        name: "Maren Hollow".into(),
+    };
+    push_album(
+        &maren,
+        "al-6",
+        "Blue Interval",
+        2019,
+        vec![
+            demo_song(
+                0,
+                "stream:1021",
+                "Blue Interval",
+                "Maren Hollow",
+                "Blue Interval",
+                2019,
+                600,
+                1,
+            ),
+            demo_song(
+                0,
+                "stream:1022",
+                "Hollow Light",
+                "Maren Hollow",
+                "Blue Interval",
+                2019,
+                450,
+                2,
+            ),
+            demo_song(
+                0,
+                "stream:1023",
+                "Second Stair",
+                "Maren Hollow",
+                "Blue Interval",
+                2019,
+                480,
+                3,
+            ),
+            demo_song(
+                0,
+                "stream:1024",
+                "Window Seat",
+                "Maren Hollow",
+                "Blue Interval",
+                2019,
+                510,
+                4,
+            ),
+            demo_song(
+                0,
+                "stream:1025",
+                "Evening Plot",
+                "Maren Hollow",
+                "Blue Interval",
+                2019,
+                420,
+                5,
+            ),
+        ],
+        &mut artists,
+        &mut albums,
+        &mut catalog,
+    );
+
+    library_uris.extend(catalog.iter().map(|s| s.file.clone()));
+
+    // Catalog-only extras: searchable in Catalog scope, absent from Library.
+    let extra_artists = vec![ArtistSummary {
+        id: "ar-9".to_owned(),
+        name: "Static Choir".to_owned(),
+    }];
+    let extra_albums = vec![AlbumSummary {
+        id: "al-9".to_owned(),
+        name: "Noise Garden".to_owned(),
+        artist: "Static Choir".to_owned(),
+        year: Some(2025),
+        track_count: 2,
+    }];
+    catalog.push(demo_song(
+        0,
+        "stream:2001",
+        "Noise Garden",
+        "Static Choir",
+        "Noise Garden",
+        2025,
+        390,
+        1,
+    ));
+    catalog.push(demo_song(
+        0,
+        "stream:2002",
+        "Choir Static",
+        "Static Choir",
+        "Noise Garden",
+        2025,
+        405,
+        2,
+    ));
+
+    let recently = vec![
+        "stream:1016".to_owned(),
+        "stream:1001".to_owned(),
+        "stream:1009".to_owned(),
+        "stream:1021".to_owned(),
+        "stream:1013".to_owned(),
+        "stream:1006".to_owned(),
+    ];
+
+    LibraryData {
+        artists,
+        albums,
+        catalog,
+        library_uris,
+        extra_artists,
+        extra_albums,
+        recently,
+    }
 }
 
 /// Fully self-contained backend used by `--fixture`. Position is clock-driven
 /// so the progress bar animates like a real player.
 pub struct Fixture {
     queue: Vec<Song>,
+    library: LibraryData,
     current: Option<usize>,
     state: State,
     volume: Volume,
@@ -170,13 +510,30 @@ pub struct Fixture {
     started_at: Option<Instant>,
     paused_elapsed: Duration,
     events: Vec<crate::model::BackendEvent>,
+    /// Count of `search` calls made on the backend thread; lets tests prove
+    /// the pane does not query for an empty query.
+    pub(crate) search_calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl Default for Fixture {
     fn default() -> Self {
-        let queue = demo_queue();
+        let library = library_data();
+        // The queue is built from library songs.
+        let queue: Vec<Song> = library
+            .catalog
+            .iter()
+            .filter(|s| library.library_uris.contains(&s.file))
+            .take(5)
+            .cloned()
+            .enumerate()
+            .map(|(i, mut s)| {
+                s.id = i as u32 + 1;
+                s
+            })
+            .collect();
         Self {
             queue,
+            library,
             current: Some(0),
             state: State::Play,
             volume: Volume::new(65),
@@ -196,10 +553,17 @@ impl Default for Fixture {
                         id: "pl-2".to_owned(),
                         name: "Quiet Focus".to_owned(),
                     },
-                    Vec::new(),
+                    vec!["stream:1014".to_owned(), "stream:1015".to_owned()],
+                ),
+                (
+                    PlaylistSummary {
+                        id: "pl-3".to_owned(),
+                        name: "Weekend Circuit".to_owned(),
+                    },
+                    vec!["stream:1016".to_owned(), "stream:1018".to_owned()],
                 ),
             ],
-            next_playlist_id: 3,
+            next_playlist_id: 4,
             version: 1,
             started_at: Some(
                 Instant::now()
@@ -208,6 +572,7 @@ impl Default for Fixture {
             ),
             paused_elapsed: Duration::ZERO,
             events: Vec::new(),
+            search_calls: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
         }
     }
 }
@@ -531,15 +896,26 @@ impl Backend for Fixture {
 
     fn add_to_queue(&mut self, file: &str, _position: Option<QueuePosition>) -> Result<()> {
         let id = self.queue.iter().map(|s| s.id).max().unwrap_or(0) + 1;
-        self.queue.push(demo_song(
-            id,
-            file,
-            "Fixture track",
-            "Fixture artist",
-            "Fixture album",
-            200,
-            id,
-        ));
+        let mut song = self
+            .library
+            .catalog
+            .iter()
+            .find(|s| s.file == file)
+            .cloned()
+            .unwrap_or_else(|| {
+                demo_song(
+                    id,
+                    file,
+                    "Fixture track",
+                    "Fixture artist",
+                    "Fixture album",
+                    2026,
+                    200,
+                    id,
+                )
+            });
+        song.id = id;
+        self.queue.push(song);
         self.emit(crate::model::BackendEvent::Playlist);
         self.bump();
         Ok(())
@@ -548,18 +924,26 @@ impl Backend for Fixture {
     fn play_next(&mut self, file: &str) -> Result<()> {
         let id = self.queue.iter().map(|s| s.id).max().unwrap_or(0) + 1;
         let at = self.current.map_or(self.queue.len(), |i| i + 1);
-        self.queue.insert(
-            at,
-            demo_song(
-                id,
-                file,
-                "Fixture track",
-                "Fixture artist",
-                "Fixture album",
-                200,
-                id,
-            ),
-        );
+        let mut song = self
+            .library
+            .catalog
+            .iter()
+            .find(|s| s.file == file)
+            .cloned()
+            .unwrap_or_else(|| {
+                demo_song(
+                    id,
+                    file,
+                    "Fixture track",
+                    "Fixture artist",
+                    "Fixture album",
+                    2026,
+                    200,
+                    id,
+                )
+            });
+        song.id = id;
+        self.queue.insert(at, song);
         self.emit(crate::model::BackendEvent::Playlist);
         self.bump();
         Ok(())
@@ -580,5 +964,165 @@ impl Backend for Fixture {
         self.emit(crate::model::BackendEvent::Playlist);
         self.bump();
         Ok(())
+    }
+
+    fn playlist_songs(&mut self, playlist_id: &str) -> Result<Vec<Song>> {
+        let uris = self
+            .playlists
+            .iter()
+            .find(|(p, _)| p.id == playlist_id)
+            .map(|(_, items)| items.clone())
+            .unwrap_or_default();
+        Ok(uris
+            .iter()
+            .filter_map(|uri| {
+                self.library
+                    .catalog
+                    .iter()
+                    .find(|s| &s.file == uri)
+                    .cloned()
+            })
+            .collect())
+    }
+
+    fn remove_from_playlist(&mut self, playlist_id: &str, uris: &[String]) -> Result<()> {
+        if let Some((_, items)) = self.playlists.iter_mut().find(|(p, _)| p.id == playlist_id) {
+            items.retain(|u| !uris.contains(u));
+        }
+        Ok(())
+    }
+
+    fn delete_playlist(&mut self, playlist_id: &str) -> Result<()> {
+        self.playlists.retain(|(p, _)| p.id != playlist_id);
+        Ok(())
+    }
+
+    fn library_artists(&mut self) -> Result<Vec<ArtistSummary>> {
+        Ok(self.library.artists.clone())
+    }
+
+    fn library_albums(&mut self) -> Result<Vec<AlbumSummary>> {
+        Ok(self
+            .library
+            .albums
+            .iter()
+            .map(|(a, _, _)| a.clone())
+            .collect())
+    }
+
+    fn library_artist_albums(&mut self, artist: &ArtistSummary) -> Result<Vec<AlbumSummary>> {
+        // Derived from library albums filtered by artist id (no dedicated
+        // Melba read exists).
+        Ok(self
+            .library
+            .albums
+            .iter()
+            .filter(|(a, artist_id, _)| artist_id == &artist.id || a.artist == artist.name)
+            .map(|(a, _, _)| a.clone())
+            .collect())
+    }
+
+    fn album_songs(&mut self, album_id: &str) -> Result<Vec<Song>> {
+        let uris = self
+            .library
+            .albums
+            .iter()
+            .find(|(a, _, _)| a.id == album_id)
+            .map(|(_, _, uris)| uris.clone())
+            .unwrap_or_default();
+        Ok(uris
+            .iter()
+            .filter_map(|uri| {
+                self.library
+                    .catalog
+                    .iter()
+                    .find(|s| &s.file == uri)
+                    .cloned()
+            })
+            .collect())
+    }
+
+    fn search(
+        &mut self,
+        query: &str,
+        scope: SearchScope,
+        kind: SearchKind,
+    ) -> Result<SearchResults> {
+        self.search_calls.fetch_add(1, Ordering::Relaxed);
+        let needle = query.to_lowercase();
+        let meta = |s: &Song, key: &str| {
+            s.metadata
+                .get(key)
+                .map(|v| v.first().to_lowercase())
+                .unwrap_or_default()
+        };
+        let in_library = |s: &&Song| self.library.library_uris.contains(&s.file);
+
+        let mut result = SearchResults::default();
+        let catalog: Vec<&Song> = match scope {
+            SearchScope::Library => self.library.catalog.iter().filter(in_library).collect(),
+            SearchScope::Catalog => self.library.catalog.iter().collect(),
+        };
+        match kind {
+            SearchKind::Songs => {
+                result.songs = catalog
+                    .into_iter()
+                    .filter(|s| {
+                        meta(s, "title").contains(&needle)
+                            || meta(s, "artist").contains(&needle)
+                            || meta(s, "album").contains(&needle)
+                    })
+                    .cloned()
+                    .collect();
+            }
+            SearchKind::Albums => {
+                let mut albums = self.library_albums().unwrap_or_default();
+                if scope == SearchScope::Catalog {
+                    albums.extend(self.library.extra_albums.iter().cloned());
+                }
+                result.albums = albums
+                    .into_iter()
+                    .filter(|a| {
+                        a.name.to_lowercase().contains(&needle)
+                            || a.artist.to_lowercase().contains(&needle)
+                    })
+                    .collect();
+            }
+            SearchKind::Artists => {
+                let mut artists = self.library.artists.clone();
+                if scope == SearchScope::Catalog {
+                    artists.extend(self.library.extra_artists.iter().cloned());
+                }
+                result.artists = artists
+                    .into_iter()
+                    .filter(|a| a.name.to_lowercase().contains(&needle))
+                    .collect();
+            }
+            SearchKind::Playlists => {
+                result.playlists = self
+                    .playlists
+                    .iter()
+                    .map(|(p, _)| p.clone())
+                    .filter(|p| p.name.to_lowercase().contains(&needle))
+                    .collect();
+            }
+        }
+        Ok(result)
+    }
+
+    fn recently_played(&mut self, limit: usize) -> Result<Vec<Song>> {
+        Ok(self
+            .library
+            .recently
+            .iter()
+            .take(limit)
+            .filter_map(|uri| {
+                self.library
+                    .catalog
+                    .iter()
+                    .find(|s| &s.file == uri)
+                    .cloned()
+            })
+            .collect())
     }
 }

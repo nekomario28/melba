@@ -4,7 +4,9 @@
 // Apple Music equivalent are removed from the runtime enums (config files
 // warn+drop them at load); `ToggleRepeat` cycles `RepeatMode` via
 // `set_repeat` (`Cmd::SetLoop(0/1/2)`); `Save{current}` adds the current song
-// to a library playlist; IPC/remote removed.
+// to a library playlist; IPC/remote removed. Event/query routing extended
+// for the 4b browser panes; `panes` is `pub(crate)` for test-driven pane setup.
+pub mod browser;
 pub mod dir_or_song;
 pub mod dirstack;
 pub mod input;
@@ -104,7 +106,8 @@ pub enum UiEvent {
 }
 
 pub struct Ui<'ui> {
-    panes: PaneContainer<'ui>,
+    /// `pub(crate)` for tests that drive a specific pane (snapshot setup).
+    pub(crate) panes: PaneContainer<'ui>,
     modals: Vec<Box<dyn Modal>>,
     tabs: HashMap<TabName, TabScreen>,
     layout: SizedPaneOrSplit,
@@ -684,6 +687,10 @@ impl<'ui> Ui<'ui> {
             match self.panes.get_mut(pane_type, ctx)? {
                 Panes::Queue(p) => p.on_event(&mut event, visible, ctx),
                 Panes::QueueHeader(p) => p.on_event(&mut event, visible, ctx),
+                Panes::Artists(p) | Panes::Albums(p) => p.on_event(&mut event, visible, ctx),
+                Panes::Playlists(p) => p.on_event(&mut event, visible, ctx),
+                Panes::RecentlyPlayed(p) => p.on_event(&mut event, visible, ctx),
+                Panes::Search(p) => p.on_event(&mut event, visible, ctx),
                 Panes::ProgressBar(p) => p.on_event(&mut event, visible, ctx),
                 Panes::Header(p) => p.on_event(&mut event, visible, ctx),
                 Panes::Tabs(p) => p.on_event(&mut event, visible, ctx),
@@ -720,6 +727,12 @@ impl<'ui> Ui<'ui> {
                 match self.panes.get_mut(&pane_type, ctx)? {
                     Panes::Queue(p) => p.on_query_finished(id, data, visible, ctx),
                     Panes::QueueHeader(p) => p.on_query_finished(id, data, visible, ctx),
+                    Panes::Artists(p) | Panes::Albums(p) => {
+                        p.on_query_finished(id, data, visible, ctx)
+                    }
+                    Panes::Playlists(p) => p.on_query_finished(id, data, visible, ctx),
+                    Panes::RecentlyPlayed(p) => p.on_query_finished(id, data, visible, ctx),
+                    Panes::Search(p) => p.on_query_finished(id, data, visible, ctx),
                     Panes::ProgressBar(p) => p.on_query_finished(id, data, visible, ctx),
                     Panes::Header(p) => p.on_query_finished(id, data, visible, ctx),
                     Panes::Tabs(p) => p.on_query_finished(id, data, visible, ctx),

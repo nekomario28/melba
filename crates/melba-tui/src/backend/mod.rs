@@ -8,7 +8,8 @@ use std::collections::{HashMap, HashSet};
 use crate::{
     config::tabs::PaneType,
     model::{
-        BackendEvent, PlaylistSummary, QueuePosition, RepeatMode, Song, State, Status, ValueChange,
+        AlbumSummary, ArtistSummary, BackendEvent, Delete, PlaylistSummary, QueuePosition,
+        RepeatMode, SearchKind, SearchResults, SearchScope, Song, State, Status, ValueChange,
         Volume,
     },
     shared::version::Version,
@@ -91,6 +92,48 @@ pub trait Backend {
     /// Create a new library playlist and return its summary.
     fn create_playlist(&mut self, name: &str) -> Result<PlaylistSummary>;
 
+    /// Songs of a library playlist (`PlaylistItems` worker request).
+    fn playlist_songs(&mut self, playlist_id: &str) -> Result<Vec<Song>>;
+    /// Remove songs from a library playlist (`RemoveFromPlaylist`).
+    fn remove_from_playlist(&mut self, playlist_id: &str, uris: &[String]) -> Result<()>;
+    /// Delete a library playlist (`mk.playlist_delete`).
+    fn delete_playlist(&mut self, playlist_id: &str) -> Result<()>;
+
+    // --- library browse / search / history ---
+
+    /// The user's library artists (`/me/library/artists`, `FollowedArtists`).
+    fn library_artists(&mut self) -> Result<Vec<ArtistSummary>>;
+    /// The user's library albums (`/me/library/albums`, `SavedAlbums`).
+    fn library_albums(&mut self) -> Result<Vec<AlbumSummary>>;
+    /// Albums of one library artist. Melba has no library-artist->albums read
+    /// today; backends derive it by filtering `library_albums` by artist.
+    fn library_artist_albums(&mut self, artist: &ArtistSummary) -> Result<Vec<AlbumSummary>>;
+    /// Songs of one album (`AlbumTracks` worker request).
+    fn album_songs(&mut self, album_id: &str) -> Result<Vec<Song>>;
+    /// Catalog/library search (`Search` worker request).
+    fn search(
+        &mut self,
+        query: &str,
+        scope: SearchScope,
+        kind: SearchKind,
+    ) -> Result<SearchResults>;
+    /// Listening history, most recent first (`RecentlyPlayed`).
+    fn recently_played(&mut self, limit: usize) -> Result<Vec<Song>>;
+
+    /// Upstream `MpdClientExt::delete_multiple` adapted: executes each
+    /// `Delete` against library playlists.
+    fn delete_multiple(&mut self, items: Vec<Delete>) -> Result<()> {
+        for item in items {
+            match item {
+                Delete::Playlist { id } => self.delete_playlist(&id)?,
+                Delete::PlaylistItems { playlist_id, uris } => {
+                    self.remove_from_playlist(&playlist_id, &uris)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
     // --- queue ---
     fn delete_from_queue(&mut self, songs: Vec<u32>) -> Result<()>;
     fn move_in_queue(&mut self, from: usize, to: usize) -> Result<()>;
@@ -111,9 +154,9 @@ pub trait Backend {
         Ok(())
     }
 
-    /// Upstream `MpdClientExt::enqueue_multiple` adapted: `Enqueue::File` and
-    /// `Enqueue::Directory` map onto `add_to_queue`; `Enqueue::Playlist` and
-    /// `Enqueue::Find` have no Melba equivalent and count as errors.
+    /// Upstream `MpdClientExt::enqueue_multiple` adapted: `Enqueue::Song`
+    /// maps onto `add_to_queue`; `Enqueue::Album`/`Playlist` resolve to their
+    /// songs via `album_songs`/`playlist_songs` first.
     fn enqueue_multiple(
         &mut self,
         mut items: Vec<crate::model::Enqueue>,
@@ -144,15 +187,56 @@ pub trait Backend {
         let items_len = items.len();
         let mut errors = 0;
         for item in &items {
-            match item {
-                Enqueue::File { path } | Enqueue::Directory { path } => {
-                    if let Err(err) = self.add_to_queue(path, position) {
-                        log::error!(error:? = err; "Failed to add item to the queue");
+            // Albums and playlists resolve to their songs on the backend
+            // thread; a resolution failure counts as one error, upstream
+            // style.
+            let uris: Vec<String> = match item {
+                Enqueue::Song { uri } => vec![uri.clone()],
+                Enqueue::Album { id } => match self.album_songs(id) {
+                    Ok(songs) => songs.into_iter().map(|s| s.file).collect(),
+                    Err(err) => {
+                        log::warn!(err:?; "Failed to resolve album for enqueue");
                         errors += 1;
+                        continue;
+                    }
+                },
+                Enqueue::Playlist { id } => match self.playlist_songs(id) {
+                    Ok(songs) => songs.into_iter().map(|s| s.file).collect(),
+                    Err(err) => {
+                        log::warn!(err:?; "Failed to resolve playlist for enqueue");
+                        errors += 1;
+                        continue;
+                    }
+                },
+                Enqueue::Artist { id } => {
+                    let albums = self.library_artists().and_then(|artists| {
+                        artists
+                            .iter()
+                            .find(|a| &a.id == id)
+                            .map_or_else(|| Ok(Vec::new()), |a| self.library_artist_albums(a))
+                    });
+                    match albums {
+                        Ok(albums) => albums
+                            .iter()
+                            .flat_map(|a| {
+                                self.album_songs(&a.id)
+                                    .map(|songs| {
+                                        songs.into_iter().map(|s| s.file).collect::<Vec<_>>()
+                                    })
+                                    .unwrap_or_default()
+                            })
+                            .collect(),
+                        Err(err) => {
+                            log::warn!(err:?; "Failed to resolve artist for enqueue");
+                            errors += 1;
+                            continue;
+                        }
                     }
                 }
-                Enqueue::Playlist { .. } | Enqueue::Find { .. } => {
-                    log::warn!("Enqueueing playlists/find queries is not available in melba-tui");
+            };
+            for uri in &uris {
+                if let Err(err) = self.add_to_queue(uri, position) {
+                    log::error!(error:? = err; "Failed to add item to the queue");
                     errors += 1;
                 }
             }
@@ -196,6 +280,24 @@ pub enum QueryResult {
         source_event: Option<BackendEvent>,
     },
     Queue(Vec<Song>),
+    SongsList {
+        data: Vec<Song>,
+        path: Option<crate::ui::dirstack::Path>,
+    },
+    ArtistList {
+        data: Vec<ArtistSummary>,
+        path: Option<crate::ui::dirstack::Path>,
+    },
+    AlbumList {
+        data: Vec<AlbumSummary>,
+        path: Option<crate::ui::dirstack::Path>,
+    },
+    PlaylistList {
+        data: Vec<PlaylistSummary>,
+        path: Option<crate::ui::dirstack::Path>,
+    },
+    RecentlyPlayedList(Vec<Song>),
+    SearchList(Box<SearchResults>),
     CurrentSong(Option<Song>),
     Lyrics(Option<String>),
     AlbumArt(Option<Vec<u8>>),

@@ -27,7 +27,7 @@ ledger" section of `specs/melba-tui/plan.md`, not here.
 | `src/config/mod.rs` | `rmpc/src/config/mod.rs` | ported |
 | `src/config/search.rs` | `rmpc/src/config/search.rs` | ported |
 | `src/config/sort_mode.rs` | `rmpc/src/config/sort_mode.rs` | ported |
-| `src/config/tabs.rs` | `rmpc/src/config/tabs.rs` | `Directories`/`AlbumArtists` removed at runtime, map to `Empty` + warning |
+| `src/config/tabs.rs` | `rmpc/src/config/tabs.rs` | `Directories`/`AlbumArtists`/`Browser`/`Sticker` removed at runtime, map to `Empty` + warning; `RecentlyPlayed` added |
 | `src/config/theme/borders.rs` | `rmpc/src/config/theme/borders.rs` | ported |
 | `src/config/theme/header.rs` | `rmpc/src/config/theme/header.rs` | ported |
 | `src/config/theme/level_styles.rs` | `rmpc/src/config/theme/level_styles.rs` | ported |
@@ -77,7 +77,7 @@ ledger" section of `specs/melba-tui/plan.md`, not here.
 | `src/shared/terminal/tty.rs` | `rmpc/src/shared/terminal/tty.rs` | ported |
 | `src/tests/fixtures/mod.rs` | `rmpc/src/tests/fixtures/mod.rs` | ported |
 | `src/tmux.rs` | `rmpc/src/shared/tmux.rs` | moved to crate root; module path `crate::tmux` |
-| `src/ui/dir_or_song.rs` | `rmpc/src/ui/dir_or_song.rs` | ported |
+| `src/ui/dir_or_song.rs` | `rmpc/src/ui/dir_or_song.rs` | ported; browser-unreachable helpers (`LsInfoEntryExt`, name-only ctors, `with_custom_sort`) gated to cfg(test) |
 | `src/ui/dirstack/dir.rs` | `rmpc/src/ui/dirstack/dir.rs` | ported |
 | `src/ui/dirstack/mod.rs` | `rmpc/src/ui/dirstack/mod.rs` | ported |
 | `src/ui/dirstack/path.rs` | `rmpc/src/ui/dirstack/path.rs` | ported |
@@ -89,7 +89,7 @@ ledger" section of `specs/melba-tui/plan.md`, not here.
 | `src/ui/input/events.rs` | `rmpc/src/ui/input/events.rs` | ported |
 | `src/ui/input/manager.rs` | `rmpc/src/ui/input/manager.rs` | ported |
 | `src/ui/input/mod.rs` | `rmpc/src/ui/input/mod.rs` | ported |
-| `src/ui/mod.rs` | `rmpc/src/ui/mod.rs` | full `Ui`; no-Apple-equivalent actions removed from runtime enums; `ToggleRepeat` cycles `RepeatMode` |
+| `src/ui/mod.rs` | `rmpc/src/ui/mod.rs` | full `Ui`; no-Apple-equivalent actions removed; `ToggleRepeat` cycles `RepeatMode`; 4b pane event/query routing |
 | `src/ui/modals/confirm_modal.rs` | `rmpc/src/ui/modals/confirm_modal.rs` | `QueryResult` rename |
 | `src/ui/modals/info_list_modal.rs` | `rmpc/src/ui/modals/info_list_modal.rs` | `crate::model` types |
 | `src/ui/modals/info_modal.rs` | `rmpc/src/ui/modals/info_modal.rs` | `QueryResult` rename |
@@ -102,22 +102,29 @@ ledger" section of `specs/melba-tui/plan.md`, not here.
 | `src/ui/modals/menu/multi_action_section.rs` | `rmpc/src/ui/modals/menu/multi_action_section.rs` | `crate::model` types |
 | `src/ui/modals/menu/select_section.rs` | `rmpc/src/ui/modals/menu/select_section.rs` | `crate::model` types |
 | `src/ui/modals/mod.rs` | `rmpc/src/ui/modals/mod.rs` | module list drops add_random/decoders/downloads/outputs |
+| `src/ui/browser.rs` | `rmpc/src/ui/browser.rs` | `Client` -> `dyn Backend`; `Enqueue::Song/Album/Playlist`, `Delete::{Playlist,PlaylistItems}`; rename/sticker/external removed; trait widened to `pub(crate)` for tests |
 | `src/ui/modals/select_modal.rs` | `rmpc/src/ui/modals/select_modal.rs` | `crate::model` types |
 | `src/ui/panes/empty.rs` | `rmpc/src/ui/panes/empty.rs` | ported |
 | `src/ui/panes/header.rs` | `rmpc/src/ui/panes/header.rs` | ported |
-| `src/ui/panes/mod.rs` | `rmpc/src/ui/panes/mod.rs` | subset `Panes`/`PaneContainer`; unported pane types resolve to EmptyPane (warn once) |
+| `src/ui/panes/mod.rs` | `rmpc/src/ui/panes/mod.rs` | `Panes`/`PaneContainer` + Artists/Albums/Playlists/Search/RecentlyPlayed wiring; unported types -> EmptyPane (warn once) |
+| `src/ui/panes/playlists.rs` | `rmpc/src/ui/panes/playlists.rs` | library playlists via `library_playlists`/`playlist_songs`; rename/reorder/cover actions removed |
 | `src/ui/panes/progress_bar.rs` | `rmpc/src/ui/panes/progress_bar.rs` | ported |
+| `src/ui/panes/recently_played.rs` | `rmpc/src/ui/panes/recently_played.rs` | sticker play counts -> `Backend::recently_played` history; `StickerPaneSort` dropped |
+| `src/ui/panes/search/inputs.rs` | `rmpc/src/ui/panes/search/inputs.rs` | multi-field MPD filter form -> one query box + Catalog/Library scope + kind selectors |
+| `src/ui/panes/search/mod.rs` | `rmpc/src/ui/panes/search/mod.rs` | same shape kept (inputs column + results + preview); album/artist/playlist rows drill into songs |
 | `src/ui/panes/property.rs` | `rmpc/src/ui/panes/property.rs` | ported |
 | `src/ui/panes/queue.rs` | `rmpc/src/ui/panes/queue.rs` | `Rate`->`ToggleFavorite`, `Save`->library playlists, removed actions dropped; moves/sorts via `swap_in_queue` |
 | `src/ui/panes/queue_header.rs` | `rmpc/src/ui/panes/queue_header.rs` | MPD command-list sort -> per-swap `Backend::swap_in_queue`; sticker column sorts empty |
 | `src/ui/panes/tabs.rs` | `rmpc/src/ui/panes/tabs.rs` | ported |
+| `src/ui/panes/tag_browser.rs` | `rmpc/src/ui/panes/tag_browser.rs` | MPD tag listing -> `library_artists`/`library_albums`/`album_songs`; powers Artists (artist->albums->songs) and Albums (album->songs) |
 | `src/ui/panes/volume.rs` | `rmpc/src/ui/panes/volume.rs` | ported |
 | `src/ui/song_ext.rs` | `rmpc/src/ui/song_ext.rs` | sticker preview/as_line/matches paths resolve via `default` |
 | `src/ui/tab_screen.rs` | `rmpc/src/ui/tab_screen.rs` | ported |
 | `src/ui/widgets/button.rs` | `rmpc/src/ui/widgets/button.rs` | ported |
 | `src/ui/widgets/header.rs` | `rmpc/src/ui/widgets/header.rs` | ported |
 | `src/ui/widgets/input.rs` | `rmpc/src/ui/widgets/input.rs` | ported |
-| `src/ui/widgets/mod.rs` | `rmpc/src/ui/widgets/mod.rs` | `browser` module dropped (tranche 4) |
+| `src/ui/widgets/browser.rs` | `rmpc/src/ui/widgets/browser.rs` | ported |
+| `src/ui/widgets/mod.rs` | `rmpc/src/ui/widgets/mod.rs` | ported |
 | `src/ui/widgets/progress_bar.rs` | `rmpc/src/ui/widgets/progress_bar.rs` | ported |
 | `src/ui/widgets/scan_status.rs` | `rmpc/src/ui/widgets/scan_status.rs` | ported |
 | `src/ui/widgets/scrolling_line.rs` | `rmpc/src/ui/widgets/scrolling_line.rs` | ported |

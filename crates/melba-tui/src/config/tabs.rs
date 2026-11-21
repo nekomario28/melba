@@ -6,7 +6,7 @@
 #![allow(deprecated)] // TODO remove after cleanup
 use std::collections::HashMap;
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use derive_more::{Deref, Display, Into};
 use itertools::Itertools;
 use ratatui::{
@@ -30,10 +30,7 @@ use crate::{
         theme::{
             ConfigColor, StyleFile,
             borders::{BorderSetInherited, BorderSetLib, BorderSymbols, BorderSymbolsFile},
-            properties::{
-                Alignment, PropertyKindFileOrText, PropertyKindOrText, SongProperty,
-                SongPropertyFile, StatusPropertyFile,
-            },
+            properties::{Alignment, PropertyKindFileOrText, SongPropertyFile, StatusPropertyFile},
             style::ToConfigOr,
         },
     },
@@ -94,65 +91,15 @@ pub struct BrowserTagConfigFile {
     pub skip: CollapseLevel,
 }
 
-#[derive(Debug, Clone, Hash, Eq, PartialEq)]
-pub struct BrowserTagConfig {
-    pub group_by: Vec<Vec<SongProperty>>,
-    pub sort_by: Option<Vec<Vec<SongProperty>>>,
-    pub format: Vec<Property<SongProperty>>,
-    pub skip: CollapseLevel,
-}
-
-pub fn tag_property(tags: &[SongPropertyFile]) -> Property<SongProperty> {
-    let primary_tag = SongProperty::from(tags[0].clone());
-
-    Property {
-        kind: PropertyKindOrText::Property(primary_tag.clone()),
-        style: None,
-        default: Some(tags.get(1..).filter(|rest| !rest.is_empty()).map_or_else(
-            || {
-                Box::new(Property {
-                    kind: PropertyKindOrText::Text(format!("<no {primary_tag}>")),
-                    style: None,
-                    default: None,
-                })
-            },
-            |rest| Box::new(tag_property(rest)),
-        )),
-    }
-}
-
-impl TryFrom<BrowserTagConfigFile> for BrowserTagConfig {
-    type Error = anyhow::Error;
-
-    fn try_from(value: BrowserTagConfigFile) -> std::result::Result<Self, Self::Error> {
-        Ok(Self {
-            format: value.format.map_or_else(
-                || {
-                    Ok(value
-                        .group_by
-                        .iter()
-                        .map(|tags| tag_property(tags))
-                        .collect_vec())
-                },
-                |f| f.into_iter().map(|p| p.convert()).try_collect(),
-            )?,
-            group_by: value
-                .group_by
-                .into_iter()
-                .map(|tags| tags.into_iter().map(SongProperty::try_from).try_collect())
-                .try_collect()?,
-            sort_by: value
-                .sort_by
-                .map(|sort_by| {
-                    sort_by
-                        .into_iter()
-                        .map(|tags| tags.into_iter().map(SongProperty::try_from).try_collect())
-                        .try_collect()
-                })
-                .transpose()?,
-            skip: value.skip,
-        })
-    }
+#[derive(Debug, Default, PartialEq, Eq, Clone, Copy, Serialize, Deserialize, Hash)]
+pub enum StickerPaneSort {
+    #[default]
+    Uri,
+    UriDesc,
+    Value,
+    ValueDesc,
+    ValueInt,
+    ValueIntDesc,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -167,6 +114,7 @@ pub enum PaneTypeFile {
     Albums,
     AlbumArtists,
     Playlists,
+    RecentlyPlayed,
     Search,
     AlbumArt,
     Lyrics,
@@ -193,6 +141,18 @@ pub enum PaneTypeFile {
         #[serde(default)]
         levels: Vec<BrowserTagConfigFile>,
     },
+    /// MPD sticker pane; kept for file compatibility, converts to `Empty`
+    /// with a warning (sticker play counts are replaced by
+    /// `RecentlyPlayed`, Apple history).
+    Sticker {
+        sticker: String,
+        #[serde(default)]
+        format: Option<Vec<PropertyFile<SongPropertyFile>>>,
+        #[serde(default)]
+        limit: Option<u32>,
+        #[serde(default)]
+        sort: StickerPaneSort,
+    },
     Empty(),
 }
 
@@ -206,6 +166,7 @@ pub enum PaneType {
     Artists,
     Albums,
     Playlists,
+    RecentlyPlayed,
     Search,
     AlbumArt,
     Lyrics,
@@ -222,9 +183,6 @@ pub enum PaneType {
         content: Vec<Property<PropertyKind>>,
         align: ratatui::layout::Alignment,
         scroll_speed: u16,
-    },
-    Browser {
-        levels: Vec<BrowserTagConfig>,
     },
     Empty,
 }
@@ -320,52 +278,16 @@ impl TryFrom<PaneTypeFile> for PaneType {
                 align: align.into(),
                 scroll_speed,
             },
-            PaneTypeFile::Browser {
-                root_tag,
-                separator: _,
-                levels,
-            } => {
-                if let Some(root_tag) = root_tag {
-                    PaneType::Browser {
-                        levels: vec![
-                            BrowserTagConfig {
-                                group_by: vec![vec![SongProperty::Other(root_tag)]],
-                                sort_by: None,
-                                format: vec![],
-                                skip: CollapseLevel::default(),
-                            },
-                            BrowserTagConfig {
-                                group_by: vec![vec![
-                                    SongProperty::Album,
-                                    SongProperty::Other("date".to_string()),
-                                ]],
-                                sort_by: None,
-                                format: vec![Property {
-                                    kind: PropertyKindOrText::Property(SongProperty::Album),
-                                    style: None,
-                                    default: Some(Box::new(Property {
-                                        kind: PropertyKindOrText::Text("<no album>".to_string()),
-                                        style: None,
-                                        default: None,
-                                    })),
-                                }],
-                                skip: CollapseLevel::default(),
-                            },
-                        ],
-                    }
-                } else {
-                    if levels.is_empty() {
-                        bail!("At least one level is required for browser panes");
-                    }
-
-                    if levels[0].group_by.is_empty() {
-                        bail!("group_by on the first level must have at least one entry");
-                    }
-
-                    PaneType::Browser {
-                        levels: levels.into_iter().map(TryInto::try_into).try_collect()?,
-                    }
-                }
+            // Apple Music has no custom tag browser; keep the split
+            // geometry via Empty and warn once at load.
+            PaneTypeFile::Browser { .. } => {
+                crate::config::warnings::removed("pane", "Browser");
+                PaneType::Empty
+            }
+            PaneTypeFile::RecentlyPlayed => PaneType::RecentlyPlayed,
+            PaneTypeFile::Sticker { .. } => {
+                crate::config::warnings::removed("pane", "Sticker");
+                PaneType::Empty
             }
             PaneTypeFile::Empty() => PaneType::Empty,
         })

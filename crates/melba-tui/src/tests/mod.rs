@@ -1,6 +1,7 @@
 // Ported test support: fixtures only. Upstream also had cli_integration and
 // remote_ipc modules (remote verbs + IPC are excluded scope).
 pub mod apple_music;
+pub mod browse_panes;
 pub mod fixtures;
 pub mod no_network;
 pub mod provenance;

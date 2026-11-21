@@ -15,7 +15,7 @@ use crate::{
     backend::{Backend, Fixture},
     config::{
         keys::{KeyConfig, KeyConfigFile},
-        tabs::{PaneType, PaneTypeFile},
+        tabs::{PaneType, PaneTypeFile, StickerPaneSort},
         theme::properties::StatusPropertyFile,
         warnings,
     },
@@ -101,6 +101,30 @@ fn removed_config_names_load_with_warnings() {
     let names = warnings::take();
     assert!(names.iter().any(|w| w.contains("Directories")));
     assert!(names.iter().any(|w| w.contains("AlbumArtists")));
+
+    // 4b removals: custom tag `Browser` and the MPD sticker pane also map to
+    // `EmptyPane` with one warning each.
+    warnings::take();
+    let pane: PaneType = PaneTypeFile::Browser {
+        root_tag: Some("artist".to_owned()),
+        separator: None,
+        levels: Vec::new(),
+    }
+    .try_into()
+    .unwrap();
+    assert!(matches!(pane, PaneType::Empty));
+    let pane: PaneType = PaneTypeFile::Sticker {
+        sticker: "playCount".to_owned(),
+        format: None,
+        limit: Some(50),
+        sort: StickerPaneSort::ValueIntDesc,
+    }
+    .try_into()
+    .unwrap();
+    assert!(matches!(pane, PaneType::Empty));
+    let names = warnings::take();
+    assert!(names.iter().any(|w| w.contains("Browser")));
+    assert!(names.iter().any(|w| w.contains("Sticker")));
 }
 
 #[test]
@@ -379,7 +403,10 @@ fn save_to_named_playlist_adds_and_creates(
         .iter()
         .map(|p| p.name.clone())
         .collect();
-    assert_eq!(names, ["Evening Rotation", "Quiet Focus"]);
+    assert_eq!(
+        names,
+        ["Evening Rotation", "Quiet Focus", "Weekend Circuit"]
+    );
 
     crate::ui::modals::menu::add_to_named_playlist(
         "Road Trip".to_owned(),
@@ -389,6 +416,6 @@ fn save_to_named_playlist_adds_and_creates(
     std::thread::sleep(Duration::from_millis(100));
 
     let playlists = ctx.query_sync(|c| c.library_playlists()).unwrap();
-    assert_eq!(playlists.len(), 3);
+    assert_eq!(playlists.len(), 4);
     assert!(playlists.iter().any(|p| p.name == "Road Trip"));
 }

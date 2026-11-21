@@ -597,24 +597,83 @@ pub enum LsInfoEntry {
     Playlist(Playlist),
 }
 
-/// Item to enqueue; shape from upstream `mpd_client_ext::Enqueue`. `Playlist`
-/// and `Find` have no Melba equivalent yet — the backend counts them as
-/// errors (they land only if Melba grows server playlists/DB search).
+/// Item to enqueue; shape adapted from upstream `mpd_client_ext::Enqueue` to
+/// Apple Music identifiers: a song uri, a library album id or a library
+/// playlist id. Albums/playlists resolve to songs on the backend thread via
+/// `album_songs`/`playlist_songs`. Upstream's `Directory`/`Find` (filesystem /
+/// tag-filter enqueue) have no Apple Music equivalent.
 #[derive(Debug, Clone)]
-#[allow(dead_code)]
 pub enum Enqueue {
-    File {
-        path: String,
+    Song {
+        uri: String,
     },
-    Directory {
-        path: String,
+    Album {
+        id: String,
     },
     Playlist {
-        name: String,
+        id: String,
     },
-    Find {
-        filter: Vec<(Tag, FilterKind, String)>,
+    /// A library artist: resolves to that artist's library albums and then
+    /// their songs on the backend thread.
+    Artist {
+        id: String,
     },
+}
+
+/// Item to delete; counterpart of upstream `mpd_client_ext::MpdDelete`,
+/// adapted to library playlists (songs leave a playlist by uri, not by MPD
+/// position range).
+#[derive(Debug, Clone)]
+pub enum Delete {
+    Playlist {
+        id: String,
+    },
+    PlaylistItems {
+        playlist_id: String,
+        uris: Vec<String>,
+    },
+}
+
+/// A library artist (`/me/library/artists`, worker `FollowedArtists`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArtistSummary {
+    pub id: String,
+    pub name: String,
+}
+
+/// A library album (`/me/library/albums`, worker `SavedAlbums`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AlbumSummary {
+    pub id: String,
+    pub name: String,
+    pub artist: String,
+    pub year: Option<u16>,
+    pub track_count: usize,
+}
+
+/// Search scope: Apple Music catalog vs the user's library (worker `Search`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SearchScope {
+    Catalog,
+    Library,
+}
+
+/// What kind of results a search returns (the Search pane's selector).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SearchKind {
+    Songs,
+    Albums,
+    Artists,
+    Playlists,
+}
+
+/// Search results grouped by kind (`Backend::search`, worker `Search`).
+#[derive(Debug, Default)]
+pub struct SearchResults {
+    pub songs: Vec<Song>,
+    pub albums: Vec<AlbumSummary>,
+    pub artists: Vec<ArtistSummary>,
+    pub playlists: Vec<PlaylistSummary>,
 }
 
 #[cfg(test)]
