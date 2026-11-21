@@ -4,7 +4,7 @@ Every file under `src/` that derives from rmpc carries a header line in the
 form:
 
     // Derived from rmpc <upstream path> @ 3f5bb1e5d47ad16caff0f43960a9319e0d209a58
-    // rmpc is BSD-3-Clause: (c) 2024 mierak and contributors, licenses/rmpc-LICENSE
+    // rmpc is BSD-3-Clause: (c) 2024 mierak and contributors, licenses/LICENSE-rmpc.txt
 
 Upstream pin: `3f5bb1e5d47ad16caff0f43960a9319e0d209a58` (rmpc 0.10.1).
 Adaptations replace MPD client types (`rmpc_mpd::*`) with

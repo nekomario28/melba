@@ -40,7 +40,7 @@ impl Env {
     pub fn remove(&self, _key: &str) {}
 }
 
-#[allow(clippy::unwrap_used)]
+#[allow(clippy::unwrap_used, clippy::missing_panics_doc)]
 #[cfg(test)]
 impl Env {
     pub fn var<K: AsRef<OsStr>>(&self, key: K) -> Result<String, std::env::VarError> {

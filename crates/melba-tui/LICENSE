@@ -4,11 +4,11 @@ Copyright (c) 2026 nekomario28
 
 Portions of this crate were ported from rmpc (BSD-3-Clause License,
 copyright (c) 2024 mierak and contributors). The verbatim upstream license
-text is in licenses/rmpc-LICENSE, and each ported file names its upstream
-path and commit in a header line (see PROVENANCE.md).
-rmpc/src/ui/widgets/tabs.rs additionally carries the MIT license of
-Florian Dehau (2016-2022) and the Ratatui Developers (2023), forked from
-Ratatui's Tabs widget.
+text is in licenses/LICENSE-rmpc.txt, and each ported file names its upstream
+path and commit in a header line (see PROVENANCE.md). Upstream
+rmpc/src/ui/widgets/tabs.rs, when it lands in a later tranche, additionally
+carries the MIT license of Florian Dehau (2016-2022) and the Ratatui
+Developers (2023), forked from Ratatui's Tabs widget.
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal

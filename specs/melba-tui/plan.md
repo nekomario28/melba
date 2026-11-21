@@ -24,7 +24,7 @@ and `Cargo.lock`, mirroring `crates/melba` — the daemon workspace
 crates/melba-tui/
   Cargo.toml           # package melba-tui, own workspace
   LICENSE              # MIT text + "Portions ported from rmpc (BSD-3-Clause)"
-  licenses/rmpc-LICENSE  # verbatim upstream BSD-3 (the N file)
+  licenses/LICENSE-rmpc.txt  # verbatim upstream BSD-3 (the N file)
   PROVENANCE.md        # per-file port ledger: upstream path@sha -> local path
   src/
     main.rs            # entry, terminal bootstrap, --fixture mode
@@ -89,15 +89,17 @@ pane tied to its own log plumbing; may return later).
 4. **MusicKit reads.** Search/library/playlist/lyrics where Melba's API
    actually supports the operation — a shared read-only boundary, factored
    out of the GUI only where warranted.
-5. **Audit + release.** packaging/licenses.py third graph + BSD/MIT-tabs
-   notices in the bundle, `about.toml` policy pass on the final dep graph,
+5. **Audit + release.** packaging/licenses.py third graph (registered and
+   regenerating real bundles as of tranche 1; `about.toml` policy passes on
+   the melba-tui graph as measured) + BSD/MIT-tabs notices in the bundle,
+   synthetic-data screenshots,
    synthetic-data screenshots, PTY/restore/resize/leak/resource evidence,
    gates rerun; only then any packaging/release inclusion.
 
 ## License and provenance mechanics (every code PR)
 
 - Every ported file keeps a header line naming its upstream path and the pin
-  SHA; `licenses/rmpc-LICENSE` is verbatim BSD-3-Clause (mierak, 2024).
+  SHA; `licenses/LICENSE-rmpc.txt` is verbatim BSD-3-Clause (mierak, 2024).
 - `ui/widgets/tabs.rs` additionally carries its upstream MIT header
   (Florian Dehau 2016–2022, Ratatui Developers 2023) — it is a fork of
   Ratatui's Tabs.

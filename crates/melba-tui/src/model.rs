@@ -1,6 +1,6 @@
 // Melba playback model: field shapes carried from rmpc's rmpc-mpd types so the
 // ported UI reads the same data. Sources folded in (upstream rmpc @
-// 3f5bb1e5d47ad16caff0f43960a9319e0d209a58, BSD-3-Clause — licenses/rmpc-LICENSE):
+// 3f5bb1e5d47ad16caff0f43960a9319e0d209a58, BSD-3-Clause — licenses/LICENSE-rmpc.txt):
 //   commands/{current_song,status,metadata_tag,volume}.rs, queue_position.rs,
 //   filter.rs, mpd_client.rs (ValueChange, AlbumArtOrder), commands/idle.rs.
 // MPD wire parsing (`FromMpd`), stickers and transport types are not carried.

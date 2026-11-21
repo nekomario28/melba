@@ -22,6 +22,8 @@ GRAPHS = {
                "crates/melba/assets/fonts/Inter-LICENSE.txt",
                "crates/melba/assets/fonts/NotoEmoji-LICENSE.txt",
                "crates/melba/assets/icons/LICENSE.txt"]),
+    "melba-tui": ("crates/melba-tui/Cargo.toml", ["crates/melba-tui/LICENSE",
+               "crates/melba-tui/licenses/LICENSE-rmpc.txt"]),
 }
 BUNDLES = tuple(f"{name}-THIRD-PARTY.txt" for name in GRAPHS)
 RECEIPT = "receipt.json"

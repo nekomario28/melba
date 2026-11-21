@@ -1,8 +1,9 @@
 # Third-party notices
 
-The daemon and desktop app have separate Cargo dependency graphs. A list of
-SPDX identifiers is not a binary-distribution notice: the original copyright,
-permission and additional NOTICE text must travel with the binaries too.
+The daemon, desktop app and optional TUI (`crates/melba-tui`) have separate
+Cargo dependency graphs. A list of SPDX identifiers is not a binary-
+distribution notice: the original copyright, permission and additional NOTICE
+text must travel with the binaries too.
 
 ## Generate and verify
 
@@ -13,6 +14,7 @@ From the repository root, with Python 3.9+ and `cargo-about` installed
 cargo install cargo-about --version 0.8.4 --locked
 cargo fetch --locked
 cargo fetch --locked --manifest-path crates/melba/Cargo.toml
+cargo fetch --locked --manifest-path crates/melba-tui/Cargo.toml
 ./ci/licenses.sh
 python3 packaging/licenses.py --check target/third-party
 ```
