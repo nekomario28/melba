@@ -261,7 +261,6 @@ pub enum LogsActionsFile {
 }
 
 #[cfg(debug_assertions)]
-#[allow(dead_code)]
 #[derive(Debug, Display, Clone, Copy, PartialEq, Eq)]
 pub enum LogsActions {
     Clear,

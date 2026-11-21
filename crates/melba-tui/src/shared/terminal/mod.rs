@@ -42,7 +42,6 @@ pub struct Terminal {
 
 pub static TERMINAL: LazyLock<Terminal> = LazyLock::new(Terminal::init);
 
-#[allow(dead_code)]
 impl Terminal {
     pub fn init() -> Self {
         let zellij = ENV.var("ZELLIJ").is_ok_and(|v| !v.is_empty());

@@ -310,15 +310,12 @@ fn main_task<B: RatatuiBackend + std::io::Write>(
                         // Image work is excluded scope; no consumer yet.
                     }
                     WorkDone::CommandFinished { id, target, data } => match (id, target, data) {
-                        (
-                            GLOBAL_STATUS_UPDATE,
-                            None,
-                            QueryResult::Status {
+                        (GLOBAL_STATUS_UPDATE, None, QueryResult::Status(update)) => {
+                            let crate::backend::StatusUpdate {
                                 status,
                                 current_song: new_current_song,
-                                source_event: _,
-                            },
-                        ) => {
+                                ..
+                            } = *update;
                             let current_song_id = ctx.current_song().map(|s| s.id);
                             let previous_state = ctx.status.state;
                             let current_updating_db = ctx.status.updating_db;
@@ -518,7 +515,6 @@ fn main_task<B: RatatuiBackend + std::io::Write>(
                         BackendEvent::Player,
                         BackendEvent::Playlist,
                         BackendEvent::Options,
-                        BackendEvent::Output,
                     ] {
                         handle_backend_event(ev, &ctx);
                     }
@@ -576,11 +572,13 @@ fn handle_backend_event(event: BackendEvent, ctx: &Ctx) {
                 .replace_id("status")
                 .query(move |client| {
                     let (status, current_song) = client.get_status_and_current_song()?;
-                    Ok(QueryResult::Status {
-                        status,
-                        current_song,
-                        source_event: Some(event),
-                    })
+                    Ok(QueryResult::Status(Box::new(
+                        crate::backend::StatusUpdate {
+                            status,
+                            current_song,
+                            source_event: Some(event),
+                        },
+                    )))
                 });
         }
         BackendEvent::Playlist => {
@@ -601,11 +599,13 @@ fn handle_backend_event(event: BackendEvent, ctx: &Ctx) {
                 .replace_id("status_from_playlist")
                 .query(move |client| {
                     let (status, current_song) = client.get_status_and_current_song()?;
-                    Ok(QueryResult::Status {
-                        status,
-                        current_song,
-                        source_event: Some(BackendEvent::Playlist),
-                    })
+                    Ok(QueryResult::Status(Box::new(
+                        crate::backend::StatusUpdate {
+                            status,
+                            current_song,
+                            source_event: Some(BackendEvent::Playlist),
+                        },
+                    )))
                 });
         }
         BackendEvent::StoredPlaylist => {}
@@ -615,34 +615,14 @@ fn handle_backend_event(event: BackendEvent, ctx: &Ctx) {
                 .replace_id("status")
                 .query(move |client| {
                     let (status, current_song) = client.get_status_and_current_song()?;
-                    Ok(QueryResult::Status {
-                        status,
-                        current_song,
-                        source_event: Some(BackendEvent::Database),
-                    })
+                    Ok(QueryResult::Status(Box::new(
+                        crate::backend::StatusUpdate {
+                            status,
+                            current_song,
+                            source_event: Some(BackendEvent::Database),
+                        },
+                    )))
                 });
-        }
-        BackendEvent::Update => {
-            ctx.query()
-                .id(GLOBAL_STATUS_UPDATE)
-                .replace_id("status")
-                .query(move |client| {
-                    let (status, current_song) = client.get_status_and_current_song()?;
-                    Ok(QueryResult::Status {
-                        status,
-                        current_song,
-                        source_event: Some(BackendEvent::Update),
-                    })
-                });
-        }
-        BackendEvent::Output
-        | BackendEvent::Partition
-        | BackendEvent::Sticker
-        | BackendEvent::Subscription
-        | BackendEvent::Message
-        | BackendEvent::Neighbor
-        | BackendEvent::Mount => {
-            log::warn!(event:?; "Received unhandled event");
         }
     }
 }

@@ -41,7 +41,6 @@ pub struct InfoModal<'a> {
     title: Option<Cow<'a, str>>,
 }
 
-#[allow(dead_code)]
 #[bon]
 impl<'a> InfoModal<'a> {
     #[builder]

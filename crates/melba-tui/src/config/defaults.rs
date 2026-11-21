@@ -26,11 +26,6 @@ pub fn bool<const V: bool>() -> bool {
     V
 }
 
-#[allow(dead_code)] // consumed by full-schema fields in later tranches
-pub fn u8<const V: u8>() -> u8 {
-    V
-}
-
 pub fn i32<const V: i32>() -> i32 {
     V
 }

@@ -9,12 +9,9 @@ pub mod model;
 pub mod shared;
 pub mod ui;
 
-#[allow(dead_code, unused_macros, unused_imports)] // ported ahead of album-art/hook consumers
 mod tmux;
 
-pub(crate) use crate::shared::macros::{
-    modal, status_error, status_info, status_warn, try_break, try_cont, try_skip,
-};
+pub(crate) use crate::shared::macros::{modal, status_error, status_info, status_warn, try_skip};
 
 // Root re-exports mirroring upstream main.rs (`crate::AppEvent` etc. paths
 // in ported code resolve unchanged).

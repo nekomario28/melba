@@ -110,7 +110,6 @@ pub enum AppEvent {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Copy, Eq, Hash, PartialEq)]
-#[allow(dead_code)]
 pub enum Level {
     Trace,
     Debug,

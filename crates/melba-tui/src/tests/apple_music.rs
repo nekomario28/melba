@@ -125,6 +125,23 @@ fn removed_config_names_load_with_warnings() {
     let names = warnings::take();
     assert!(names.iter().any(|w| w.contains("Browser")));
     assert!(names.iter().any(|w| w.contains("Sticker")));
+
+    // Inert sort options keep deserializing but are dropped at conversion with
+    // one warning each (Directories pane and MPD browser sorting are gone).
+    warnings::take();
+    let file: crate::config::ConfigFile = ron::from_str(
+        "(
+            browser_song_sort: [Album],
+            directories_sort: SortFormat(group_by_type: false, reverse: true),
+        )",
+    )
+    .unwrap();
+    let _config = file
+        .into_config(crate::config::theme::UiConfig::default(), true)
+        .unwrap();
+    let names = warnings::take();
+    assert!(names.iter().any(|w| w.contains("browser_song_sort")));
+    assert!(names.iter().any(|w| w.contains("directories_sort")));
 }
 
 #[test]

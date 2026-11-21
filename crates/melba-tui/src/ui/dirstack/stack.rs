@@ -27,7 +27,6 @@ where
     }
 }
 
-#[allow(dead_code)]
 impl<T, S> DirStack<T, S>
 where
     T: std::fmt::Debug + DirStackItem + Clone + Send,

@@ -29,7 +29,6 @@ impl Default for Volume<'_> {
     }
 }
 
-#[allow(dead_code)]
 impl<'a> Volume<'a> {
     pub fn value(mut self, value: u8) -> Self {
         self.value = value;

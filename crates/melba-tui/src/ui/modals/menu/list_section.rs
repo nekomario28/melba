@@ -36,7 +36,6 @@ pub struct MenuItem {
     pub on_confirm: Option<Box<dyn FnOnce(&Ctx) -> Result<()> + Send + Sync + 'static>>,
 }
 
-#[allow(dead_code)]
 impl ListSection {
     pub fn new(current_item_style: Style) -> Self {
         Self {

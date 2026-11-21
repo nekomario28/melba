@@ -14,9 +14,9 @@ use cli::{Args, OnOff};
 use itertools::Itertools;
 use search::SearchFile;
 use serde::{Deserialize, Serialize};
-use sort_mode::{SortMode, SortModeFile, SortOptions};
+use sort_mode::SortModeFile;
 use tabs::{PaneType, Tabs, TabsFile, validate_tabs};
-use theme::properties::{SongProperty, SongPropertyFile};
+use theme::properties::SongPropertyFile;
 
 pub mod album_art;
 pub mod artists;
@@ -85,9 +85,7 @@ pub struct Config {
     pub tabs: Tabs,
     pub original_tabs_definition: TabsFile,
     pub active_panes: Vec<PaneType>,
-    pub browser_song_sort: Arc<SortOptions>,
     pub show_playlists_in_browser: ShowPlaylistsMode,
-    pub directories_sort: Arc<SortOptions>,
     pub directories_hidden_dirs: Arc<Vec<String>>,
     pub duration_format: DurationFormat,
     pub quit_closes_modal: bool,
@@ -272,6 +270,17 @@ impl ConfigFile {
         let active_panes = Config::calc_active_panes(&tabs.tabs, &theme.layout);
 
         let album_art_method = self.album_art.method;
+        if self.browser_song_sort != defaults::default_song_sort() {
+            warnings::removed("config option", "browser_song_sort");
+        }
+        if self.directories_sort
+            != (SortModeFile::SortFormat {
+                group_by_type: true,
+                reverse: false,
+            })
+        {
+            warnings::removed("config option", "directories_sort");
+        }
         let mut config = Config {
             backend: self.backend,
             theme_name: self.theme,
@@ -309,63 +318,6 @@ impl ConfigFile {
             album_art: self.album_art.into(),
             show_playlists_in_browser: self.show_playlists_in_browser,
             directories_hidden_dirs: Arc::new(self.directories_hidden_dirs),
-            browser_song_sort: Arc::new(SortOptions {
-                mode: SortMode::Format(
-                    self.browser_song_sort
-                        .iter()
-                        .cloned()
-                        .map(SongProperty::from)
-                        .collect_vec(),
-                ),
-                group_by_type: true,
-                reverse: false,
-                ignore_leading_the: self.ignore_leading_the,
-                fold_case: true,
-            }),
-            directories_sort: Arc::new(match self.directories_sort {
-                SortModeFile::Format {
-                    group_by_type,
-                    reverse,
-                } => SortOptions {
-                    mode: SortMode::Format(
-                        theme
-                            .browser_song_format
-                            .0
-                            .iter()
-                            .flat_map(|prop| prop.kind.collect_properties())
-                            .collect_vec(),
-                    ),
-                    group_by_type,
-                    reverse,
-                    ignore_leading_the: self.ignore_leading_the,
-                    fold_case: true,
-                },
-                SortModeFile::SortFormat {
-                    group_by_type,
-                    reverse,
-                } => SortOptions {
-                    mode: SortMode::Format(
-                        self.browser_song_sort
-                            .into_iter()
-                            .map(SongProperty::from)
-                            .collect_vec(),
-                    ),
-                    group_by_type,
-                    reverse,
-                    ignore_leading_the: self.ignore_leading_the,
-                    fold_case: true,
-                },
-                SortModeFile::ModifiedTime {
-                    group_by_type,
-                    reverse,
-                } => SortOptions {
-                    mode: SortMode::ModifiedTime,
-                    group_by_type,
-                    reverse,
-                    ignore_leading_the: self.ignore_leading_the,
-                    fold_case: true,
-                },
-            }),
             theme,
             rewind_to_start_sec: self.rewind_to_start_sec,
             keep_state_on_song_change: self.keep_state_on_song_change,

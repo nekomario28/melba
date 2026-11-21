@@ -28,7 +28,6 @@ impl Default for Button<'_> {
     }
 }
 
-#[allow(dead_code)]
 impl<'a> Button<'a> {
     pub fn label(mut self, label: &'a str) -> Self {
         self.label = label;
@@ -165,7 +164,6 @@ impl StatefulWidget for &mut ButtonGroup<'_> {
     }
 }
 
-#[allow(dead_code)]
 impl<'a> ButtonGroup<'a> {
     pub fn buttons(mut self, buttons: Vec<Button<'a>>) -> Self {
         self.areas = vec![Rect::default(); buttons.len()];

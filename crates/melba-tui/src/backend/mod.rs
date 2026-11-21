@@ -270,15 +270,10 @@ pub trait Backend {
 /// Result of an async backend query; counterpart of upstream `QueryResult`.
 /// The `Any` variant round-trips `query_sync` payloads.
 #[derive(Debug)]
-#[allow(dead_code)]
 pub enum QueryResult {
     /// Payload for `GLOBAL_STATUS_UPDATE`: status + current-song snapshot and
     /// the backend event that triggered it (upstream `MpdQueryResult::Status`).
-    Status {
-        status: Status,
-        current_song: Option<Song>,
-        source_event: Option<BackendEvent>,
-    },
+    Status(Box<StatusUpdate>),
     Queue(Vec<Song>),
     SongsList {
         data: Vec<Song>,
@@ -302,6 +297,15 @@ pub enum QueryResult {
     Lyrics(Option<String>),
     AlbumArt(Option<Vec<u8>>),
     Any(Box<dyn std::any::Any + Send + Sync>),
+}
+
+/// Payload of `QueryResult::Status` (boxed to keep the enum small). Melba-side
+/// shape; upstream `MpdQueryResult::Status` carried the same fields inline.
+#[derive(Debug)]
+pub struct StatusUpdate {
+    pub status: Status,
+    pub current_song: Option<Song>,
+    pub source_event: Option<BackendEvent>,
 }
 
 /// Async query sent to the client thread; counterpart of upstream `BackendQuery`.
@@ -387,7 +391,6 @@ pub fn state_from_str(s: &str) -> State {
 /// Grouped list items for song/file previews; counterpart of upstream
 /// `rmpc/src/shared/mpd_query.rs::PreviewGroup`.
 #[derive(Debug, Clone, Default)]
-#[allow(dead_code)]
 pub struct PreviewGroup {
     pub name: Option<&'static str>,
     pub items: Vec<ratatui::widgets::ListItem<'static>>,
@@ -411,7 +414,6 @@ impl PreviewGroup {
 /// Upstream `MpdClientExt::resolve_and_enqueue` (a static helper that takes
 /// `&Ctx`): resolves `AddOpts` into a queue position + autoplay index and
 /// enqueues via `enqueue_multiple`.
-#[allow(dead_code)]
 pub(crate) fn resolve_and_enqueue(
     ctx: &crate::ctx::Ctx,
     items: Vec<crate::model::Enqueue>,
@@ -469,11 +471,11 @@ pub(crate) fn run_status_update(
             replace_id: Some("status"),
             callback: Box::new(move |client| {
                 let (status, current_song) = client.get_status_and_current_song()?;
-                Ok(QueryResult::Status {
+                Ok(QueryResult::Status(Box::new(StatusUpdate {
                     status,
                     current_song,
                     source_event: None,
-                })
+                })))
             }),
         })),
         "Failed to send status update query"

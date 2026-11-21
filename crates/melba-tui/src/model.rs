@@ -383,7 +383,6 @@ impl Volume {
     }
 }
 
-#[allow(dead_code)]
 pub trait Bound<T> {
     fn value(&self) -> &T;
     fn set_value(&mut self, value: T) -> &Self;
@@ -394,7 +393,6 @@ pub trait Bound<T> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-#[allow(dead_code)]
 pub enum QueuePosition {
     /// relative to the currently playing song; e.g. +0 moves to right after the
     /// current song
@@ -476,70 +474,9 @@ pub enum Tag {
     Custom(String),
 }
 
-impl Tag {
-    #[allow(dead_code)] // used by search/filter plumbing in later tranches
-    pub(crate) fn as_str(&self) -> &str {
-        match self {
-            Tag::Any => "Any",
-            Tag::Artist => "Artist",
-            Tag::AlbumArtist => "AlbumArtist",
-            Tag::Album => "Album",
-            Tag::Title => "Title",
-            Tag::File => "File",
-            Tag::Genre => "Genre",
-            Tag::Custom(v) => v,
-        }
-    }
-}
-
 impl From<String> for Tag {
     fn from(value: String) -> Self {
         Self::Custom(value)
-    }
-}
-
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[allow(dead_code)]
-pub enum FilterKind {
-    Exact,
-    NotExact,
-    StartsWith,
-    #[default]
-    Contains,
-    Regex,
-    NotRegex,
-    CustomQuery(String),
-}
-
-#[derive(Debug)]
-pub struct Filter<'value> {
-    pub tag: Tag,
-    pub value: Cow<'value, str>,
-    pub kind: FilterKind,
-}
-
-#[allow(dead_code)]
-impl<'value> Filter<'value> {
-    pub fn new<T: Into<Tag>, V: Into<Cow<'value, str>>>(tag: T, value: V) -> Self {
-        Self {
-            tag: tag.into(),
-            value: value.into(),
-            kind: FilterKind::Exact,
-        }
-    }
-
-    /// The `tag` and `value` parameters are ignored when the kind is set to
-    /// `Custom`.
-    pub fn new_with_kind<T: Into<Tag>, V: Into<Cow<'value, str>>>(
-        tag: T,
-        value: V,
-        kind: FilterKind,
-    ) -> Self {
-        Self {
-            tag: tag.into(),
-            value: value.into(),
-            kind,
-        }
     }
 }
 
@@ -548,53 +485,13 @@ impl<'value> Filter<'value> {
 /// `Melbad` backend; the fixture emits them synthetically.
 #[derive(Debug, Clone, Copy, strum::Display, Eq, Hash, PartialEq, enum_map::Enum)]
 #[strum(serialize_all = "snake_case")]
-#[allow(dead_code)]
 pub enum BackendEvent {
     Player,
     Mixer,
     Playlist,
     Options,
     Database,
-    Update,
     StoredPlaylist,
-    Output,
-    Partition,
-    Sticker,
-    Subscription,
-    Message,
-    Neighbor,
-    Mount,
-}
-
-/// Directory entry as returned by `lsinfo`-style catalog reads; field shape
-/// from upstream `rmpc_mpd::commands::lsinfo`. `LsInfo`/`LsInfoEntry` exist so
-/// ported `dir_or_song`/browser code keeps its upstream types.
-#[derive(Debug, Default, PartialEq, Eq)]
-#[allow(dead_code)]
-pub struct Dir {
-    /// Last segment of the path, the dir name
-    pub name: String,
-    /// full path from the catalog root
-    pub full_path: String,
-    pub last_modified: DateTime<Utc>,
-}
-
-#[derive(Debug, Default, PartialEq, Eq)]
-#[allow(dead_code)]
-pub struct Playlist {
-    /// Last segment of the path, the playlist name
-    pub name: String,
-    /// full path from the catalog root
-    pub full_path: String,
-    pub last_modified: DateTime<Utc>,
-}
-
-#[derive(Debug, PartialEq, Eq)]
-#[allow(dead_code)]
-pub enum LsInfoEntry {
-    Dir(Dir),
-    File(Song),
-    Playlist(Playlist),
 }
 
 /// Item to enqueue; shape adapted from upstream `mpd_client_ext::Enqueue` to

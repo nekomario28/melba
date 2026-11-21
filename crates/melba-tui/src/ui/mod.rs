@@ -75,7 +75,6 @@ impl StatusMessage {
 }
 
 #[derive(Debug)]
-#[allow(dead_code)]
 pub enum UiAppEvent {
     PopModal(Id),
     PopConfigErrorModal,
@@ -84,12 +83,10 @@ pub enum UiAppEvent {
 }
 
 #[derive(Debug)]
-#[allow(dead_code)]
 pub enum UiEvent {
     Player,
     QueueChanged,
     Database,
-    Output,
     StoredPlaylist,
     LogAdded(Vec<u8>),
     ModalOpened,
@@ -98,8 +95,6 @@ pub enum UiEvent {
     SongChanged,
     Reconnected,
     TabChanged(TabName),
-    Displayed,
-    Hidden,
     ConfigChanged,
     PlaybackStateChanged,
     DisableQueueHighlight,
@@ -765,7 +760,6 @@ impl TryFrom<BackendEvent> for UiEvent {
             BackendEvent::Player => UiEvent::Player,
             BackendEvent::Database => UiEvent::Database,
             BackendEvent::StoredPlaylist => UiEvent::StoredPlaylist,
-            BackendEvent::Output => UiEvent::Output,
             _ => return Err(()),
         })
     }
@@ -843,7 +837,6 @@ impl Config {
             .unwrap_or_default()
     }
 
-    #[allow(dead_code)] // consumed by browser/list panes in tranche 4
     pub(crate) fn as_styled_scrollbar(&self) -> Option<ratatui::widgets::Scrollbar<'_>> {
         let scrollbar = self.theme.scrollbar.as_ref()?;
         let symbols = &scrollbar.symbols;

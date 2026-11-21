@@ -71,7 +71,6 @@ impl Default for Action<'_> {
     }
 }
 
-#[allow(dead_code)]
 #[bon]
 impl<'a> ConfirmModal<'a> {
     #[builder]

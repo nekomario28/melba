@@ -15,7 +15,6 @@ pub struct DirState<T: ScrollingState> {
     viewport_len: Option<usize>,
 }
 
-#[allow(dead_code)]
 impl<T: ScrollingState> DirState<T> {
     pub fn viewport_len(&self) -> Option<usize> {
         self.viewport_len

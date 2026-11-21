@@ -835,6 +835,7 @@ impl Backend for Fixture {
                 self.favorites.remove(uri);
             }
         }
+        self.emit(crate::model::BackendEvent::Database);
         Ok(())
     }
 
@@ -846,6 +847,7 @@ impl Backend for Fixture {
         if let Some((_, items)) = self.playlists.iter_mut().find(|(p, _)| p.id == playlist_id) {
             items.extend(uris.iter().cloned());
         }
+        self.emit(crate::model::BackendEvent::StoredPlaylist);
         Ok(())
     }
 
@@ -856,6 +858,7 @@ impl Backend for Fixture {
         };
         self.next_playlist_id += 1;
         self.playlists.push((summary.clone(), Vec::new()));
+        self.emit(crate::model::BackendEvent::StoredPlaylist);
         Ok(summary)
     }
 
@@ -989,11 +992,13 @@ impl Backend for Fixture {
         if let Some((_, items)) = self.playlists.iter_mut().find(|(p, _)| p.id == playlist_id) {
             items.retain(|u| !uris.contains(u));
         }
+        self.emit(crate::model::BackendEvent::StoredPlaylist);
         Ok(())
     }
 
     fn delete_playlist(&mut self, playlist_id: &str) -> Result<()> {
         self.playlists.retain(|(p, _)| p.id != playlist_id);
+        self.emit(crate::model::BackendEvent::StoredPlaylist);
         Ok(())
     }
 

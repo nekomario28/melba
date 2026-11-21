@@ -9,7 +9,6 @@ pub struct ScanStatus {
     update_start: Option<Instant>,
 }
 
-#[allow(dead_code)]
 impl ScanStatus {
     pub fn new(update_start: Option<Instant>) -> Self {
         Self { update_start }

@@ -15,17 +15,7 @@ pub fn init(tx: Sender<AppEvent>) -> Result<LoggerHandle, FlexiLoggerError> {
     return init_release(tx);
 }
 
-pub(crate) fn init_console() -> Result<LoggerHandle, FlexiLoggerError> {
-    flexi_logger::Logger::try_with_env_or_str("warn")?
-        .log_to_stderr()
-        // status bar is replicated to the normal log file so it is safe to drop
-        .add_writer("status_bar", Box::new(NullWriter))
-        .format_for_stderr(console_format)
-        .set_palette("1;3;15;4;13".to_string())
-        .start()
-}
-
-#[allow(dead_code)]
+#[cfg(not(debug_assertions))]
 fn init_release(tx: Sender<AppEvent>) -> Result<LoggerHandle, FlexiLoggerError> {
     let uid = rustix::process::geteuid();
     flexi_logger::Logger::try_with_env_or_str("debug")?
@@ -41,7 +31,6 @@ fn init_release(tx: Sender<AppEvent>) -> Result<LoggerHandle, FlexiLoggerError> 
         .start()
 }
 
-#[allow(dead_code)]
 fn init_debug(tx: Sender<AppEvent>) -> Result<LoggerHandle, FlexiLoggerError> {
     let uid = rustix::process::geteuid();
     flexi_logger::Logger::try_with_env_or_str("debug")?
