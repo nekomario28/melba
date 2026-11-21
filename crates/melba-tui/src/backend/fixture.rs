@@ -525,9 +525,11 @@ fn library_data() -> LibraryData {
     }
 }
 
-/// Fully self-contained backend used by `--fixture`. Position is clock-driven
-/// so the progress bar animates like a real player.
-pub struct Fixture {
+/// Shared fixture state behind one mutex: the player-lane [`Fixture`] and
+/// its catalog lane operate on the same queues, playlists and favorites so
+/// UI tests exercise real lane routing. Position is clock-driven so the
+/// progress bar animates like a real player.
+struct FixtureState {
     queue: Vec<Song>,
     library: LibraryData,
     current: Option<usize>,
@@ -550,7 +552,7 @@ pub struct Fixture {
     pub(crate) search_calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
 }
 
-impl Default for Fixture {
+impl Default for FixtureState {
     fn default() -> Self {
         let library = library_data();
         // The queue is built from library songs.
@@ -640,7 +642,7 @@ impl Default for Fixture {
     }
 }
 
-impl Fixture {
+impl FixtureState {
     #[cfg(test)]
     pub(crate) fn playlist_items(&self, id: &str) -> Vec<String> {
         self.playlists
@@ -651,7 +653,7 @@ impl Fixture {
     }
 
     #[cfg(test)]
-    pub(crate) fn with_queue(queue: Vec<Song>) -> Self {
+    fn with_queue(queue: Vec<Song>) -> Self {
         Self {
             queue,
             ..Default::default()
@@ -677,7 +679,7 @@ impl Fixture {
     }
 }
 
-impl Backend for Fixture {
+impl Backend for FixtureState {
     fn version(&self) -> Version {
         Version::new(0, 1, 0)
     }
@@ -1352,5 +1354,424 @@ impl Backend for Fixture {
             .filter(|u| existing.contains(u))
             .cloned()
             .collect())
+    }
+}
+
+/// The fixture `Backend` handed to the player thread: a shared
+/// [`FixtureState`] plus a lane marker. `catalog_lane()` returns a sibling
+/// with `lane_only` set — same playlists/favorites/queue — whose player
+/// operations refuse like `CatalogLane`'s.
+pub struct Fixture {
+    inner: std::sync::Arc<std::sync::Mutex<FixtureState>>,
+    lane_only: bool,
+    /// Shared with the inner state; kept on the wrapper so tests observe it
+    /// without locking.
+    pub(crate) search_calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl Fixture {
+    fn lock(&self) -> std::sync::MutexGuard<'_, FixtureState> {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn player_op(&self) -> Result<()> {
+        if self.lane_only {
+            log::error!("player operation reached the catalog lane");
+            anyhow::bail!("internal: player operation on the catalog lane");
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_queue(queue: Vec<Song>) -> Self {
+        Self::from_state(FixtureState::with_queue(queue))
+    }
+
+    fn from_state(state: FixtureState) -> Self {
+        let search_calls = state.search_calls.clone();
+        Self {
+            inner: std::sync::Arc::new(std::sync::Mutex::new(state)),
+            lane_only: false,
+            search_calls,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn playlist_items(&self, id: &str) -> Vec<String> {
+        self.lock().playlist_items(id)
+    }
+}
+
+impl Default for Fixture {
+    fn default() -> Self {
+        Self::from_state(FixtureState::default())
+    }
+}
+
+impl Clone for Fixture {
+    fn clone(&self) -> Self {
+        Self {
+            inner: self.inner.clone(),
+            lane_only: self.lane_only,
+            search_calls: self.search_calls.clone(),
+        }
+    }
+}
+
+impl Backend for Fixture {
+    /// The fixture's catalog lane: same shared state, player ops refused —
+    /// so UI/snapshot/PTY tests exercise the real routing.
+    fn catalog_lane(&mut self) -> Option<Box<dyn Backend + Send>> {
+        let mut lane = self.clone();
+        lane.lane_only = true;
+        Some(Box::new(lane))
+    }
+
+    fn version(&self) -> Version {
+        self.lock().version()
+    }
+
+    fn search(
+        &mut self,
+        query: &str,
+        scope: SearchScope,
+        kind: SearchKind,
+    ) -> Result<SearchResults> {
+        self.lock().search(query, scope, kind)
+    }
+
+    fn get_status(&mut self) -> Result<Status> {
+        self.player_op()?;
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get_status()
+    }
+
+    fn get_current_song(&mut self) -> Result<Option<Song>> {
+        self.player_op()?;
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get_current_song()
+    }
+
+    fn playlist_info(&mut self) -> Result<Option<Vec<Song>>> {
+        self.player_op()?;
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .playlist_info()
+    }
+
+    fn take_events(&mut self) -> Vec<crate::model::BackendEvent> {
+        if self.lane_only {
+            return Vec::new();
+        }
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take_events()
+    }
+
+    fn lyrics(&mut self, song: &Song) -> Result<Option<crate::model::Lyrics>> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .lyrics(song)
+    }
+
+    fn album_art(&mut self, song: &Song) -> Result<Option<Vec<u8>>> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .album_art(song)
+    }
+
+    fn play(&mut self) -> Result<()> {
+        self.player_op()?;
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).play()
+    }
+
+    fn play_pos(&mut self, pos: usize) -> Result<()> {
+        self.player_op()?;
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .play_pos(pos)
+    }
+
+    fn play_id(&mut self, id: u32) -> Result<()> {
+        self.player_op()?;
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .play_id(id)
+    }
+
+    fn pause(&mut self, pause: bool) -> Result<()> {
+        self.player_op()?;
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .pause(pause)
+    }
+
+    fn toggle_pause(&mut self) -> Result<()> {
+        self.player_op()?;
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .toggle_pause()
+    }
+
+    fn stop(&mut self) -> Result<()> {
+        self.player_op()?;
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).stop()
+    }
+
+    fn next(&mut self) -> Result<()> {
+        self.player_op()?;
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).next()
+    }
+
+    fn prev(&mut self) -> Result<()> {
+        self.player_op()?;
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).prev()
+    }
+
+    fn seek_current(&mut self, value: ValueChange) -> Result<()> {
+        self.player_op()?;
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .seek_current(value)
+    }
+
+    fn volume(&mut self, change: ValueChange) -> Result<()> {
+        self.player_op()?;
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .volume(change)
+    }
+
+    fn set_volume(&mut self, volume: Volume) -> Result<()> {
+        self.player_op()?;
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .set_volume(volume)
+    }
+
+    fn set_repeat(&mut self, mode: RepeatMode) -> Result<()> {
+        self.player_op()?;
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .set_repeat(mode)
+    }
+
+    fn random(&mut self, enabled: bool) -> Result<()> {
+        self.player_op()?;
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .random(enabled)
+    }
+
+    fn is_favorite(&mut self, uris: &[String]) -> Result<Vec<bool>> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_favorite(uris)
+    }
+
+    fn set_favorite(&mut self, uris: &[String], favorite: bool) -> Result<()> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .set_favorite(uris, favorite)
+    }
+
+    fn library_playlists(&mut self) -> Result<Vec<PlaylistSummary>> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .library_playlists()
+    }
+
+    fn add_to_playlist(&mut self, playlist_id: &str, uris: &[String]) -> Result<()> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .add_to_playlist(playlist_id, uris)
+    }
+
+    fn create_playlist(&mut self, name: &str) -> Result<PlaylistSummary> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .create_playlist(name)
+    }
+
+    fn delete_from_queue(&mut self, songs: Vec<u32>) -> Result<()> {
+        self.player_op()?;
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .delete_from_queue(songs)
+    }
+
+    fn move_in_queue(&mut self, from: usize, to: usize) -> Result<()> {
+        self.player_op()?;
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .move_in_queue(from, to)
+    }
+
+    fn swap_in_queue(&mut self, a: usize, b: usize) -> Result<()> {
+        self.player_op()?;
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .swap_in_queue(a, b)
+    }
+
+    fn add_to_queue(&mut self, file: &str, position: Option<QueuePosition>) -> Result<()> {
+        self.player_op()?;
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .add_to_queue(file, position)
+    }
+
+    fn play_next(&mut self, file: &str) -> Result<()> {
+        self.player_op()?;
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .play_next(file)
+    }
+
+    fn clear_queue(&mut self) -> Result<()> {
+        self.player_op()?;
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear_queue()
+    }
+
+    fn playlist_songs(&mut self, playlist_id: &str) -> Result<Vec<Song>> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .playlist_songs(playlist_id)
+    }
+
+    fn remove_from_playlist(&mut self, playlist_id: &str, uris: &[String]) -> Result<()> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove_from_playlist(playlist_id, uris)
+    }
+
+    fn delete_playlist(&mut self, playlist_id: &str) -> Result<()> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .delete_playlist(playlist_id)
+    }
+
+    fn library_artists(&mut self) -> Result<Vec<ArtistSummary>> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .library_artists()
+    }
+
+    fn library_albums(&mut self) -> Result<Vec<AlbumSummary>> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .library_albums()
+    }
+
+    fn library_artist_albums(&mut self, artist: &ArtistSummary) -> Result<Vec<AlbumSummary>> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .library_artist_albums(artist)
+    }
+
+    fn album_songs(&mut self, album_id: &str) -> Result<Vec<Song>> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .album_songs(album_id)
+    }
+
+    fn recently_played(&mut self, limit: usize) -> Result<Vec<Song>> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .recently_played(limit)
+    }
+
+    fn liked_songs(&mut self) -> Result<Vec<Song>> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .liked_songs()
+    }
+
+    fn made_for_you(&mut self) -> Result<Vec<PlaylistSummary>> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .made_for_you()
+    }
+
+    fn top_songs(&mut self) -> Result<Vec<Song>> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .top_songs()
+    }
+
+    fn top_artists(&mut self) -> Result<Vec<ArtistSummary>> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .top_artists()
+    }
+
+    fn recommendations(&mut self) -> Result<Vec<Song>> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .recommendations()
+    }
+
+    fn artist_top_songs(&mut self, artist_id: &str) -> Result<Vec<Song>> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .artist_top_songs(artist_id)
+    }
+
+    fn artist_albums(&mut self, artist_id: &str) -> Result<Vec<AlbumSummary>> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .artist_albums(artist_id)
+    }
+
+    fn playlist_duplicates(&mut self, playlist_id: &str, uris: &[String]) -> Result<Vec<String>> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .playlist_duplicates(playlist_id, uris)
     }
 }

@@ -152,10 +152,22 @@ ledger" section of `specs/melba-tui/plan.md`, not here.
 - `src/backend/fixture.rs` — synthetic fixture backend (slice 2 demo data).
 - `src/backend/melbad.rs` — blocking D-Bus client of the running melbad
   (`org.mpris.MediaPlayer2.melba` Player interface + `melba:*` metadata +
-  `Melba*` queue verbs); slice 3's real playback backend.
+  `Melba*` queue verbs); slice 3's real playback backend, extended in
+  slice 4 to delegate Apple Music calls to a shared `musickit::MusicKit`.
+- `src/backend/catalog.rs` — the Apple Music half of the `Backend` surface,
+  shared by `Melbad` and the `CatalogLane` backend (slice 4 lanes).
+- `src/musickit/` (`mod.rs`, `map.rs`, `ttml.rs`) — synchronous Apple Music
+  (MusicKit) client on ureq, ported from `crates/melba/src/mk.rs`'s
+  endpoints/shared session files onto the TUI's model; slice 4.
 - `src/tests/melbad_backend.rs` — private `dbus-daemon` + fake
   `org.mpris.MediaPlayer2.melba` service the melbad backend tests run
   against.
+- `src/tests/musickit_fake.rs` — loopback HTTP fake (`TcpListener` on
+  `127.0.0.1:0`) driving the real `MusicKit` client in tests.
+- `src/tests/musickit.rs`, `src/tests/lanes.rs` — MusicKit wire/mapping and
+  lane-routing tests.
+- `src/tests/musickit_live.rs` — ignored read-only live smoke against the
+  real Apple Music session (`MELBA_TUI_LIVE=1`).
 - `src/shared/env.rs`, `src/shared/paths.rs`, `src/shared/version.rs` — local
   reimplementation of the `rmpc_shared` env/path/version helpers we actually
   use (`rmpc-shared` is excluded scope).

@@ -171,6 +171,7 @@ mod tests {
                 id: "status",
                 target: None,
                 replace_id: Some("status"),
+                lane: crate::backend::Lane::Player,
                 callback: Box::new(move |_| Ok(QueryResult::Any(Box::new(n)))),
             })
         };

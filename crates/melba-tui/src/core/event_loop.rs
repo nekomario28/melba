@@ -298,6 +298,12 @@ fn main_task<B: RatatuiBackend + std::io::Write>(
                     }
                     render_wanted = true;
                 }
+                AppEvent::RunOnUi(f) => {
+                    if let Err(err) = f.0(&ctx) {
+                        crate::status_error!("{err}");
+                    }
+                    ctx.needs_render.replace(true);
+                }
                 AppEvent::RequestRender => {
                     render_wanted = true;
                 }

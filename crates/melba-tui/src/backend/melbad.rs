@@ -19,11 +19,12 @@ use dbus::{
 };
 
 use crate::{
-    backend::{Backend, Unavailable, state_from_str},
+    backend::{Backend, Catalog, CatalogLane, state_from_str},
     model::{
         AlbumSummary, ArtistSummary, BackendEvent, Bound, Lyrics, PlaylistSummary, QueuePosition,
         RepeatMode, SearchKind, SearchResults, SearchScope, Song, Status, ValueChange, Volume,
     },
+    musickit::MusicKit,
     shared::version::Version,
 };
 
@@ -151,21 +152,30 @@ pub struct Melbad {
     events: Vec<BackendEvent>,
     supported: HashSet<String>,
     introspected: bool,
+    /// Shared synchronous Apple Music client — catalog reads/writes work
+    /// whether or not melbad is running.
+    catalog: Catalog,
 }
 
 impl Melbad {
     /// Backend bound to the session bus (the melba app's melbad instance).
     pub fn session() -> Self {
-        Self::new(None)
+        Self::new(None, MusicKit::from_env())
     }
 
     /// Backend bound to a private bus address (`unix:abstract=...`), for tests
     /// that must never touch the user's session bus.
     pub fn with_address(address: &str) -> Self {
-        Self::new(Some(address.to_owned()))
+        Self::new(Some(address.to_owned()), MusicKit::from_env())
     }
 
-    fn new(address: Option<String>) -> Self {
+    /// Test constructor: injectable session paths/endpoints, loopback-only.
+    #[cfg(test)]
+    pub(crate) fn with_musickit(address: Option<String>, musickit: MusicKit) -> Self {
+        Self::new(address, musickit)
+    }
+
+    fn new(address: Option<String>, musickit: MusicKit) -> Self {
         Self {
             address,
             conn: None,
@@ -182,7 +192,12 @@ impl Melbad {
             events: Vec::new(),
             supported: HashSet::new(),
             introspected: false,
+            catalog: Catalog::new(std::sync::Arc::new(musickit)),
         }
+    }
+
+    fn catalog_lane_backend(&self) -> CatalogLane {
+        CatalogLane::new(self.catalog.clone())
     }
 
     fn connect(&mut self) {
@@ -539,6 +554,12 @@ impl Snapshot {
 }
 
 impl Backend for Melbad {
+    /// The catalog lane: same shared `MusicKit`, player ops refused. Works
+    /// with or without a running melbad.
+    fn catalog_lane(&mut self) -> Option<Box<dyn Backend + Send>> {
+        Some(Box::new(self.catalog_lane_backend()))
+    }
+
     fn version(&self) -> Version {
         // The MPRIS surface advertises no protocol version.
         Version::new(0, 0, 0)
@@ -621,31 +642,13 @@ impl Backend for Melbad {
     }
 
     fn lyrics(&mut self, song: &Song) -> Result<Option<Lyrics>> {
-        let _ = song;
-        Err(Unavailable("lyrics").into())
+        self.catalog.lyrics(song)
     }
 
-    /// `file://` artwork (the daemon's cover cache) is read locally; remote
-    /// artwork lands in slice 4.
+    /// `file://` artwork is the daemon's cover cache (read locally); remote
+    /// `https` covers come from Apple unauthenticated through the client.
     fn album_art(&mut self, song: &Song) -> Result<Option<Vec<u8>>> {
-        let Some(url) = song
-            .metadata
-            .get("art_url")
-            .map(|t| t.first().to_owned())
-            .filter(|u| !u.is_empty())
-        else {
-            return Ok(None);
-        };
-        let Some(path) = url.strip_prefix("file://") else {
-            return Ok(None);
-        };
-        match std::fs::read(path) {
-            Ok(bytes) => Ok(Some(bytes)),
-            Err(err) => {
-                log::debug!(error:? = err, path; "melbad cover cache file unreadable");
-                Ok(None)
-            }
-        }
+        self.catalog.album_art(song)
     }
 
     fn play(&mut self) -> Result<()> {
@@ -760,62 +763,53 @@ impl Backend for Melbad {
         self.set_prop("Shuffle", enabled)
     }
 
-    // --- Apple Music reads: not wired in this tranche (slice 4) ---
+    // --- Apple Music reads/writes via `catalog` (slice 4) ---
     fn is_favorite(&mut self, uris: &[String]) -> Result<Vec<bool>> {
-        let _ = uris;
-        Err(Unavailable("favorites").into())
+        self.catalog.is_favorite(uris)
     }
 
     fn set_favorite(&mut self, uris: &[String], favorite: bool) -> Result<()> {
-        let _ = (uris, favorite);
-        Err(Unavailable("favorites").into())
+        self.catalog.set_favorite(uris, favorite)
     }
 
     fn library_playlists(&mut self) -> Result<Vec<PlaylistSummary>> {
-        Err(Unavailable("library playlists").into())
+        self.catalog.library_playlists()
     }
 
     fn add_to_playlist(&mut self, playlist_id: &str, uris: &[String]) -> Result<()> {
-        let _ = (playlist_id, uris);
-        Err(Unavailable("library playlists").into())
+        self.catalog.mk.playlist_add(playlist_id, uris)
     }
 
     fn create_playlist(&mut self, name: &str) -> Result<PlaylistSummary> {
-        let _ = name;
-        Err(Unavailable("library playlists").into())
+        self.catalog.mk.playlist_create(name, "")
     }
 
     fn playlist_songs(&mut self, playlist_id: &str) -> Result<Vec<Song>> {
-        let _ = playlist_id;
-        Err(Unavailable("library playlists").into())
+        self.catalog.playlist_songs(playlist_id)
     }
 
     fn remove_from_playlist(&mut self, playlist_id: &str, uris: &[String]) -> Result<()> {
-        let _ = (playlist_id, uris);
-        Err(Unavailable("library playlists").into())
+        self.catalog.mk.playlist_remove(playlist_id, uris)
     }
 
     fn delete_playlist(&mut self, playlist_id: &str) -> Result<()> {
-        let _ = playlist_id;
-        Err(Unavailable("library playlists").into())
+        self.catalog.mk.playlist_delete(playlist_id)
     }
 
     fn library_artists(&mut self) -> Result<Vec<ArtistSummary>> {
-        Err(Unavailable("the library").into())
+        self.catalog.library_artists()
     }
 
     fn library_albums(&mut self) -> Result<Vec<AlbumSummary>> {
-        Err(Unavailable("the library").into())
+        self.catalog.library_albums()
     }
 
     fn library_artist_albums(&mut self, artist: &ArtistSummary) -> Result<Vec<AlbumSummary>> {
-        let _ = artist;
-        Err(Unavailable("the library").into())
+        self.catalog.library_artist_albums(artist)
     }
 
     fn album_songs(&mut self, album_id: &str) -> Result<Vec<Song>> {
-        let _ = album_id;
-        Err(Unavailable("the library").into())
+        self.catalog.album_songs(album_id)
     }
 
     fn search(
@@ -824,48 +818,43 @@ impl Backend for Melbad {
         scope: SearchScope,
         kind: SearchKind,
     ) -> Result<SearchResults> {
-        let _ = (query, scope, kind);
-        Err(Unavailable("search").into())
+        self.catalog.search(query, scope, kind)
     }
 
     fn recently_played(&mut self, limit: usize) -> Result<Vec<Song>> {
-        let _ = limit;
-        Err(Unavailable("recently played").into())
+        self.catalog.recently_played(limit)
     }
 
     fn liked_songs(&mut self) -> Result<Vec<Song>> {
-        Err(Unavailable("liked songs").into())
+        self.catalog.liked_songs()
     }
 
     fn made_for_you(&mut self) -> Result<Vec<PlaylistSummary>> {
-        Err(Unavailable("made for you").into())
+        self.catalog.made_for_you()
     }
 
     fn top_songs(&mut self) -> Result<Vec<Song>> {
-        Err(Unavailable("top songs").into())
+        self.catalog.top_songs()
     }
 
     fn top_artists(&mut self) -> Result<Vec<ArtistSummary>> {
-        Err(Unavailable("top artists").into())
+        self.catalog.top_artists()
     }
 
     fn recommendations(&mut self) -> Result<Vec<Song>> {
-        Err(Unavailable("recommendations").into())
+        self.catalog.recommendations()
     }
 
     fn artist_top_songs(&mut self, artist_id: &str) -> Result<Vec<Song>> {
-        let _ = artist_id;
-        Err(Unavailable("artist pages").into())
+        self.catalog.artist_top_songs(artist_id)
     }
 
     fn artist_albums(&mut self, artist_id: &str) -> Result<Vec<AlbumSummary>> {
-        let _ = artist_id;
-        Err(Unavailable("artist pages").into())
+        self.catalog.artist_albums(artist_id)
     }
 
     fn playlist_duplicates(&mut self, playlist_id: &str, uris: &[String]) -> Result<Vec<String>> {
-        let _ = (playlist_id, uris);
-        Err(Unavailable("library playlists").into())
+        self.catalog.mk.playlist_duplicates(playlist_id, uris)
     }
 
     // --- queue ---

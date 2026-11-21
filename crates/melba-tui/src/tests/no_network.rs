@@ -1,6 +1,7 @@
-//! Source guard: melba-tui in this tranche must not open sockets or pull HTTP
-//! stacks (MPD transport lands in a later tranche). Scans every `.rs` under
-//! `src/` for network symbols; this file is excluded from its own scan.
+//! Source guard: only `src/musickit/` (the Apple Music client) and test
+//! support may touch the network; everything else — including the fixture
+//! backend — stays transport-free. Scans every `.rs` under `src/` for
+//! network symbols; this file is excluded from its own scan.
 
 use std::path::{Path, PathBuf};
 
@@ -42,6 +43,11 @@ fn no_network_symbols_in_sources() {
         if path.canonicalize().unwrap() == this_file {
             continue;
         }
+        // The MusicKit client and the loopback fake are the only files
+        // allowed to name network symbols.
+        if path.starts_with(src.join("musickit")) || path.ends_with("musickit_fake.rs") {
+            continue;
+        }
         let content = std::fs::read_to_string(path).unwrap();
         for (line_no, line) in content.lines().enumerate() {
             for needle in FORBIDDEN {
@@ -62,4 +68,39 @@ fn no_network_symbols_in_sources() {
         "network references found:\n{}",
         hits.join("\n")
     );
+}
+
+#[test]
+#[allow(clippy::unwrap_used)]
+fn fixture_never_references_musickit() {
+    let fixture = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("src/backend/fixture.rs"),
+    )
+    .unwrap();
+    assert!(
+        !fixture.contains("musickit") && !fixture.contains("MusicKit"),
+        "the fixture backend must not reference MusicKit"
+    );
+}
+
+/// `query_sync` blocks the UI thread until the backend answers — it must
+/// never appear under src/ui/ (it is `#[cfg(test)]` in ctx.rs, this pins
+/// the intent at the source level too).
+#[test]
+#[allow(clippy::unwrap_used)]
+fn no_query_sync_under_ui() {
+    let ui = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/ui");
+    let mut files = Vec::new();
+    collect_rs(&ui, &mut files);
+    for path in &files {
+        let content = std::fs::read_to_string(path).unwrap();
+        for (line_no, line) in content.lines().enumerate() {
+            assert!(
+                !line.contains("query_sync("),
+                "{}:{}: query_sync blocks the UI thread",
+                path.display(),
+                line_no + 1
+            );
+        }
+    }
 }

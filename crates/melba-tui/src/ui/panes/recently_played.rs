@@ -71,6 +71,7 @@ impl RecentlyPlayedPane {
             .id(INIT)
             .replace_id(INIT)
             .target(self.target_pane.clone())
+            .lane(crate::backend::Lane::Catalog)
             .query(move |client| {
                 Ok(QueryResult::RecentlyPlayedList(
                     client.recently_played(limit)?,

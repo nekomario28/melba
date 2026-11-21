@@ -65,6 +65,8 @@ pub fn ctx(
         app_event_sender: app_event_channel.0.clone(),
         work_sender: work_request_channel.0.clone(),
         client_request_sender: client_request_channel.0.clone(),
+        // Fixture Ctx has no separate catalog thread: same sender.
+        catalog_request_sender: client_request_channel.0.clone(),
         supported_commands: HashSet::new(),
         needs_render: Cell::new(false),
         rendered_frames: 0,

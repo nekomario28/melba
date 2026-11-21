@@ -69,6 +69,7 @@ impl PlaylistsPane {
             .id(id)
             .replace_id(id)
             .target(PaneType::Playlists)
+            .lane(crate::backend::Lane::Catalog)
             .query(|client| {
                 Ok(QueryResult::PlaylistList {
                     data: client.library_playlists()?,
@@ -259,6 +260,7 @@ impl BrowserPane<DirOrSong> for PlaylistsPane {
                 .id(FETCH_DATA)
                 .replace_id("playlists_data")
                 .target(PaneType::Playlists)
+                .lane(crate::backend::Lane::Catalog)
                 .query(move |client| {
                     Ok(QueryResult::SongsList {
                         data: client.playlist_songs(&playlist_id)?,
@@ -278,6 +280,7 @@ impl BrowserPane<DirOrSong> for PlaylistsPane {
                 .target(PaneType::Playlists)
                 .replace_id(PLAYLIST_INFO)
                 .id(PLAYLIST_INFO)
+                .lane(crate::backend::Lane::Catalog)
                 .query(move |client| {
                     Ok(QueryResult::SongsList {
                         data: client.playlist_songs(&playlist_id)?,

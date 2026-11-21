@@ -12,12 +12,12 @@ use std::{
     time::{Duration, Instant},
 };
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use bon::bon;
-use crossbeam::channel::{SendError, Sender, bounded};
+use crossbeam::channel::{SendError, Sender};
 
 use crate::{
-    AppEvent, BackendCommand, BackendQuery, BackendQuerySync, QueryResult, WorkRequest,
+    AppEvent, BackendCommand, BackendQuery, QueryResult, WorkRequest,
     backend::{Backend, FAVORITES_UPDATE},
     config::{
         Config,
@@ -49,6 +49,9 @@ pub struct Ctx {
     pub(crate) work_sender: Sender<WorkRequest>,
     #[debug(skip)]
     pub(crate) client_request_sender: Sender<ClientRequest>,
+    /// `Lane::Catalog` requests; identical to `client_request_sender` when the
+    /// backend offers no catalog lane (e.g. a `catalog_lane()` -> None).
+    pub(crate) catalog_request_sender: Sender<ClientRequest>,
     pub(crate) needs_render: Cell<bool>,
     pub(crate) rendered_frames: u64,
     #[debug(skip)]
@@ -81,8 +84,11 @@ impl Ctx {
         app_event_sender: Sender<AppEvent>,
         work_sender: Sender<WorkRequest>,
         client_request_sender: Sender<ClientRequest>,
+        catalog_request_sender: Option<Sender<ClientRequest>>,
         mut scheduler: Scheduler<(Sender<AppEvent>, Sender<ClientRequest>), DefaultTimeProvider>,
     ) -> Result<Self> {
+        let catalog_request_sender =
+            catalog_request_sender.unwrap_or_else(|| client_request_sender.clone());
         let backend_version = client.version();
         let supported_commands: HashSet<String> = client.supported_commands();
         log::info!(
@@ -118,6 +124,7 @@ impl Ctx {
             work_sender,
             scheduler,
             client_request_sender,
+            catalog_request_sender,
             needs_render: Cell::new(false),
             rendered_frames: 0,
             messages: RingVec::default(),
@@ -249,12 +256,16 @@ impl Ctx {
         self.rendered_frames.add_assign(1);
     }
 
+    /// Test-only: blocking UI-thread query. Production call sites must not
+    /// wait on the backend — use [`catalog_then`](Self::catalog_then) or the
+    /// query/command channels instead.
+    #[cfg(test)]
     pub(crate) fn query_sync<T: Send + Sync + 'static>(
         &self,
         on_done: impl FnOnce(&mut dyn Backend) -> Result<T> + Send + 'static,
     ) -> Result<T> {
-        let (tx, rx) = bounded(1);
-        let query = BackendQuerySync {
+        let (tx, rx) = crossbeam::channel::bounded(1);
+        let query = crate::backend::BackendQuerySync {
             callback: Box::new(|client| Ok(QueryResult::Any(Box::new((on_done)(client)?)))),
             tx,
         };
@@ -264,7 +275,7 @@ impl Ctx {
             .send(ClientRequest::QuerySync(query))
         {
             log::error!(error:? = err; "Failed to send query request");
-            bail!("Failed to send sync query request");
+            anyhow::bail!("Failed to send sync query request");
         }
 
         if let QueryResult::Any(any) = rx.recv()? {
@@ -278,10 +289,10 @@ impl Ctx {
             if let Ok(val) = any.downcast::<T>() {
                 return Ok(*val);
             }
-            bail!("Received unknown type answer for sync query request");
+            anyhow::bail!("Received unknown type answer for sync query request");
         }
 
-        bail!("Received unknown QueryResult for sync query request");
+        anyhow::bail!("Received unknown QueryResult for sync query request");
     }
 
     #[builder(finish_fn(name = query))]
@@ -293,14 +304,22 @@ impl Ctx {
         id: &'static str,
         target: Option<PaneType>,
         replace_id: Option<&'static str>,
+        /// `Some(Lane::Catalog)` routes this to the catalog lane (see
+        /// `Lane`); anything else defaults to the player lane.
+        lane: Option<crate::backend::Lane>,
     ) {
         let query = BackendQuery {
             id,
             target,
             replace_id,
+            lane: lane.unwrap_or(crate::backend::Lane::Player),
             callback: Box::new(on_done),
         };
-        if let Err(err) = self.client_request_sender.send(ClientRequest::Query(query)) {
+        let sender = match query.lane {
+            crate::backend::Lane::Player => &self.client_request_sender,
+            crate::backend::Lane::Catalog => &self.catalog_request_sender,
+        };
+        if let Err(err) = sender.send(ClientRequest::Query(query)) {
             log::error!(error:? = err; "Failed to send query request");
         }
     }
@@ -321,6 +340,44 @@ impl Ctx {
         {
             log::error!(error:? = err; "Failed to send command request");
         }
+    }
+
+    /// Same as [`command`](Self::command) but routed to the catalog lane —
+    /// the home for pure Apple Music reads and writes so they never block
+    /// transport or queue edits behind them.
+    pub(crate) fn catalog_command(
+        &self,
+        callback: impl FnOnce(&Sender<AppEvent>, &mut dyn Backend) -> Result<()> + Send + 'static,
+    ) {
+        let app_event_sender = self.app_event_sender.clone();
+        let command = BackendCommand {
+            callback: Box::new(move |client| callback(&app_event_sender, client)),
+        };
+        if let Err(err) = self
+            .catalog_request_sender
+            .send(ClientRequest::Command(command))
+        {
+            log::error!(error:? = err; "Failed to send command request");
+        }
+    }
+
+    /// Fetch on the catalog lane, then run `then` on the UI thread via
+    /// `AppEvent::RunOnUi`. Replaces `query_sync` for Apple Music reads so
+    /// the UI never waits on the network; errors go through the command
+    /// error path (`surface_error`, so `SignInRequired` still warns once).
+    pub(crate) fn catalog_then<T: Send + Sync + 'static>(
+        &self,
+        fetch: impl FnOnce(&mut dyn Backend) -> Result<T> + Send + 'static,
+        then: impl FnOnce(&Ctx, T) -> Result<()> + Send + Sync + 'static,
+    ) {
+        self.catalog_command(move |tx, client| {
+            let value = fetch(client)?;
+            let tx = tx.clone();
+            tx.send(AppEvent::RunOnUi(crate::shared::events::UiCallback(
+                Box::new(move |ctx| (then)(ctx, value)),
+            )))?;
+            Ok(())
+        });
     }
 
     pub(crate) fn set_current_song(&mut self, song: Option<Song>) {

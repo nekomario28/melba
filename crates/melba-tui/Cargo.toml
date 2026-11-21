@@ -36,12 +36,14 @@ rustix = { version = "1", features = ["termios", "fs", "stdio", "process"] } # t
 serde = { version = "1", features = ["derive", "rc"] }
 serde_path_to_error = "0.1" # path context in RON config parse errors
 serde_with = "3" # theme RON field adapters (durations, styles)
+serde_json = "1" # MusicKit API bodies (src/musickit), same major the daemon uses
 strum = { version = "0.27", features = ["derive"] }
 textwrap = "0.16.4" # word wrapping in modals and keybind help
 thiserror = "2"
 unicase = "2" # case-insensitive pane/property names in the theme schema
 unicode-segmentation = "1" # grapheme-aware text truncation in shared/ext
 unicode-width = "0.2" # input-buffer cursor/column math
+ureq = { version = "3.5", features = ["json"] } # MusicKit HTTP client (src/musickit); resolves 3.5.2 like the daemon
 winnow = "0.7" # keybind sequence parser (keys/key.rs)
 
 [dev-dependencies]

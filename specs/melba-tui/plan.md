@@ -116,8 +116,8 @@ Local commits, unpublished until the slice-2 gates below all pass.
 | 4d | 2.3 | landed `c5197bc` | Apple Music features rmpc lacks: Favorite column/property for song lists, Home pane mirroring the GUI home (Liked Songs, Made for You, Recently Played, Your Top Songs, Your Top Artists, Recommended for You), catalog artist page (top songs + albums) from Search, add-to-playlist duplicate check through the upstream `duplicates_strategy` |
 | S3a | 3 | landed `dc96130` | `Melbad` backend: playback/queue/status over `org.mpris.MediaPlayer2.melba`, connection states, quality/verdict property; tests against a fake service on a private bus |
 | S3b | 3 | landed `dc96130` | evidence against a real `melbad serve` from this tree on a private bus (private PipeWire with only a null sink, temp HOME/XDG, generated WAV files, `unshare -rn`; ignored test `melbad_e2e`); default backend becomes `melbad` |
-| S4a | 4 | in progress | remove operations Apple Music does not have instead of warning about them: queue Shuffle (`X`), `config`/`theme` CLI stubs, unused external-command parser `shared/args.rs` |
-| S4b | 4 | next | catalog lane + melba-tui's own MusicKit client; every Apple Music read/write in the `Backend` trait answered for real; `Unavailable` removed |
+| S4a | 4 | landed `6477435` | remove operations Apple Music does not have instead of warning about them: queue Shuffle (`X`) and queue sort (column, modal, header click), `config`/`theme` CLI stubs, unused external-command parser `shared/args.rs` |
+| S4b | 4 | landed | catalog lane + melba-tui's own MusicKit client; every Apple Music read/write in the `Backend` trait answered for real; `Unavailable` replaced by `SignInRequired`; UI-thread `query_sync` replaced by `catalog_then` (catalog-lane fetch, follow-up on the UI thread); loopback HTTP fake tests and a read-only live smoke (`musickit_live`) |
 | — | 5 | last | audit, notices, evidence, release inclusion |
 
 ### Apple Music capability matrix (directive 2026-11-21)
@@ -226,8 +226,9 @@ Directives: the GUI is not changed and the TUI does not depend on it; the
 backend (`melbad` and the session it owns) is shared. Operations Apple Music
 does not have are removed, never kept as an action that only warns.
 
-- Removal (S4a): queue Shuffle `X` (Apple Music has shuffle mode, kept, but
-  no reorder-the-queue operation), the `config`/`theme` CLI stubs, and the
+- Removal (S4a): queue Shuffle `X` and queue sort (Apple Music has shuffle
+  mode, kept, but no reshuffle or sort of Up Next; moving rows stays), the
+  `config`/`theme` CLI stubs, and the
   unused external-command parser. Old rmpc configs naming a removed action
   still load with one config warning, as in 4a.
 - Own client: `src/musickit/` is Melba-side code (no rmpc provenance) on
@@ -266,7 +267,12 @@ does not have are removed, never kept as an action that only warns.
   already has a surface for: library search (`/v1/me/library/search`) and a
   library artist's albums (`/v1/me/library/artists/{id}/albums`). Kept only
   if a live read confirms the web token is accepted; otherwise removed per
-  the directive.
+  the directive. Both confirmed by the live read (2026-11-21), so both stay.
+- No network on the UI thread: a UI action that needs Apple Music data
+  first (favorite, save to playlist, remove from playlist, the playlist
+  picker) uses `ctx.catalog_then(fetch, then)`; `fetch` runs on the catalog
+  lane and `then` runs on the UI thread through `AppEvent::RunOnUi`.
+  `query_sync` is test-only, and a source guard bans it under `src/ui/`.
 - Catalog lane: Apple Music requests take hundreds of milliseconds, and the
   backend thread also carries transport. A second backend thread serves
   queries and commands marked `Lane::Catalog` (pure Apple Music reads and

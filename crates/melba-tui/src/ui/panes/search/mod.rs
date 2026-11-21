@@ -386,6 +386,7 @@ impl SearchPane {
             .id(SEARCH)
             .replace_id(SEARCH)
             .target(PaneType::Search)
+            .lane(crate::backend::Lane::Catalog)
             .query(move |client| {
                 Ok(QueryResult::SearchList(Box::new(
                     client.search(&query, scope, kind)?,
@@ -405,6 +406,7 @@ impl SearchPane {
                 .id(DRILL)
                 .replace_id(DRILL)
                 .target(PaneType::Search)
+                .lane(crate::backend::Lane::Catalog)
                 .query(move |client| {
                     Ok(QueryResult::ArtistPage {
                         top_songs: client.artist_top_songs(&id)?,
@@ -426,6 +428,7 @@ impl SearchPane {
             .id(DRILL)
             .replace_id(DRILL)
             .target(PaneType::Search)
+            .lane(crate::backend::Lane::Catalog)
             .query(move |client| {
                 let data = match kind {
                     SearchKind::Albums => client.album_songs(&id)?,
@@ -722,24 +725,20 @@ impl SearchPane {
                     if uris.is_empty() {
                         status_warn!("No songs to favorite");
                     } else {
-                        let query_uris = uris.clone();
-                        match ctx.query_sync(move |client| client.is_favorite(&query_uris)) {
-                            Ok(flags) => {
-                                let favorite = !flags.iter().all(|flag| *flag);
-                                ctx.command(move |_, client| {
-                                    client.set_favorite(&uris, favorite)?;
-                                    if favorite {
-                                        status_info!("Added to Favorites");
-                                    } else {
-                                        status_info!("Removed from Favorites");
-                                    }
-                                    Ok(())
-                                });
+                        // Optimistic heart: decide from the cached
+                        // favorites (unknown counts as not favorite),
+                        // record intent now, backend catches up.
+                        let favorite = uris.iter().any(|u| ctx.is_favorite(u) != Some(true));
+                        ctx.set_favorites_optimistic(&uris, favorite);
+                        ctx.catalog_command(move |_, client| {
+                            client.set_favorite(&uris, favorite)?;
+                            if favorite {
+                                status_info!("Added to Favorites");
+                            } else {
+                                status_info!("Removed from Favorites");
                             }
-                            Err(err) => {
-                                crate::status_error!("Failed to query favorites: {err}");
-                            }
-                        }
+                            Ok(())
+                        });
                     }
                 }
                 CommonAction::Save {
@@ -823,7 +822,7 @@ impl SearchPane {
                                     .on_confirm(move |ctx, value| {
                                         let name = value.to_owned();
                                         let uris = song_uris.clone();
-                                        ctx.command(move |_, client| {
+                                        ctx.catalog_command(move |_, client| {
                                             let playlist = client.create_playlist(&name)?;
                                             client.add_to_playlist(&playlist.id, &uris)?;
                                             Ok(())

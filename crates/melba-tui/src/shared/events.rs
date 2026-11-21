@@ -52,6 +52,9 @@ pub enum WorkDone {
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug, strum::EnumDiscriminants)]
 pub enum AppEvent {
+    /// Run a follow-up closure on the UI thread (catalog-lane fetch results
+    /// land here); errors surface as status errors.
+    RunOnUi(UiCallback),
     UserKeyInput(KeyEvent),
     UserMouseInput(MouseEvent),
     KeyTimeout,
@@ -117,5 +120,14 @@ impl Level {
             Level::Error => log::Level::Error,
             Level::Info => log::Level::Info,
         }
+    }
+}
+
+/// `RunOnUi` payload: a boxed UI-thread closure (not `Debug`).
+pub struct UiCallback(pub Box<dyn FnOnce(&crate::Ctx) -> anyhow::Result<()> + Send + Sync>);
+
+impl std::fmt::Debug for UiCallback {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("UiCallback(..)")
     }
 }

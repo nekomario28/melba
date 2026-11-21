@@ -1,8 +1,10 @@
 //! Backend boundary: the synchronous client the client-request thread owns,
 //! replacing rmpc's `crate::backend::Backend`. `Fixture` is the slice-2
 //! implementation; `Melbad` (D-Bus/MPRIS) lands in slice 3.
+pub(crate) mod catalog;
 pub mod fixture;
 pub mod melbad;
+pub(crate) use catalog::{Catalog, CatalogLane};
 
 use std::collections::{HashMap, HashSet};
 
@@ -25,6 +27,13 @@ pub use melbad::Melbad;
 /// callbacks read near-verbatim; only what Melba can answer is here.
 #[allow(unused)]
 pub trait Backend {
+    /// A second backend instance serving [`Lane::Catalog`] requests on its
+    /// own thread. `None` sends catalog-lane requests to the player thread.
+    /// The returned backend shares state with `self` and refuses player
+    /// operations (a routing bug, not a user state).
+    fn catalog_lane(&mut self) -> Option<Box<dyn Backend + Send>> {
+        None
+    }
     /// Protocol-ish version string used by panes that gate features on it.
     fn version(&self) -> Version;
 
@@ -371,6 +380,8 @@ pub struct BackendQuery {
     pub id: &'static str,
     pub target: Option<PaneType>,
     pub replace_id: Option<&'static str>,
+    /// Which backend thread answers this query (see [`Lane`]).
+    pub lane: Lane,
     #[allow(clippy::type_complexity)]
     pub callback: Box<dyn FnOnce(&mut dyn Backend) -> Result<QueryResult> + Send>,
 }
@@ -405,6 +416,7 @@ impl std::fmt::Debug for BackendQuery {
             .field("id", &self.id)
             .field("target", &self.target)
             .field("replace_id", &self.replace_id)
+            .field("lane", &self.lane)
             .finish_non_exhaustive()
     }
 }
@@ -436,57 +448,76 @@ pub fn metadata(pairs: &[(&str, &str)]) -> HashMap<String, crate::model::Metadat
         .collect()
 }
 
-/// A capability the melbad backend cannot serve yet (Apple Music reads land in
-/// slice 4). Distinct from a backend outage: surfaces once per kind per
-/// session as a status warning instead of an error, so panes do not mistake it
-/// for "you have none" or a crash. `kind` names the feature group, e.g.
-/// `"lyrics"` or `"library"`.
+/// The music-user-token is missing (or was refused, `expired`). Sign-in is
+/// `melbad auth open`; the TUI only ever reads the shared session files.
+/// Surfaces once per session as a status warning — later occurrences
+/// debug-log — and the once-flag resets on the next successful `/v1/me`
+/// call (see [`note_sign_in_ok`]), so a fresh sign-in can warn again.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Unavailable(pub &'static str);
-
-impl Unavailable {
-    pub fn kind(self) -> &'static str {
-        self.0
-    }
+pub struct SignInRequired {
+    pub expired: bool,
 }
 
-impl std::fmt::Display for Unavailable {
+impl std::fmt::Display for SignInRequired {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "{} needs the Apple Music connection (not wired in melba-tui yet)",
-            self.0
-        )
+        if self.expired {
+            write!(
+                f,
+                "Apple Music sign-in expired; sign in again with `melbad auth open`"
+            )
+        } else {
+            write!(f, "Sign in to Apple Music with `melbad auth open`")
+        }
     }
 }
 
-impl std::error::Error for Unavailable {}
+impl std::error::Error for SignInRequired {}
+
+/// Which backend thread a request runs on. Apple Music calls take hundreds
+/// of milliseconds, so pure catalog reads/writes run on their own lane and
+/// cannot stall transport or queue edits behind them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Lane {
+    /// The default lane: playback, transport and every queue mutation.
+    Player,
+    /// Pure Apple Music reads and writes (library, search, home, playlists,
+    /// favorites, duplicate checks, lyrics, artwork).
+    Catalog,
+}
 
 /// How a backend error is surfaced to the status bar.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ErrorSurface {
-    /// First occurrence of an [`Unavailable`] kind this session: show the
-    /// message as a warning.
+    /// First [`SignInRequired`] this session: show the message as a warning.
     Warn(String),
-    /// A repeat [`Unavailable`] kind: log only.
+    /// A repeat [`SignInRequired`]: log only.
     Debug,
     /// Anything else: a real error.
     Error,
 }
 
-static WARNED_UNAVAILABLE: std::sync::OnceLock<std::sync::Mutex<HashSet<&'static str>>> =
+static WARNED_SIGN_IN: std::sync::OnceLock<std::sync::Mutex<HashSet<bool>>> =
     std::sync::OnceLock::new();
 
-/// Classifies a backend error for the status bar; `Unavailable` kinds warn
+/// A `/v1/me` call just succeeded: the user token on disk is good, so a
+/// later [`SignInRequired`] may warn once again instead of staying at
+/// debug level forever.
+pub fn note_sign_in_ok() {
+    if let Some(warned) = WARNED_SIGN_IN.get() {
+        warned.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    }
+}
+
+/// Classifies a backend error for the status bar; [`SignInRequired`] warns
 /// exactly once per session (subsequent ones debug-log only).
 pub fn surface_error(err: &anyhow::Error) -> ErrorSurface {
-    let Some(unavailable) = err.downcast_ref::<Unavailable>() else {
+    let Some(required) = err.downcast_ref::<SignInRequired>() else {
         return ErrorSurface::Error;
     };
-    let warned = WARNED_UNAVAILABLE.get_or_init(|| std::sync::Mutex::new(HashSet::new()));
+    let warned = WARNED_SIGN_IN.get_or_init(|| std::sync::Mutex::new(HashSet::new()));
     let mut warned = warned.lock().unwrap_or_else(|e| e.into_inner());
-    if warned.insert(unavailable.0) {
-        ErrorSurface::Warn(unavailable.to_string())
+    if warned.insert(required.expired) {
+        ErrorSurface::Warn(required.to_string())
     } else {
         ErrorSurface::Debug
     }
@@ -586,6 +617,7 @@ pub(crate) fn run_status_update(
             id: GLOBAL_STATUS_UPDATE,
             target: None,
             replace_id: Some("status"),
+            lane: Lane::Player,
             callback: Box::new(move |client| {
                 let (status, current_song) = client.get_status_and_current_song()?;
                 Ok(QueryResult::Status(Box::new(StatusUpdate {

@@ -241,7 +241,7 @@ impl QueuePane {
                             .on_confirm(move |ctx, value| {
                                 let name = value.to_owned();
                                 let items = items.clone();
-                                ctx.command(move |_, client| {
+                                ctx.catalog_command(move |_, client| {
                                     let playlist = client.create_playlist(&name)?;
                                     client.add_to_playlist(&playlist.id, &items)?;
                                     crate::status_info!("Added to playlist {name}");
@@ -1149,7 +1149,7 @@ impl Pane for QueuePane {
                         // intent immediately, then let the backend catch up.
                         let favorite = uris.iter().any(|u| ctx.is_favorite(u) != Some(true));
                         ctx.set_favorites_optimistic(&uris, favorite);
-                        ctx.command(move |_, client| {
+                        ctx.catalog_command(move |_, client| {
                             client.set_favorite(&uris, favorite)?;
                             if favorite {
                                 crate::status_info!("Added to Favorites");

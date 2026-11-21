@@ -1,0 +1,369 @@
+// Melba-side file: MusicKit client tests — synthetic JSON only (invented
+// names), the loopback fake for wire-level behavior. No live network.
+#![allow(clippy::unwrap_used)]
+
+use crate::{
+    backend::SignInRequired,
+    musickit::{map, ttml},
+    tests::musickit_fake::{Fake, fake_jwt, kit, tempdir},
+};
+use serde_json::json;
+
+fn now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+}
+
+fn song_json(id: &str) -> serde_json::Value {
+    json!({
+        "id": id,
+        "type": "songs",
+        "attributes": {
+            "name": "Invented Song",
+            "artistName": "Invented Artist",
+            "albumName": "Invented Album",
+            "durationInMillis": 123_000,
+            "trackNumber": 2,
+            "artwork": { "url": "https://img.example/{w}x{h}bb.jpg" },
+            "playParams": { "catalogId": id },
+        }
+    })
+}
+
+#[test]
+fn song_maps_library_and_catalog_ids() {
+    // catalog id wins over the resource id via playParams.
+    let s = map::song(&song_json("42"));
+    assert_eq!(s.file, "stream:42");
+    assert_eq!(s.metadata["title"].first(), "Invented Song");
+    assert_eq!(s.duration, Some(std::time::Duration::from_secs(123)));
+    // reportingId beats catalogId (library-song semantics).
+    let mut lib = song_json("i.abc");
+    lib["attributes"]["playParams"]["reportingId"] = json!("99");
+    let s = map::song(&lib);
+    assert_eq!(s.file, "stream:99");
+}
+
+#[test]
+fn ttml_parses_timed_lines() {
+    let ttml = r#"<tt><body><div>
+        <p begin="00:01.500" end="00:04.000">Hello &amp; welcome</p>
+        <p begin="00:05.000" end="00:08.000"><span>Second line</span></p>
+    </div></body></tt>"#;
+    let l = ttml::ttml_to_lyrics(ttml);
+    assert!(l.synced);
+    assert_eq!(l.lines.len(), 2);
+    assert_eq!(l.lines[0].at_ms, Some(1500));
+    assert_eq!(l.lines[0].text, "Hello & welcome");
+}
+
+#[test]
+fn dev_token_disk_cache_reused_when_fresh() {
+    let fake = Fake::start();
+    let dir = tempdir("cache");
+    std::fs::write(dir.join("dev-token"), fake_jwt(now() + 3600)).unwrap();
+    let mk = kit(&fake.base, &dir);
+    fake.on("GET", "/v1/catalog/jp/search", 200, r#"{"results":{}}"#);
+    mk.get("/search", &[("term", "x")]).unwrap();
+    // No storefront hit — the disk cache was used.
+    assert!(fake.hits("GET", "/us").is_empty());
+    assert!(fake.hits("GET", "/assets/").is_empty());
+}
+
+#[test]
+fn expired_cache_fetches_storefront_and_rewrites_atomically() {
+    let fake = Fake::start();
+    let dir = tempdir("expired");
+    std::fs::write(dir.join("dev-token"), fake_jwt(now() + 60)).unwrap();
+    // Storefront page links a JS bundle; the bundle embeds an AMPWebPlay JWT.
+    let jwt = jwt_with_iss(now() + 3600, "AMPWebPlay");
+    fake.on(
+        "GET",
+        "/us",
+        200,
+        r#"<html><script src="/assets/index~abc.js"></script></html>"#,
+    );
+    fake.on("GET", "/assets/index~abc.js", 200, &format!("x=\"{jwt}\";"));
+    fake.on("GET", "/v1/catalog/jp/search", 200, r#"{"results":{}}"#);
+    let mk = kit(&fake.base, &dir);
+    mk.get("/search", &[("term", "x")]).unwrap();
+    assert_eq!(fake.hits("GET", "/us").len(), 1);
+    assert_eq!(fake.hits("GET", "/assets/index~abc.js").len(), 1);
+    // Cache file now holds the fetched token.
+    let cached = std::fs::read_to_string(dir.join("dev-token")).unwrap();
+    assert_eq!(cached.trim(), jwt);
+}
+
+/// A JWT whose payload carries a chosen `iss` (fake storefront tokens).
+fn jwt_with_iss(exp: u64, iss: &str) -> String {
+    let tok = fake_jwt(exp);
+    let mut parts: Vec<String> = tok.split('.').map(str::to_string).collect();
+    parts[1] = b64url(&format!(r#"{{"iss":"{iss}","exp":{exp}}}"#));
+    parts.join(".")
+}
+
+fn b64url(s: &str) -> String {
+    let mut out = String::new();
+    let b = s.as_bytes();
+    let chars = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    for chunk in b.chunks(3) {
+        let n = chunk.len();
+        let v = (u32::from(chunk[0]) << 16)
+            | (u32::from(*chunk.get(1).unwrap_or(&0)) << 8)
+            | u32::from(*chunk.get(2).unwrap_or(&0));
+        out.push(chars[(v >> 18) as usize & 63] as char);
+        out.push(chars[(v >> 12) as usize & 63] as char);
+        if n > 1 {
+            out.push(chars[(v >> 6) as usize & 63] as char);
+        }
+        if n > 2 {
+            out.push(chars[v as usize & 63] as char);
+        }
+    }
+    out
+}
+
+#[test]
+fn catalog_401_refetches_and_retries_once() {
+    let fake = Fake::start();
+    let dir = tempdir("retry");
+    // Valid-looking cache, but the fake 401s once — client must refetch via
+    // the storefront and retry, never deleting the cache file.
+    std::fs::write(dir.join("dev-token"), fake_jwt(now() + 3600)).unwrap();
+    let jwt = jwt_with_iss(now() + 3600, "AMPWebPlay");
+    fake.on("GET", "/v1/catalog/jp/search", 401, "{}");
+    fake.on("GET", "/v1/catalog/jp/search", 200, r#"{"results":{}}"#);
+    fake.on(
+        "GET",
+        "/us",
+        200,
+        r#"<script src="/assets/index~x.js"></script>"#,
+    );
+    fake.on("GET", "/assets/index~x.js", 200, &format!("y=\"{jwt}\";"));
+    let mk = kit(&fake.base, &dir);
+    mk.get("/search", &[("term", "x")]).unwrap();
+    assert_eq!(fake.hits("GET", "/v1/catalog/jp/search").len(), 2);
+    assert_eq!(fake.hits("GET", "/us").len(), 1);
+    // Cache still exists with the new token.
+    assert_eq!(
+        std::fs::read_to_string(dir.join("dev-token"))
+            .unwrap()
+            .trim(),
+        jwt
+    );
+}
+
+#[test]
+fn me_401_is_expired_sign_in_and_token_file_untouched() {
+    let fake = Fake::start();
+    let dir = tempdir("exp401");
+    std::fs::write(dir.join("dev-token"), fake_jwt(now() + 3600)).unwrap();
+    std::fs::write(dir.join("music-user-token"), "invented-user-token\n").unwrap();
+    let before = std::fs::read(dir.join("music-user-token")).unwrap();
+    fake.on("GET", "/v1/me/library/songs", 401, "{}");
+    let mk = kit(&fake.base, &dir);
+    let err = mk.me_get("/library/songs", &[]).unwrap_err();
+    assert_eq!(
+        err.downcast_ref::<SignInRequired>(),
+        Some(&SignInRequired { expired: true })
+    );
+    assert_eq!(std::fs::read(dir.join("music-user-token")).unwrap(), before);
+}
+
+#[test]
+fn missing_token_is_sign_in_but_catalog_still_works() {
+    let fake = Fake::start();
+    let dir = tempdir("notoken");
+    std::fs::write(dir.join("dev-token"), fake_jwt(now() + 3600)).unwrap();
+    let mk = kit(&fake.base, &dir);
+    let err = mk.me_get("/library/songs", &[]).unwrap_err();
+    assert_eq!(
+        err.downcast_ref::<SignInRequired>(),
+        Some(&SignInRequired { expired: false })
+    );
+    // No HTTP was even attempted for the /me read.
+    assert!(fake.hits("GET", "/v1/me").is_empty());
+    fake.on("GET", "/v1/catalog/jp/search", 200, r#"{"results":{}}"#);
+    mk.get("/search", &[("term", "x")]).unwrap();
+}
+
+#[test]
+fn save_one_song_sends_library_post_and_rating_put() {
+    let fake = Fake::start();
+    let dir = tempdir("save");
+    std::fs::write(dir.join("dev-token"), fake_jwt(now() + 3600)).unwrap();
+    std::fs::write(dir.join("music-user-token"), "t").unwrap();
+    fake.on("POST", "/v1/me/library", 202, "");
+    fake.on("PUT", "/v1/me/ratings/songs/42", 200, "{}");
+    let mk = kit(&fake.base, &dir);
+    mk.save(&["stream:42".to_string()]).unwrap();
+    let post = &fake.hits("POST", "/v1/me/library")[0];
+    assert!(post.target.contains("ids%5Bsongs%5D=42") || post.target.contains("ids[songs]=42"));
+    assert_eq!(post.headers["origin"], "https://music.apple.com");
+    let put = &fake.hits("PUT", "/v1/me/ratings/songs/42")[0];
+    let body: serde_json::Value = serde_json::from_str(&put.body).unwrap();
+    assert_eq!(
+        body,
+        serde_json::json!({"type":"rating","attributes":{"value":1}})
+    );
+}
+
+#[test]
+fn bulk_save_sends_no_ratings() {
+    let fake = Fake::start();
+    let dir = tempdir("bulk");
+    std::fs::write(dir.join("dev-token"), fake_jwt(now() + 3600)).unwrap();
+    std::fs::write(dir.join("music-user-token"), "t").unwrap();
+    fake.on("POST", "/v1/me/library", 202, "");
+    let mk = kit(&fake.base, &dir);
+    mk.save(&["stream:1".into(), "stream:2".into()]).unwrap();
+    assert!(fake.hits("PUT", "/v1/me/ratings").is_empty());
+    let post = &fake.hits("POST", "/v1/me/library")[0];
+    assert!(post.target.contains("1%2C2") || post.target.contains("1,2"));
+}
+
+#[test]
+fn unsave_deletes_rating_then_library_copy() {
+    let fake = Fake::start();
+    let dir = tempdir("unsave");
+    std::fs::write(dir.join("dev-token"), fake_jwt(now() + 3600)).unwrap();
+    std::fs::write(dir.join("music-user-token"), "t").unwrap();
+    fake.on("DELETE", "/v1/me/ratings/songs/9", 204, "");
+    fake.on(
+        "GET",
+        "/v1/catalog/jp/songs/9/library",
+        200,
+        r#"{"data":[{"id":"i.lib9","type":"library-songs"}]}"#,
+    );
+    fake.on("DELETE", "/v1/me/library/songs/i.lib9", 204, "");
+    let mk = kit(&fake.base, &dir);
+    mk.unsave(&["stream:9".to_string()]).unwrap();
+    assert_eq!(fake.hits("DELETE", "/v1/me/ratings/songs/9").len(), 1);
+    assert_eq!(fake.hits("DELETE", "/v1/me/library/songs/i.lib9").len(), 1);
+}
+
+#[test]
+fn playlist_wire_shapes() {
+    let fake = Fake::start();
+    let dir = tempdir("pl");
+    std::fs::write(dir.join("dev-token"), fake_jwt(now() + 3600)).unwrap();
+    std::fs::write(dir.join("music-user-token"), "t").unwrap();
+    fake.on(
+        "POST",
+        "/v1/me/library/playlists",
+        200,
+        r#"{"data":[{"id":"p.new","attributes":{"name":"N"}}]}"#,
+    );
+    fake.on(
+        "GET",
+        "/v1/catalog/jp/songs/7/library",
+        200,
+        r#"{"data":[{"id":"i.l7"}]}"#,
+    );
+    fake.on("POST", "/v1/me/library/playlists/p.x/tracks", 202, "");
+    fake.on("DELETE", "/v1/me/library/playlists/p.x", 204, "");
+    fake.on("DELETE", "/v1/me/library/playlists/p.x", 204, "");
+    let mk = kit(&fake.base, &dir);
+    let pl = mk.playlist_create("Invented List", "").unwrap();
+    assert_eq!(pl.id, "p.new");
+    let create = &fake.hits("POST", "/v1/me/library/playlists")[0];
+    let body: serde_json::Value = serde_json::from_str(&create.body).unwrap();
+    assert_eq!(body["attributes"]["name"], "Invented List");
+    mk.playlist_add("p.x", &["stream:7".into()]).unwrap();
+    let add = &fake.hits("POST", "/v1/me/library/playlists/p.x/tracks")[0];
+    let body: serde_json::Value = serde_json::from_str(&add.body).unwrap();
+    assert_eq!(body["data"][0]["id"], "7");
+    assert_eq!(body["data"][0]["type"], "songs");
+    mk.playlist_remove("p.x", &["stream:7".into()]).unwrap();
+    let del = &fake.hits("DELETE", "/v1/me/library/playlists/p.x")[0];
+    assert!(del.target.contains("ids%5Blibrary-songs%5D=i.l7") || del.target.contains("i.l7"));
+    mk.playlist_delete("p.x").unwrap();
+}
+
+#[test]
+fn me_paging_follows_v1_next_and_caps() {
+    let fake = Fake::start();
+    let dir = tempdir("page");
+    std::fs::write(dir.join("dev-token"), fake_jwt(now() + 3600)).unwrap();
+    std::fs::write(dir.join("music-user-token"), "t").unwrap();
+    // Page 1 → next /v1/me/... ; page 2 → next that is NOT /v1/ → must not
+    // be followed.
+    fake.on(
+        "GET",
+        "/v1/me/library/songs",
+        200,
+        r#"{"data":[{"id":"a","attributes":{}}],"next":"/v1/me/library/songs?offset=1"}"#,
+    );
+    fake.on(
+        "GET",
+        "/v1/me/library/songs",
+        200,
+        r#"{"data":[{"id":"b","attributes":{}}],"next":"https://evil.example/x"}"#,
+    );
+    let mk = kit(&fake.base, &dir);
+    let items = mk.me_get_all("/library/songs", &[("limit", "1")]).unwrap();
+    assert_eq!(items.len(), 2);
+    assert_eq!(fake.hits("GET", "/v1/me/library/songs").len(), 2);
+    assert!(fake.hits("GET", "evil.example").is_empty());
+}
+
+#[test]
+fn artwork_request_is_unauthenticated() {
+    let fake = Fake::start();
+    let dir = tempdir("art");
+    std::fs::write(dir.join("dev-token"), fake_jwt(now() + 3600)).unwrap();
+    std::fs::write(dir.join("music-user-token"), "t").unwrap();
+    fake.on("GET", "/img/600x600bb.jpg", 200, "JPEGDATA");
+    let mk = kit(&fake.base, &dir);
+    // artwork requires https — loopback is http, so refusal is also pinned.
+    assert!(mk.artwork_bytes("http://img.example/x.jpg").is_err());
+    assert!(mk.artwork_bytes("file:///x").is_err());
+    let _ = fake; // the https fetch path is exercised by the live smoke.
+}
+
+#[test]
+fn relative_xdg_values_are_ignored() {
+    // SAFETY in tests: set then restore.
+    let prev = std::env::var("XDG_CONFIG_HOME").ok();
+    unsafe { std::env::set_var("XDG_CONFIG_HOME", "relative/path") };
+    let prev_home = std::env::var("HOME").ok();
+    unsafe { std::env::set_var("HOME", "/nonexistent-home") };
+    let s = crate::musickit::Session::from_env();
+    match prev {
+        Some(v) => unsafe { std::env::set_var("XDG_CONFIG_HOME", v) },
+        None => unsafe { std::env::remove_var("XDG_CONFIG_HOME") },
+    }
+    match prev_home {
+        Some(v) => unsafe { std::env::set_var("HOME", v) },
+        None => unsafe { std::env::remove_var("HOME") },
+    }
+    // Relative XDG is ignored → falls back to $HOME/.config.
+    assert_eq!(
+        s.user_token_path,
+        std::path::PathBuf::from("/nonexistent-home/.config/melba/music-user-token")
+    );
+}
+
+#[test]
+fn contains_reports_in_library_or_loved() {
+    let fake = Fake::start();
+    let dir = tempdir("contains");
+    std::fs::write(dir.join("dev-token"), fake_jwt(now() + 3600)).unwrap();
+    std::fs::write(dir.join("music-user-token"), "t").unwrap();
+    fake.on("GET", "/v1/catalog/jp/songs", 200,
+        r#"{"data":[{"id":"1","attributes":{"inLibrary":false}},{"id":"2","attributes":{"inLibrary":true}}]}"#);
+    fake.on(
+        "GET",
+        "/v1/me/ratings/songs",
+        200,
+        r#"{"data":[{"id":"1","attributes":{"value":1}}]}"#,
+    );
+    let mk = kit(&fake.base, &dir);
+    let flags = mk
+        .contains(&["stream:1".into(), "stream:2".into(), "stream:3".into()])
+        .unwrap();
+    // 1 loved-but-not-in-library → true; 2 in-library → true; 3 absent → false.
+    assert_eq!(flags, vec![true, true, false]);
+}

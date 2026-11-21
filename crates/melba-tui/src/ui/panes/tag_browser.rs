@@ -107,6 +107,7 @@ impl TagBrowserPane {
                     .id(INIT)
                     .replace_id(INIT)
                     .target(target)
+                    .lane(crate::backend::Lane::Catalog)
                     .query(|client| {
                         Ok(QueryResult::ArtistList {
                             data: client.library_artists()?,
@@ -119,6 +120,7 @@ impl TagBrowserPane {
                     .id(INIT)
                     .replace_id(INIT)
                     .target(target)
+                    .lane(crate::backend::Lane::Catalog)
                     .query(|client| {
                         Ok(QueryResult::AlbumList {
                             data: client.library_albums()?,
@@ -261,6 +263,7 @@ impl BrowserPane<DirOrSong> for TagBrowserPane {
                     .id(FETCH_ALBUMS)
                     .replace_id(FETCH_ALBUMS)
                     .target(target)
+                    .lane(crate::backend::Lane::Catalog)
                     .query(move |client| {
                         let artist = ArtistSummary {
                             id: artist_id,
@@ -276,6 +279,7 @@ impl BrowserPane<DirOrSong> for TagBrowserPane {
                     .id(FETCH_SONGS)
                     .replace_id(FETCH_SONGS)
                     .target(target)
+                    .lane(crate::backend::Lane::Catalog)
                     .query(move |client| {
                         Ok(QueryResult::SongsList {
                             data: client.album_songs(&album_id)?,

@@ -6,6 +6,7 @@ pub mod config;
 pub mod core;
 mod ctx;
 pub mod model;
+pub mod musickit;
 pub mod shared;
 pub mod ui;
 

@@ -259,6 +259,7 @@ impl BrowserPane<DirOrSong> for HomePane {
                         .id(FETCH_SONGS)
                         .replace_id(FETCH_SONGS)
                         .target(target)
+                        .lane(crate::backend::Lane::Catalog)
                         .query(move |client| {
                             let data = match section.as_str() {
                                 "liked" => client.liked_songs()?,
@@ -276,6 +277,7 @@ impl BrowserPane<DirOrSong> for HomePane {
                         .id(FETCH_LIST)
                         .replace_id(FETCH_LIST)
                         .target(target)
+                        .lane(crate::backend::Lane::Catalog)
                         .query(move |client| {
                             Ok(QueryResult::PlaylistList {
                                 data: client.made_for_you()?,
@@ -288,6 +290,7 @@ impl BrowserPane<DirOrSong> for HomePane {
                         .id(FETCH_SONGS)
                         .replace_id(FETCH_SONGS)
                         .target(target)
+                        .lane(crate::backend::Lane::Catalog)
                         .query(move |client| {
                             Ok(QueryResult::SongsList {
                                 data: client.recently_played(RECENTLY_PLAYED_LIMIT)?,
@@ -300,6 +303,7 @@ impl BrowserPane<DirOrSong> for HomePane {
                         .id(FETCH_LIST)
                         .replace_id(FETCH_LIST)
                         .target(target)
+                        .lane(crate::backend::Lane::Catalog)
                         .query(move |client| {
                             Ok(QueryResult::ArtistList {
                                 data: client.top_artists()?,
@@ -314,6 +318,7 @@ impl BrowserPane<DirOrSong> for HomePane {
                 .id(FETCH_SONGS)
                 .replace_id(FETCH_SONGS)
                 .target(target)
+                .lane(crate::backend::Lane::Catalog)
                 .query(move |client| {
                     Ok(QueryResult::SongsList {
                         data: client.playlist_songs(&playlist_id)?,
@@ -325,6 +330,7 @@ impl BrowserPane<DirOrSong> for HomePane {
                 .id(FETCH_SONGS)
                 .replace_id(FETCH_SONGS)
                 .target(target)
+                .lane(crate::backend::Lane::Catalog)
                 .query(move |client| {
                     Ok(QueryResult::SongsList {
                         data: client.artist_top_songs(&artist_id)?,
@@ -336,6 +342,7 @@ impl BrowserPane<DirOrSong> for HomePane {
                 .id(FETCH_LIST)
                 .replace_id(FETCH_LIST)
                 .target(target)
+                .lane(crate::backend::Lane::Catalog)
                 .query(move |client| {
                     Ok(QueryResult::AlbumList {
                         data: client.artist_albums(&artist_id)?,
@@ -347,6 +354,7 @@ impl BrowserPane<DirOrSong> for HomePane {
                 .id(FETCH_SONGS)
                 .replace_id(FETCH_SONGS)
                 .target(target)
+                .lane(crate::backend::Lane::Catalog)
                 .query(move |client| {
                     Ok(QueryResult::SongsList {
                         data: client.album_songs(&album_id)?,

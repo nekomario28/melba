@@ -33,6 +33,7 @@ pub fn fetch_album_art(ctx: &Ctx) -> Option<()> {
         .id(ALBUM_ART)
         .replace_id(ALBUM_ART)
         .target(PaneType::AlbumArt)
+        .lane(crate::backend::Lane::Catalog)
         .query(move |client| {
             let start = std::time::Instant::now();
             log::debug!(uri = song.file.as_str(); "Fetching album art");

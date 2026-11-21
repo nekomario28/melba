@@ -20,7 +20,7 @@ use dbus::{arg::PropMap, blocking::SyncConnection, channel::MatchingReceiver};
 use dbus_crossroads::Crossroads;
 
 use crate::{
-    backend::{Backend, ErrorSurface, Melbad, Unavailable, surface_error},
+    backend::{Backend, ErrorSurface, Melbad, SignInRequired, surface_error},
     model::{QueuePosition, RepeatMode, Status, ValueChange, Volume},
 };
 
@@ -1132,23 +1132,42 @@ fn disconnected_lifecycle() {
 }
 
 #[test]
-fn unavailable_surfaces_once_per_kind() {
-    let first = surface_error(&Unavailable("lyrics").into());
-    let second = surface_error(&Unavailable("lyrics").into());
-    let other_kind = surface_error(&Unavailable("search").into());
+fn sign_in_required_surfaces_once_per_session() {
+    let first = surface_error(&SignInRequired { expired: false }.into());
+    let second = surface_error(&SignInRequired { expired: false }.into());
+    let other = surface_error(&SignInRequired { expired: true }.into());
     let real = surface_error(&anyhow::anyhow!("bus exploded"));
     assert!(matches!(first, ErrorSurface::Warn(_)));
     assert!(matches!(second, ErrorSurface::Debug));
-    assert!(matches!(other_kind, ErrorSurface::Warn(_)));
+    assert!(matches!(other, ErrorSurface::Warn(_)));
     assert!(matches!(real, ErrorSurface::Error));
 
+    // Lyrics without a music-user-token is SignInRequired, not a stub; a
+    // non-stream song stays Ok(None). The injected MusicKit points at
+    // nowhere paths and a dead host — the missing-token check fires before
+    // any request.
     let bus = TestBus::spawn();
     let _service = FakeService::start(&bus, playing_fake(1, 0));
-    let mut backend = Melbad::with_address(&bus.address);
-    let Err(err) = backend.lyrics(&crate::model::Song::default()) else {
-        panic!("lyrics must be Unavailable");
+    let musickit = crate::musickit::MusicKit::new(
+        crate::tests::musickit_fake::hosts("http://127.0.0.1:1"),
+        crate::musickit::Session {
+            user_token_path: std::path::PathBuf::from("/nonexistent/user-token"),
+            dev_token_path: std::path::PathBuf::from("/nonexistent/dev-token"),
+        },
+        "jp",
+        false,
+    );
+    let mut backend = Melbad::with_musickit(Some(bus.address.clone()), musickit);
+    let mut song = crate::model::Song::default();
+    assert!(backend.lyrics(&song).unwrap().is_none());
+    song.file = "stream:1".into();
+    let Err(err) = backend.lyrics(&song) else {
+        panic!("lyrics must be SignInRequired");
     };
-    assert!(err.is::<Unavailable>());
+    assert_eq!(
+        err.downcast_ref::<SignInRequired>(),
+        Some(&SignInRequired { expired: false })
+    );
 }
 
 #[test]

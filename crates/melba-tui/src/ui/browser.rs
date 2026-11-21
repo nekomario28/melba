@@ -608,7 +608,7 @@ where
                                 confirm_label: Some("Delete"),
                                 cancel_label: None,
                                 on_confirm: Box::new(move |ctx| {
-                                    ctx.command(move |_, client| {
+                                    ctx.catalog_command(move |_, client| {
                                         client.delete_multiple(items)?;
                                         Ok(())
                                     });
@@ -701,26 +701,35 @@ where
             }
             CommonAction::ToggleFavorite => {
                 let list_songs = self.list_songs_in_items(false);
-                let uris: Vec<String> = ctx.query_sync(move |client| {
-                    Ok(list_songs(client)?.into_iter().map(|s| s.file).collect())
-                })?;
-                if uris.is_empty() {
-                    status_warn!("No songs to favorite");
-                } else {
-                    // Optimistic heart: decide from cached `ctx.favorites`,
-                    // record intent now, backend catches up (no UI blocking).
-                    let favorite = uris.iter().any(|u| ctx.is_favorite(u) != Some(true));
-                    ctx.set_favorites_optimistic(&uris, favorite);
-                    ctx.command(move |_, client| {
-                        client.set_favorite(&uris, favorite)?;
-                        if favorite {
-                            status_info!("Added to Favorites");
-                        } else {
-                            status_info!("Removed from Favorites");
+                ctx.catalog_then(
+                    move |client| {
+                        Ok(list_songs(client)?
+                            .into_iter()
+                            .map(|s| s.file)
+                            .collect::<Vec<String>>())
+                    },
+                    move |ctx, uris| {
+                        if uris.is_empty() {
+                            status_warn!("No songs to favorite");
+                            return Ok(());
                         }
+                        // Optimistic heart: decide from cached
+                        // `ctx.favorites`, record intent now, backend
+                        // catches up (no UI blocking).
+                        let favorite = uris.iter().any(|u| ctx.is_favorite(u) != Some(true));
+                        ctx.set_favorites_optimistic(&uris, favorite);
+                        ctx.catalog_command(move |_, client| {
+                            client.set_favorite(&uris, favorite)?;
+                            if favorite {
+                                status_info!("Added to Favorites");
+                            } else {
+                                status_info!("Removed from Favorites");
+                            }
+                            Ok(())
+                        });
                         Ok(())
-                    });
-                }
+                    },
+                );
             }
             CommonAction::Save {
                 kind: _,
@@ -738,16 +747,22 @@ where
                 current: false,
             } => {
                 let list_songs = self.list_songs_in_items(all);
-                let all_songs: Vec<String> = ctx.query_sync(move |client| {
-                    Ok(list_songs(client)?.into_iter().map(|s| s.file).collect())
-                })?;
-
-                if all_songs.is_empty() {
-                    status_warn!("No songs selected to save");
-                    return Ok(());
-                }
-
-                add_to_named_playlist(name.clone(), all_songs, duplicates_strategy, ctx);
+                ctx.catalog_then(
+                    move |client| {
+                        Ok(list_songs(client)?
+                            .into_iter()
+                            .map(|s| s.file)
+                            .collect::<Vec<String>>())
+                    },
+                    move |ctx, all_songs| {
+                        if all_songs.is_empty() {
+                            status_warn!("No songs selected to save");
+                            return Ok(());
+                        }
+                        add_to_named_playlist(name.clone(), all_songs, duplicates_strategy, ctx);
+                        Ok(())
+                    },
+                );
             }
             CommonAction::Save {
                 kind:
@@ -758,16 +773,22 @@ where
                 current: false,
             } => {
                 let list_songs = self.list_songs_in_items(all);
-                let song_paths: Vec<String> = ctx.query_sync(move |client| {
-                    Ok(list_songs(client)?.into_iter().map(|s| s.file).collect())
-                })?;
-
-                if song_paths.is_empty() {
-                    status_warn!("No songs selected to save");
-                    return Ok(());
-                }
-
-                add_to_playlist_or_show_modal(song_paths, duplicates_strategy, ctx);
+                ctx.catalog_then(
+                    move |client| {
+                        Ok(list_songs(client)?
+                            .into_iter()
+                            .map(|s| s.file)
+                            .collect::<Vec<String>>())
+                    },
+                    move |ctx, song_paths| {
+                        if song_paths.is_empty() {
+                            status_warn!("No songs selected to save");
+                            return Ok(());
+                        }
+                        add_to_playlist_or_show_modal(song_paths, duplicates_strategy, ctx);
+                        Ok(())
+                    },
+                );
             }
             CommonAction::DeleteFromPlaylist {
                 kind:
@@ -779,53 +800,61 @@ where
                 kind: DeleteKind::Modal { all, confirmation },
             } => {
                 let list_songs = self.list_songs_in_items(all);
-                let song_paths: Vec<String> = ctx.query_sync(move |client| {
-                    Ok(list_songs(client)?.into_iter().map(|s| s.file).collect())
-                })?;
-
-                if song_paths.is_empty() {
-                    status_warn!("No songs selected to delete");
-                    return Ok(());
-                }
-
-                let Some(playlist_id) = self.current_playlist_id() else {
-                    return Ok(());
-                };
-
-                let count = song_paths.len();
-                let do_delete = move |ctx: &Ctx| {
-                    let uris = song_paths.clone();
-                    let playlist_id = playlist_id.clone();
-                    ctx.command(move |_, client| {
-                        client.remove_from_playlist(&playlist_id, &uris)?;
-                        Ok(())
-                    });
-                    status_info!("Deleted {count} items");
-                };
-                if confirmation {
-                    modal!(
-                        ctx,
-                        ConfirmModal::builder()
-                            .ctx(ctx)
-                            .message(vec![
-                                format!("Are you sure you want to delete {count} items?"),
-                                "This action cannot be undone.".into()
-                            ])
-                            .action(Action::Single {
-                                confirm_label: Some("Delete"),
-                                cancel_label: None,
-                                on_confirm: Box::new(move |ctx| {
-                                    do_delete(ctx);
-                                    Ok(())
-                                }),
-                            })
-                            .size((45, 6))
-                            .build()
-                    );
-                } else {
-                    do_delete(ctx);
-                }
+                let playlist_id_opt = self.current_playlist_id();
+                // Marks clear now (UI state) — the playlist edit itself runs
+                // on the catalog lane below.
                 self.stack_mut().current_mut().marked_mut().clear();
+                ctx.catalog_then(
+                    move |client| {
+                        Ok(list_songs(client)?
+                            .into_iter()
+                            .map(|s| s.file)
+                            .collect::<Vec<String>>())
+                    },
+                    move |ctx, song_paths| {
+                        if song_paths.is_empty() {
+                            status_warn!("No songs selected to delete");
+                            return Ok(());
+                        }
+                        let Some(playlist_id) = playlist_id_opt.clone() else {
+                            return Ok(());
+                        };
+                        let count = song_paths.len();
+                        let do_delete = move |ctx: &Ctx| {
+                            let uris = song_paths.clone();
+                            let playlist_id = playlist_id.clone();
+                            ctx.catalog_command(move |_, client| {
+                                client.remove_from_playlist(&playlist_id, &uris)?;
+                                Ok(())
+                            });
+                            status_info!("Deleted {count} items");
+                        };
+                        if confirmation {
+                            modal!(
+                                ctx,
+                                ConfirmModal::builder()
+                                    .ctx(ctx)
+                                    .message(vec![
+                                        format!("Are you sure you want to delete {count} items?"),
+                                        "This action cannot be undone.".into()
+                                    ])
+                                    .action(Action::Single {
+                                        confirm_label: Some("Delete"),
+                                        cancel_label: None,
+                                        on_confirm: Box::new(move |ctx| {
+                                            do_delete(ctx);
+                                            Ok(())
+                                        }),
+                                    })
+                                    .size((45, 6))
+                                    .build()
+                            );
+                        } else {
+                            do_delete(ctx);
+                        }
+                        Ok(())
+                    },
+                );
             }
         }
 
@@ -904,7 +933,7 @@ where
                             .initial_value(initial_playlist_name.unwrap_or_default())
                             .on_confirm(move |ctx, value| {
                                 let value = value.to_owned();
-                                ctx.command(move |_, client| {
+                                ctx.catalog_command(move |_, client| {
                                     let items: Vec<_> = songs_in_items_clone
                                         .into_iter()
                                         .map(|cb| -> Result<_> { cb(client) })
@@ -927,21 +956,25 @@ where
                 });
 
                 section.add_item("Add to playlist", move |ctx| {
-                    let uris: Vec<String> = ctx.query_sync(move |client| {
-                        let items: Vec<_> = list_songs_in_items
-                            .into_iter()
-                            .map(|cb| -> Result<_> { cb(client) })
-                            .collect::<Result<Vec<Vec<_>>>>()?
-                            .into_iter()
-                            .flatten()
-                            .collect();
-                        Ok(items.into_iter().map(|s| s.file).collect())
-                    })?;
-
-                    add_to_playlist_or_show_modal(
-                        uris,
-                        crate::config::keys::actions::DuplicateStrategy::default(),
-                        ctx,
+                    ctx.catalog_then(
+                        move |client| {
+                            let items: Vec<_> = list_songs_in_items
+                                .into_iter()
+                                .map(|cb| -> Result<_> { cb(client) })
+                                .collect::<Result<Vec<Vec<_>>>>()?
+                                .into_iter()
+                                .flatten()
+                                .collect();
+                            Ok(items.into_iter().map(|s| s.file).collect::<Vec<String>>())
+                        },
+                        move |ctx, uris| {
+                            add_to_playlist_or_show_modal(
+                                uris,
+                                crate::config::keys::actions::DuplicateStrategy::default(),
+                                ctx,
+                            );
+                            Ok(())
+                        },
                     );
                     Ok(())
                 });

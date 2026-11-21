@@ -54,6 +54,7 @@ impl LyricsPane {
             .id(LYRICS)
             .replace_id(LYRICS)
             .target(PaneType::Lyrics)
+            .lane(crate::backend::Lane::Catalog)
             .query(move |client| Ok(QueryResult::Lyrics(client.lyrics(&song)?)));
     }
 

@@ -113,6 +113,12 @@ fn main() -> Result<()> {
         BackendKind::Melbad => Box::new(Melbad::session()),
     };
 
+    // The catalog lane (Apple Music reads/writes) gets its own backend
+    // thread when the backend offers one, so slow MusicKit calls cannot
+    // stall transport or queue edits behind them.
+    let lane_backend = backend.catalog_lane();
+    let (catalog_tx, catalog_rx) = unbounded::<ClientRequest>();
+
     let tx_clone = event_tx.clone();
     let ctx = Ctx::try_new(
         backend.as_mut(),
@@ -120,11 +126,15 @@ fn main() -> Result<()> {
         tx_clone,
         worker_tx.clone(),
         client_tx.clone(),
+        lane_backend.as_ref().map(|_| catalog_tx),
         Scheduler::new((event_tx.clone(), client_tx.clone())),
     )
     .context("Failed to create app context")?;
 
     core::backend_thread::init(backend, client_rx.clone(), event_tx.clone())?;
+    if let Some(lane_backend) = lane_backend {
+        core::backend_thread::init(lane_backend, catalog_rx.clone(), event_tx.clone())?;
+    }
     core::image_worker::init(worker_rx, event_tx.clone())?;
 
     let _config_watcher_guard = if let Some(config_path) = config_path {
