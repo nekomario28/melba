@@ -104,21 +104,52 @@ Local commits, unpublished until the slice-2 gates below all pass.
 | 1 | 2.1a | landed `de22a02`, `0f5af7a` | config/theme engine, shared leaf utils, terminal, model/backend spine, license tooling |
 | 2 | 2.1b | landed `4613cc9` | events, ctx, input buffers, keys/resolver, scheduler, input/config_watcher, logging, clipboard, config_read |
 | 3a | 2.2 | landed `7aa9e26` | render substrate: widgets (minus browser), `dir_or_song`, `ui/song_ext`, dirstack, `panes/mod` (Pane trait, property formatting, subset `Panes`/`PaneContainer`), empty/header/progress_bar/volume/tabs/property/queue_header panes, `tab_screen` |
-| 3b | 2.2 | landed (this commit) | interaction shell: modals (confirm/info/input/select/keybinds/info_list/menu), queue pane, full `Ui`, `core/event_loop`, Melba-side backend thread, interactive `main.rs`, TestBackend snapshots, PTY smoke, ledger guard |
-| 4 | 2.3 | next | browser widget + `ui/browser`, tag browser, playlists, search, recently played, lyrics, album art + image facade (no ueberzug) + Melba-side image worker |
+| 3b | 2.2 | landed `2fb498c` | interaction shell: modals (confirm/info/input/select/keybinds/info_list/menu), queue pane, full `Ui`, `core/event_loop`, Melba-side backend thread, interactive `main.rs`, TestBackend snapshots, PTY smoke, ledger guard |
+| 4a | 2.3 | landed (this commit) | Apple Music alignment of what has landed: drop MPD-only surface, remap favorite/playlist/repeat to Apple Music semantics, Apple-Music-shaped `Backend` + fixture (see capability matrix) |
+| 4b | 2.3 | next | browser widget + `ui/browser`; Artists/Albums (library) via tag browser, Playlists (library), Search (catalog + library), Recently Played (Apple history, not stickers), Lyrics (synced), album art + image facade (no ueberzug) + Melba-side image worker |
+| 4c | 2.3 | after 4b | Apple Music features rmpc lacks (matrix "add" rows): favorite state in song lists, add/remove library, Made for You / recommendations, artist page (top songs + albums), playlist create/delete, add-to-playlist duplicate check |
 | — | 3 | after slice 2 | `Melbad` backend over D-Bus/MPRIS |
 | — | 4 | after 3 | MusicKit read boundary |
 | — | 5 | last | audit, notices, evidence, release inclusion |
+
+### Apple Music capability matrix (directive 2026-11-21)
+
+Rule: melba-tui exposes only what Apple Music offers, and offers what Apple
+Music has, as far as Melba actually implements it. "Melba implements it"
+means the GUI's API worker answers it (`crates/melba/src/daemon_worker.rs`,
+`crates/melba/src/mk.rs`) or `melbad` accepts it (`src/player.rs` `Cmd`); an
+API field or enum name alone is not a capability (`crates/melba/AGENTS.md`).
+
+| Area | rmpc surface | Decision | Melba ground truth |
+| --- | --- | --- | --- |
+| Transport | play/pause/stop/next/prev/seek/volume | keep | `Cmd::{Play,Pause,Stop,Next,Prev,Seek}`, MPRIS volume |
+| Shuffle | random | keep as Shuffle | `Cmd::Shuffle` |
+| Repeat | repeat + single combos | remap: one cycle Off → All → One | `Cmd::SetLoop(0/1/2)` |
+| Consume, crossfade, single-as-option | toggles, header flags | remove | no daemon command |
+| Queue | add, play next, play row, move, clear, delete row | keep; delete row needs a slice-3 daemon path (`LoadQueue` rewrite or a new command) | `Cmd::{Enqueue,PlayQueued,Reorder,Clear,LoadQueue}` |
+| Library browse | directories, album artists, artists, albums | keep Artists, Albums; remove Directories (filesystem) and Album Artists (Apple has no such view) | `FollowedArtists` (`/library/artists`), `SavedAlbums`, `SavedTracks` |
+| Playlists | MPD stored playlists | remap to library playlists: open, play, add tracks, remove tracks, create, delete; no rename, reorder or cover (Apple rejects, `daemon_worker.rs` UpdatePlaylist/ReorderPlaylist) | `MyPlaylists`, `PlaylistItems`, `AddToPlaylist`, `RemoveFromPlaylist`, `CreatePlaylist`, `playlist_delete`, `CheckPlaylistDuplicates` |
+| Search | MPD find/search | remap to catalog + library search | `Search` |
+| Rating / like / stickers | numeric rating, like stickers | remap to one Favorite toggle (library add + love, as the GUI heart does) | `SetSaved`, `Contains`, `FavoritesPlaylist` |
+| Recently played | sticker play counts | remap to Apple history | `RecentlyPlayed` |
+| Lyrics | local .lrc | remap to Apple synced lyrics with LRCLIB fallback | `mk.lyrics`, `crates/melba/src/lyrics.rs` |
+| Album art | MPD readpicture/albumart | remap to Apple artwork URLs | `mk.artwork_bytes` |
+| Outputs, decoders, partitions, DB update/rescan, add-random, downloads, yt-dlp, external commands | modals/actions | remove | no Apple Music equivalent; external commands also a #103 security exclusion |
+| Related artists | (none) | do not add | worker answers an empty list |
+| Made for You, recommendations, top songs/artists, artist page, add/remove library | (none in rmpc) | add in 4c | `MadeForYou`, `Recommendations`, `TopTracks`, `TopArtists`, `Artist*`, `SetSaved` |
+
+Removed surface stays out of default keybinds, keybind help, menus,
+headers, theme defaults and pane types. rmpc config files that still name a
+removed action, status property or pane keep loading instead of failing the
+whole file: actions and properties are dropped, a removed pane renders as
+`EmptyPane` (keeps the split geometry), each with one config warning at load.
 
 Decisions fixed for tranches 3–4:
 
 - Pane types whose port has not landed resolve to `EmptyPane` (logged once),
   so the upstream default tab layout loads and renders without panicking.
-- Actions without a Melba equivalent (stickers/rating/like, add-random,
-  outputs, decoders, downloads, partitions, DB update/rescan, server
-  playlist save/load, external commands) keep parsing from config and show
-  a `status_warn` "not available in melba-tui" message — never a panic,
-  never a silent no-op.
+- (Superseded by the matrix above in 4a.) Tranche 3 routed actions without a
+  Melba equivalent to a `status_warn` "not available in melba-tui" helper.
 - `core/command.rs` (external process execution) and `core/work.rs`
   (yt-dlp/lrc worker) stay out per the #103 security reduction. Tranche 3
   keeps the `WorkRequest` receiver alive without a worker; tranche 4 adds a

@@ -1,5 +1,8 @@
 // Derived from rmpc rmpc/src/config/tabs.rs @ 3f5bb1e5d47ad16caff0f43960a9319e0d209a58.
 // rmpc is BSD-3-Clause: (c) 2024 mierak and contributors; see licenses/LICENSE-rmpc.txt and PROVENANCE.md.
+// Adapted: `PaneType::{Directories, AlbumArtists}` removed (no Apple Music
+// equivalent); the file variants still deserialize but convert to `Empty`
+// with a config warning. Default tabs drop those two tabs.
 #![allow(deprecated)] // TODO remove after cleanup
 use std::collections::HashMap;
 
@@ -200,9 +203,7 @@ pub enum PaneType {
     QueueHeader(),
     #[cfg(debug_assertions)]
     Logs,
-    Directories,
     Artists,
-    AlbumArtists,
     Albums,
     Playlists,
     Search,
@@ -277,9 +278,17 @@ impl TryFrom<PaneTypeFile> for PaneType {
             PaneTypeFile::QueueHeader() => PaneType::QueueHeader(),
             #[cfg(debug_assertions)]
             PaneTypeFile::Logs => PaneType::Logs,
-            PaneTypeFile::Directories => PaneType::Directories,
+            // Apple Music has no filesystem Directories or Album Artists view;
+            // keep the split geometry via Empty and warn once at load.
+            PaneTypeFile::Directories => {
+                crate::config::warnings::removed("pane", "Directories");
+                PaneType::Empty
+            }
             PaneTypeFile::Artists => PaneType::Artists,
-            PaneTypeFile::AlbumArtists => PaneType::AlbumArtists,
+            PaneTypeFile::AlbumArtists => {
+                crate::config::warnings::removed("pane", "AlbumArtists");
+                PaneType::Empty
+            }
             PaneTypeFile::Albums => PaneType::Albums,
             PaneTypeFile::Playlists => PaneType::Playlists,
             PaneTypeFile::Search => PaneType::Search,
@@ -1169,26 +1178,6 @@ impl Default for TabsFile {
                 },
             },
             TabFile {
-                name: "Directories".to_string(),
-                border_type: BorderTypeFile::None,
-                pane: PaneOrSplitFile::Split {
-                    borders: BordersFile::NONE,
-                    direction: DirectionFile::Vertical,
-                    panes: vec![SubPaneFile {
-                        size: "100%".to_string(),
-                        background_color: None,
-                        borders: BordersFile::ALL,
-                        border_style: None,
-                        border_active_style: None,
-                        border_title: Vec::new(),
-                        border_title_position: BorderTitlePosition::Top,
-                        border_title_alignment: Alignment::Left,
-                        border_symbols: BorderSymbolsFile::Rounded,
-                        pane: PaneOrSplitFile::Pane(PaneTypeFile::Directories),
-                    }],
-                },
-            },
-            TabFile {
                 name: "Artists".to_string(),
                 border_type: BorderTypeFile::None,
                 pane: PaneOrSplitFile::Split {
@@ -1205,26 +1194,6 @@ impl Default for TabsFile {
                         border_title_alignment: Alignment::Left,
                         border_symbols: BorderSymbolsFile::Rounded,
                         pane: PaneOrSplitFile::Pane(PaneTypeFile::Artists),
-                    }],
-                },
-            },
-            TabFile {
-                name: "Album Artists".to_string(),
-                border_type: BorderTypeFile::None,
-                pane: PaneOrSplitFile::Split {
-                    borders: BordersFile::NONE,
-                    direction: DirectionFile::Vertical,
-                    panes: vec![SubPaneFile {
-                        size: "100%".to_string(),
-                        background_color: None,
-                        borders: BordersFile::ALL,
-                        border_style: None,
-                        border_active_style: None,
-                        border_title: Vec::new(),
-                        border_title_position: BorderTitlePosition::Top,
-                        border_title_alignment: Alignment::Left,
-                        border_symbols: BorderSymbolsFile::Rounded,
-                        pane: PaneOrSplitFile::Pane(PaneTypeFile::AlbumArtists),
                     }],
                 },
             },

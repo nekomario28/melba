@@ -20,21 +20,21 @@ ledger" section of `specs/melba-tui/plan.md`, not here.
 | `src/config/album_art.rs` | `rmpc/src/config/album_art.rs` | ported |
 | `src/config/artists.rs` | `rmpc/src/config/artists.rs` | ported |
 | `src/config/cli.rs` | `rmpc/src/config/cli.rs` | ported |
-| `src/config/defaults.rs` | `rmpc/src/config/defaults.rs` | ported |
-| `src/config/keys/actions.rs` | `rmpc/src/config/keys/actions.rs` | ported |
+| `src/config/defaults.rs` | `rmpc/src/config/defaults.rs` | `[zxcv]` block drops Consume/Single; `RepeatV2` gains `one_label` |
+| `src/config/keys/actions.rs` | `rmpc/src/config/keys/actions.rs` | removed actions drop to `None` via `Option` with config warnings |
 | `src/config/keys/key.rs` | `rmpc/src/config/keys/key.rs` | ported |
-| `src/config/keys/mod.rs` | `rmpc/src/config/keys/mod.rs` | ported |
+| `src/config/keys/mod.rs` | `rmpc/src/config/keys/mod.rs` | default keybinds drop removed actions; `r` = `ToggleFavorite` |
 | `src/config/mod.rs` | `rmpc/src/config/mod.rs` | ported |
 | `src/config/search.rs` | `rmpc/src/config/search.rs` | ported |
 | `src/config/sort_mode.rs` | `rmpc/src/config/sort_mode.rs` | ported |
-| `src/config/tabs.rs` | `rmpc/src/config/tabs.rs` | ported |
+| `src/config/tabs.rs` | `rmpc/src/config/tabs.rs` | `Directories`/`AlbumArtists` removed at runtime, map to `Empty` + warning |
 | `src/config/theme/borders.rs` | `rmpc/src/config/theme/borders.rs` | ported |
 | `src/config/theme/header.rs` | `rmpc/src/config/theme/header.rs` | ported |
 | `src/config/theme/level_styles.rs` | `rmpc/src/config/theme/level_styles.rs` | ported |
 | `src/config/theme/lyrics.rs` | `rmpc/src/config/theme/lyrics.rs` | ported |
 | `src/config/theme/mod.rs` | `rmpc/src/config/theme/mod.rs` | ported |
 | `src/config/theme/progress_bar.rs` | `rmpc/src/config/theme/progress_bar.rs` | ported |
-| `src/config/theme/properties.rs` | `rmpc/src/config/theme/properties.rs` | ported |
+| `src/config/theme/properties.rs` | `rmpc/src/config/theme/properties.rs` | Single/Consume/Partition/Crossfade/ActiveOutputs removed (`None` + warning); `Repeat` renders `RepeatMode` |
 | `src/config/theme/queue_table.rs` | `rmpc/src/config/theme/queue_table.rs` | ported |
 | `src/config/theme/scrollbar.rs` | `rmpc/src/config/theme/scrollbar.rs` | ported |
 | `src/config/theme/style.rs` | `rmpc/src/config/theme/style.rs` | ported |
@@ -89,7 +89,7 @@ ledger" section of `specs/melba-tui/plan.md`, not here.
 | `src/ui/input/events.rs` | `rmpc/src/ui/input/events.rs` | ported |
 | `src/ui/input/manager.rs` | `rmpc/src/ui/input/manager.rs` | ported |
 | `src/ui/input/mod.rs` | `rmpc/src/ui/input/mod.rs` | ported |
-| `src/ui/mod.rs` | `rmpc/src/ui/mod.rs` | full `Ui`; unsupported actions route to `unsupported_action`; MPD-only action arms removed |
+| `src/ui/mod.rs` | `rmpc/src/ui/mod.rs` | full `Ui`; no-Apple-equivalent actions removed from runtime enums; `ToggleRepeat` cycles `RepeatMode` |
 | `src/ui/modals/confirm_modal.rs` | `rmpc/src/ui/modals/confirm_modal.rs` | `QueryResult` rename |
 | `src/ui/modals/info_list_modal.rs` | `rmpc/src/ui/modals/info_list_modal.rs` | `crate::model` types |
 | `src/ui/modals/info_modal.rs` | `rmpc/src/ui/modals/info_modal.rs` | `QueryResult` rename |
@@ -97,7 +97,7 @@ ledger" section of `specs/melba-tui/plan.md`, not here.
 | `src/ui/modals/keybinds.rs` | `rmpc/src/ui/modals/keybinds.rs` | `QueryResult` rename |
 | `src/ui/modals/menu/input_section.rs` | `rmpc/src/ui/modals/menu/input_section.rs` | `crate::model` types |
 | `src/ui/modals/menu/list_section.rs` | `rmpc/src/ui/modals/menu/list_section.rs` | `crate::model` types |
-| `src/ui/modals/menu/mod.rs` | `rmpc/src/ui/modals/menu/mod.rs` | sticker/playlist modal constructors dropped; `Backend::enqueue_multiple` |
+| `src/ui/modals/menu/mod.rs` | `rmpc/src/ui/modals/menu/mod.rs` | sticker/server-playlist constructors dropped; `add_to_playlist_or_show_modal` adapted to library playlists |
 | `src/ui/modals/menu/modal.rs` | `rmpc/src/ui/modals/menu/modal.rs` | `QueryResult` rename |
 | `src/ui/modals/menu/multi_action_section.rs` | `rmpc/src/ui/modals/menu/multi_action_section.rs` | `crate::model` types |
 | `src/ui/modals/menu/select_section.rs` | `rmpc/src/ui/modals/menu/select_section.rs` | `crate::model` types |
@@ -108,7 +108,7 @@ ledger" section of `specs/melba-tui/plan.md`, not here.
 | `src/ui/panes/mod.rs` | `rmpc/src/ui/panes/mod.rs` | subset `Panes`/`PaneContainer`; unported pane types resolve to EmptyPane (warn once) |
 | `src/ui/panes/progress_bar.rs` | `rmpc/src/ui/panes/progress_bar.rs` | ported |
 | `src/ui/panes/property.rs` | `rmpc/src/ui/panes/property.rs` | ported |
-| `src/ui/panes/queue.rs` | `rmpc/src/ui/panes/queue.rs` | stickers/server-playlist/add-random/DB-add/external-cmd removed; moves/sorts via `swap_in_queue` |
+| `src/ui/panes/queue.rs` | `rmpc/src/ui/panes/queue.rs` | `Rate`->`ToggleFavorite`, `Save`->library playlists, removed actions dropped; moves/sorts via `swap_in_queue` |
 | `src/ui/panes/queue_header.rs` | `rmpc/src/ui/panes/queue_header.rs` | MPD command-list sort -> per-swap `Backend::swap_in_queue`; sticker column sorts empty |
 | `src/ui/panes/tabs.rs` | `rmpc/src/ui/panes/tabs.rs` | ported |
 | `src/ui/panes/volume.rs` | `rmpc/src/ui/panes/volume.rs` | ported |
@@ -144,7 +144,11 @@ ledger" section of `specs/melba-tui/plan.md`, not here.
 - `src/tests/snapshots.rs` + `src/tests/snapshots/*.txt` — deterministic
   full-`Ui` render snapshots (invented data).
 - `src/tests/no_network.rs` — source guard against accidental socket/HTTP use.
-- `src/tests/unsupported_actions.rs` — every unsupported `GlobalAction` warns.
+- `src/config/warnings.rs` — config-compat warning sink: removed
+  action/property/pane names are recorded during file->runtime conversion and
+  logged once each by the loaders.
+- `src/tests/apple_music.rs` — Apple Music capability-matrix checks (config
+  compat warnings, default surface guard, repeat cycle, favorites, playlists).
 - `src/core/backend_thread.rs` — backend driver thread replacing upstream
   `core/client.rs` (replace_id coalescing + `Backend::take_events` drain).
 - `tests/pty_smoke.py` — PTY smoke test (not wired into CI).

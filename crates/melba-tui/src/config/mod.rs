@@ -10,7 +10,7 @@ use album_art::{AlbumArtConfig, AlbumArtConfigFile, ImageMethodFile};
 use anyhow::{Context, Result};
 use artists::{Artists, ArtistsFile};
 use clap::Parser;
-use cli::{Args, OnOff, OnOffOneshot};
+use cli::{Args, OnOff};
 use itertools::Itertools;
 use search::SearchFile;
 use serde::{Deserialize, Serialize};
@@ -27,6 +27,7 @@ mod search;
 pub mod sort_mode;
 pub mod tabs;
 pub mod theme;
+pub(crate) mod warnings;
 
 pub use search::{FilterKindFile, Search};
 
@@ -407,16 +408,6 @@ impl From<OnOff> for bool {
         match value {
             OnOff::On => true,
             OnOff::Off => false,
-        }
-    }
-}
-
-impl From<OnOffOneshot> for crate::model::OnOffOneshot {
-    fn from(value: OnOffOneshot) -> Self {
-        match value {
-            OnOffOneshot::On => crate::model::OnOffOneshot::On,
-            OnOffOneshot::Off => crate::model::OnOffOneshot::Off,
-            OnOffOneshot::Oneshot => crate::model::OnOffOneshot::Oneshot,
         }
     }
 }

@@ -1,40 +1,40 @@
 ╭──────────────────────────────────┬────────────────────────────────────────────────┬──────────────────────────────────╮
 │[Playing]                         │                  Aurora Lines                  │ ───────────●──────────────── 42% │
-│1:13 ╭─────────────────────────────────────────────────Keybinds─────────────────────────────────────────────────╮zxcv]│
+│1:13 ╭─────────────────────────────────────────────────Keybinds─────────────────────────────────────────────────╮ [zx]│
 ├─────│ Key                   Action                          Description                                        ▲─────┤
 │     │ ──────────────────────────────────────────────────────────────────────────────────────────────────────── █     │
 ╰─────│                                   Global                                                                 █─────╯
-╭─────│ q                     Quit                            Exit rmpc                                          █─────╮
+╭─────│ q                     Quit                            Exit melba-tui                                     █─────╮
 │     │ ?                     ShowHelp                        Show keybinds                                      █ion  │
 │     │ oI                    ShowCurrentSongInfo             Show metadata of the currently playing song in a   █─────┤
 │     │                                                       modal popup                                        █:30 ▲│
-│     │ oo                    ShowOutputs                     Show MPD outputs config                            █:00 █│
-│     │ op                    ShowDecoders                    Show MPD decoder plugins                           █:30 █│
-│     │ od                    ShowDownloads                   Show current downloads                             │:00 █│
-│     │ oP                    Partition(None)                 Open partition management modal                    │:30 █│
-│     │ R                     AddRandom                       Add random songs to the queue                      │    █│
-│     │ >                     NextTrack                       Play next track in the queue                       │    █│
-│     │ <                     PreviousTrack                   Play previous track in the queue                   │    █│
-│     │ s                     Stop                            Stop playback                                      │    █│
-│     │ z                     ToggleRepeat                    Toggle repeat                                      │    █│
-│     │ v                     ToggleSingle                    Whether to stop playing after single track or      │    █│
-│     │                                                       repeat track/playlist when repeat is on            │    █│
-│     │ x                     ToggleRandom                    Toggles random playback                            │    █│
-│     │ c                     ToggleConsume                   Remove song from the queue after playing           │    █│
+│     │ >                     NextTrack                       Play next track in the queue                       █:00 █│
+│     │ <                     PreviousTrack                   Play previous track in the queue                   █:30 █│
+│     │ s                     Stop                            Stop playback                                      █:00 █│
+│     │ z                     ToggleRepeat                    Toggle repeat                                      │:30 █│
+│     │ x                     ToggleRandom                    Toggles shuffle                                    │    █│
 │     │ p                     TogglePause                     Pause/Unpause playback                             │    █│
 │     │ .                     VolumeUp                        Raise volume                                       │    █│
 │     │ ,                     VolumeDown                      Lower volume                                       │    █│
 │     │ f                     SeekForward                     Seek currently playing track forwards              │    █│
 │     │ b                     SeekBack                        Seek currently playing track backwards             │    █│
-│     │ u                     Update                          Update music library                               │    █│
-│     │ U                     Rescan                          Rescan music library (incl. unmodified files)      │    █│
-├─────│ :                     CommandMode                     Enter command mode                                 │    █│
 │     │ <Tab>                 NextTab                         Switch to next tab                                 │    █│
 │     │ gt                    NextTab                         Switch to next tab                                 │    █│
 │     │ <S-Tab>               PreviousTab                     Switch to previous tab                             │    █│
 │     │ gT                    PreviousTab                     Switch to previous tab                             │    █│
-│     │ 1                     SwitchToTab(Queue)              Switch directly to Queue tab                       │    ▼│
-╰─────│ 2                     SwitchToTab(Directories)        Switch directly to Directories tab                 ▼─────╯
+│     │ 1                     SwitchToTab(Queue)              Switch directly to Queue tab                       │    █│
+│     │ 2                     SwitchToTab(Artists)            Switch directly to Artists tab                     │    █│
+│     │ 3                     SwitchToTab(Albums)             Switch directly to Albums tab                      │    █│
+│     │ 4                     SwitchToTab(Playlists)          Switch directly to Playlists tab                   │    █│
+│     │ 5                     SwitchToTab(Search)             Switch directly to Search tab                      │    █│
+│     │                                 Navigation                                                               │    █│
+├─────│ <Down>                Down                            Go down                                            │    █│
+│     │ j                     Down                            Go down                                            │    █│
+│     │ <Up>                  Up                              Go up                                              │    █│
+│     │ k                     Up                              Go up                                              │    █│
+│     │ <Right>               Right                           Go right                                           │    █│
+│     │ l                     Right                           Go right                                           │    ▼│
+╰─────│ <Left>                Left                            Go left                                            ▼─────╯
 ╭─────╰──────────────────────────────────────────────────────────────────────────────────────────────────────────╯time ╮
 │  NORMAL  │ ██████████████████████████████████████                                                                    │
 ╰──────────┴───────────────────────────────────────────────────────────────────────────────────────────────────────────╯

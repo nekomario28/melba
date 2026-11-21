@@ -1,9 +1,13 @@
 // Derived from rmpc rmpc/src/config/keys/actions.rs @ 3f5bb1e5d47ad16caff0f43960a9319e0d209a58.
 // rmpc is BSD-3-Clause: (c) 2024 mierak and contributors; see licenses/LICENSE-rmpc.txt and PROVENANCE.md.
-use std::{borrow::Cow, fmt::Write, ops::Range, sync::Arc};
+// Adapted: actions with no Apple Music equivalent (partitions, outputs,
+// decoders, downloads, update/rescan, add-random, crossfade, single/consume,
+// external commands, numeric rating/like) are removed from the runtime enums;
+// their `*File` variants still deserialize but convert to `None` with a
+// config warning. `ToggleFavorite` is the Apple Music heart (was Rate/Like).
+use std::{borrow::Cow, fmt::Write, ops::Range};
 
 use crate::model::{QueuePosition, Song};
-use crate::shared::paths::utils::tilde_expand;
 use anyhow::bail;
 use itertools::Itertools;
 use strum::{Display, EnumDiscriminants, VariantArray};
@@ -14,7 +18,7 @@ use crate::{
         tabs::TabName,
         theme::properties::{Property, PropertyFile, SongProperty, SongPropertyFile},
     },
-    shared::{args, macros::status_warn, song_ext::SongsExt},
+    shared::{macros::status_warn, song_ext::SongsExt},
 };
 
 // Global actions
@@ -25,50 +29,23 @@ pub enum GlobalAction {
     Quit,
     ShowHelp,
     ShowCurrentSongInfo,
-    ShowOutputs,
-    ShowDecoders,
-    ShowDownloads,
-    #[strum(to_string = "Partition({name:?})")]
-    Partition {
-        name: Option<String>,
-        autocreate: bool,
-    },
-    AddRandom,
     NextTrack,
     PreviousTrack,
     Stop,
     ToggleRepeat,
-    ToggleSingle,
     ToggleRandom,
-    ToggleConsume,
-    ToggleSingleOnOff,
-    ToggleConsumeOnOff,
     TogglePause,
     Pause,
     Unpause,
     VolumeUp,
     VolumeDown,
-    CrossfadeUp,
-    CrossfadeDown,
     SeekForward,
     SeekBack,
     SeekToStart,
-    Update,
-    Rescan,
-    CommandMode,
     NextTab,
     PreviousTab,
     #[strum(to_string = "SwitchToTab({0})")]
     SwitchToTab(TabName),
-    Command {
-        command: String,
-        description: Option<String>,
-    },
-    ExternalCommand {
-        prompt: bool,
-        command: Arc<Vec<String>>,
-        description: Option<String>,
-    },
 }
 
 #[derive(Debug, serde::Serialize, serde::Deserialize, Clone, PartialEq)]
@@ -127,72 +104,60 @@ pub enum GlobalActionFile {
     AddRandom,
 }
 
-impl From<GlobalActionFile> for GlobalAction {
-    fn from(value: GlobalActionFile) -> Self {
-        match value {
-            GlobalActionFile::Quit => GlobalAction::Quit,
-            GlobalActionFile::ShowOutputs => GlobalAction::ShowOutputs,
-            GlobalActionFile::ShowDecoders => GlobalAction::ShowDecoders,
-            GlobalActionFile::ShowCurrentSongInfo => GlobalAction::ShowCurrentSongInfo,
-            GlobalActionFile::ShowDownloads => GlobalAction::ShowDownloads,
-            GlobalActionFile::CommandMode => GlobalAction::CommandMode,
-            GlobalActionFile::Command {
-                command,
-                description,
-            } => GlobalAction::Command {
-                command,
-                description,
-            },
-            GlobalActionFile::ShowHelp => GlobalAction::ShowHelp,
-            GlobalActionFile::NextTrack => GlobalAction::NextTrack,
-            GlobalActionFile::PreviousTrack => GlobalAction::PreviousTrack,
-            GlobalActionFile::Stop => GlobalAction::Stop,
-            GlobalActionFile::ToggleRepeat => GlobalAction::ToggleRepeat,
-            GlobalActionFile::ToggleRandom => GlobalAction::ToggleRandom,
-            GlobalActionFile::ToggleSingle => GlobalAction::ToggleSingle,
-            GlobalActionFile::TogglePause => GlobalAction::TogglePause,
-            GlobalActionFile::Pause => GlobalAction::Pause,
-            GlobalActionFile::Unpause => GlobalAction::Unpause,
-            GlobalActionFile::SeekForward => GlobalAction::SeekForward,
-            GlobalActionFile::SeekBack => GlobalAction::SeekBack,
-            GlobalActionFile::SeekToStart => GlobalAction::SeekToStart,
-            GlobalActionFile::Update => GlobalAction::Update,
-            GlobalActionFile::Rescan => GlobalAction::Rescan,
-            GlobalActionFile::VolumeDown => GlobalAction::VolumeDown,
-            GlobalActionFile::VolumeUp => GlobalAction::VolumeUp,
-            GlobalActionFile::CrossfadeDown => GlobalAction::CrossfadeDown,
-            GlobalActionFile::CrossfadeUp => GlobalAction::CrossfadeUp,
-            GlobalActionFile::PreviousTab => GlobalAction::PreviousTab,
-            GlobalActionFile::NextTab => GlobalAction::NextTab,
-            GlobalActionFile::ToggleConsume => GlobalAction::ToggleConsume,
-            GlobalActionFile::SwitchToTab(name) => GlobalAction::SwitchToTab(name.into()),
-            GlobalActionFile::QueueTab => GlobalAction::SwitchToTab("Queue".into()),
-            GlobalActionFile::DirectoriesTab => GlobalAction::SwitchToTab("Directories".into()),
-            GlobalActionFile::ArtistsTab => GlobalAction::SwitchToTab("Artists".into()),
-            GlobalActionFile::AlbumsTab => GlobalAction::SwitchToTab("Albums".into()),
-            GlobalActionFile::PlaylistsTab => GlobalAction::SwitchToTab("Playlists".into()),
-            GlobalActionFile::SearchTab => GlobalAction::SwitchToTab("Search".into()),
-            GlobalActionFile::ExternalCommand {
-                command,
-                description,
-            } => GlobalAction::ExternalCommand {
-                prompt: command
-                    .iter()
-                    .any(|cmd| args::contains_placeholder_args(cmd)),
-                command: Arc::new(
-                    command
-                        .into_iter()
-                        .map(|v| tilde_expand(&v).into_owned())
-                        .collect_vec(),
-                ),
-                description,
-            },
-            GlobalActionFile::AddRandom => GlobalAction::AddRandom,
-            GlobalActionFile::ToggleSingleOnOff => GlobalAction::ToggleSingleOnOff,
-            GlobalActionFile::ToggleConsumeOnOff => GlobalAction::ToggleConsumeOnOff,
-            GlobalActionFile::Partition { name, autocreate } => {
-                GlobalAction::Partition { name, autocreate }
+impl GlobalActionFile {
+    /// Converts a file-side action to its runtime form. Actions with no
+    /// Apple Music equivalent are dropped (`None`) and recorded in
+    /// `crate::config::warnings` so the loader can warn once per name.
+    pub(crate) fn convert(self) -> Option<GlobalAction> {
+        fn removed<T>(name: &'static str) -> Option<T> {
+            crate::config::warnings::removed("action", name);
+            None
+        }
+
+        match self {
+            GlobalActionFile::Quit => Some(GlobalAction::Quit),
+            GlobalActionFile::ShowOutputs => removed("ShowOutputs"),
+            GlobalActionFile::ShowDecoders => removed("ShowDecoders"),
+            GlobalActionFile::ShowCurrentSongInfo => Some(GlobalAction::ShowCurrentSongInfo),
+            GlobalActionFile::ShowDownloads => removed("ShowDownloads"),
+            GlobalActionFile::CommandMode => removed("CommandMode"),
+            GlobalActionFile::Command { .. } => removed("Command"),
+            GlobalActionFile::ShowHelp => Some(GlobalAction::ShowHelp),
+            GlobalActionFile::NextTrack => Some(GlobalAction::NextTrack),
+            GlobalActionFile::PreviousTrack => Some(GlobalAction::PreviousTrack),
+            GlobalActionFile::Stop => Some(GlobalAction::Stop),
+            GlobalActionFile::ToggleRepeat => Some(GlobalAction::ToggleRepeat),
+            GlobalActionFile::ToggleRandom => Some(GlobalAction::ToggleRandom),
+            GlobalActionFile::ToggleSingle => removed("ToggleSingle"),
+            GlobalActionFile::TogglePause => Some(GlobalAction::TogglePause),
+            GlobalActionFile::Pause => Some(GlobalAction::Pause),
+            GlobalActionFile::Unpause => Some(GlobalAction::Unpause),
+            GlobalActionFile::SeekForward => Some(GlobalAction::SeekForward),
+            GlobalActionFile::SeekBack => Some(GlobalAction::SeekBack),
+            GlobalActionFile::SeekToStart => Some(GlobalAction::SeekToStart),
+            GlobalActionFile::Update => removed("Update"),
+            GlobalActionFile::Rescan => removed("Rescan"),
+            GlobalActionFile::VolumeDown => Some(GlobalAction::VolumeDown),
+            GlobalActionFile::VolumeUp => Some(GlobalAction::VolumeUp),
+            GlobalActionFile::CrossfadeDown => removed("CrossfadeDown"),
+            GlobalActionFile::CrossfadeUp => removed("CrossfadeUp"),
+            GlobalActionFile::PreviousTab => Some(GlobalAction::PreviousTab),
+            GlobalActionFile::NextTab => Some(GlobalAction::NextTab),
+            GlobalActionFile::ToggleConsume => removed("ToggleConsume"),
+            GlobalActionFile::SwitchToTab(name) => Some(GlobalAction::SwitchToTab(name.into())),
+            GlobalActionFile::QueueTab => Some(GlobalAction::SwitchToTab("Queue".into())),
+            GlobalActionFile::DirectoriesTab => {
+                Some(GlobalAction::SwitchToTab("Directories".into()))
             }
+            GlobalActionFile::ArtistsTab => Some(GlobalAction::SwitchToTab("Artists".into())),
+            GlobalActionFile::AlbumsTab => Some(GlobalAction::SwitchToTab("Albums".into())),
+            GlobalActionFile::PlaylistsTab => Some(GlobalAction::SwitchToTab("Playlists".into())),
+            GlobalActionFile::SearchTab => Some(GlobalAction::SwitchToTab("Search".into())),
+            GlobalActionFile::ExternalCommand { .. } => removed("ExternalCommand"),
+            GlobalActionFile::AddRandom => removed("AddRandom"),
+            GlobalActionFile::ToggleSingleOnOff => removed("ToggleSingleOnOff"),
+            GlobalActionFile::ToggleConsumeOnOff => removed("ToggleConsumeOnOff"),
+            GlobalActionFile::Partition { .. } => removed("Partition"),
         }
     }
 }
@@ -200,50 +165,29 @@ impl From<GlobalActionFile> for GlobalAction {
 impl ToDescription for GlobalAction {
     fn to_description(&self) -> Cow<'static, str> {
         match self {
-            GlobalAction::Quit => "Exit rmpc".into(),
-            GlobalAction::ShowOutputs => "Show MPD outputs config".into(),
-            GlobalAction::ShowDecoders => "Show MPD decoder plugins".into(),
+            GlobalAction::Quit => "Exit melba-tui".into(),
             GlobalAction::ShowCurrentSongInfo => {
                 "Show metadata of the currently playing song in a modal popup".into()
             }
-            GlobalAction::ShowDownloads => "Show current downloads".into(),
             GlobalAction::ToggleRepeat => "Toggle repeat".into(),
-            GlobalAction::ToggleSingle => {
-                "Whether to stop playing after single track or repeat track/playlist when repeat is on".into()
-            }
-            GlobalAction::ToggleRandom => "Toggles random playback".into(),
-            GlobalAction::ToggleConsume => "Remove song from the queue after playing".into(),
+            GlobalAction::ToggleRandom => "Toggles shuffle".into(),
             GlobalAction::TogglePause => "Pause/Unpause playback".into(),
             GlobalAction::Pause => "Pause playback".into(),
             GlobalAction::Unpause => "Unpause playback".into(),
             GlobalAction::Stop => "Stop playback".into(),
             GlobalAction::VolumeUp => "Raise volume".into(),
             GlobalAction::VolumeDown => "Lower volume".into(),
-            GlobalAction::CrossfadeUp => "Increase crossfade duration".into(),
-            GlobalAction::CrossfadeDown => "Decrease crossfade duration".into(),
             GlobalAction::NextTrack => "Play next track in the queue".into(),
             GlobalAction::PreviousTrack => "Play previous track in the queue".into(),
             GlobalAction::SeekForward => "Seek currently playing track forwards".into(),
             GlobalAction::SeekBack => "Seek currently playing track backwards".into(),
-            GlobalAction::SeekToStart => "Seek to the beginning of the currently playing track".into(),
-            GlobalAction::Update => "Update music library".into(),
-            GlobalAction::Rescan => "Rescan music library (incl. unmodified files)".into(),
+            GlobalAction::SeekToStart => {
+                "Seek to the beginning of the currently playing track".into()
+            }
             GlobalAction::NextTab => "Switch to next tab".into(),
             GlobalAction::PreviousTab => "Switch to previous tab".into(),
             GlobalAction::SwitchToTab(name) => Cow::Owned(format!("Switch directly to {name} tab")),
             GlobalAction::ShowHelp => "Show keybinds".into(),
-            GlobalAction::CommandMode => "Enter command mode".into(),
-            GlobalAction::Command { description: None, .. } => "Execute a command".into(),
-            GlobalAction::Command { description: Some(desc), .. } => Cow::Owned(desc.to_owned()),
-            GlobalAction::ExternalCommand { description: None, .. } => {
-                "Execute an external command".into()
-            }
-            GlobalAction::ExternalCommand { description: Some(desc), .. } => Cow::Owned(desc.clone()),
-            GlobalAction::AddRandom => "Add random songs to the queue".into(),
-            GlobalAction::ToggleSingleOnOff => "Toggle single mode on or off, skipping oneshot".into(),
-            GlobalAction::ToggleConsumeOnOff => "Toggle consume mode on or off, skipping oneshot".into(),
-            GlobalAction::Partition { name: Some(name), .. }=> format!("Switch to '{name}' partition").into(),
-            GlobalAction::Partition { name: None, .. }=> "Open partition management modal".into(),
         }
     }
 }
@@ -1044,6 +988,7 @@ pub enum CommonActionFile {
     },
     ShowInfo,
     ContextMenu {},
+    ToggleFavorite,
     Rate {
         #[serde(default)]
         kind: RateKind,
@@ -1107,12 +1052,10 @@ pub enum CommonAction {
     },
     ShowInfo,
     ContextMenu,
-    Rate {
-        kind: RateKind,
-        current: bool,
-        min_rating: i32,
-        max_rating: i32,
-    },
+    /// Apple Music "heart": favorite/unfavorite the item(s) under the
+    /// cursor or currently marked (library add + love). Replaces upstream
+    /// `Rate`/`Like` sticker actions.
+    ToggleFavorite,
     Save {
         kind: SaveKind,
         current: bool,
@@ -1204,44 +1147,9 @@ impl ToDescription for CommonAction {
             },
             CommonAction::ShowInfo => "Show info about item under cursor in a modal popup".into(),
             CommonAction::ContextMenu => "Show context menu".into(),
-            CommonAction::Rate { kind: RateKind::Modal { .. }, current, .. } => {
-                let mut buf = String::from("Open a modal popup with song rating options");
-                if *current {
-                    buf.push_str(" for the currently playing song");
-                }
-                buf.into()
-            },
-            CommonAction::Rate { kind: RateKind::Value(val), current, ..  } => {
-                if *current {
-                    format!("Set currently playing song's rating to {val}")
-                } else {
-                    format!("Set song rating to {val}")
-                }.into()
+            CommonAction::ToggleFavorite => {
+                "Toggle favorite on item(s) under the cursor or marked selection".into()
             }
-            CommonAction::Rate { kind: RateKind::ClearRating(), current, ..  } => {
-                if *current {
-                    "Clear the currently playing songs's rating".to_string()
-                } else {
-                    "Clear song rating".to_string()
-                }.into()
-            }
-            CommonAction::Rate { kind: k @ RateKind::Like() | k @ RateKind::Dislike() | k @ RateKind::Neutral(), current , .. } => {
-                let mut buf = String::from("Set the ");
-                if *current {
-                    buf.push_str("currently playing song's");
-                } else {
-                    buf.push_str("song's under the cursor");
-                }
-                buf.push_str(" like state to ");
-                match k {
-                    RateKind::Like() => buf.push_str("like"),
-                    RateKind::Dislike() => buf.push_str("dislike"),
-                    RateKind::Neutral() => buf.push_str("neutral"),
-                    _ => {}
-                }
-
-                buf.into()
-            },
             CommonAction::Save { kind: SaveKind::Modal { all, duplicates_strategy }, current } => {
                 let mut buf = String::from("Open a modal popup with options to save ");
                 if *current {
@@ -1323,11 +1231,16 @@ impl ToDescription for CommonAction {
     }
 }
 
-impl TryFrom<CommonActionFile> for CommonAction {
-    type Error = anyhow::Error;
-
-    fn try_from(value: CommonActionFile) -> Result<Self, Self::Error> {
-        Ok(match value {
+impl CommonActionFile {
+    /// Converts a file-side action to its runtime form. `Ok(None)` for
+    /// actions with no Apple Music equivalent; the dropped name is recorded
+    /// in `crate::config::warnings` for a load-time warning.
+    pub(crate) fn convert(self) -> Result<Option<CommonAction>, anyhow::Error> {
+        if matches!(self, CommonActionFile::Rate { .. }) {
+            crate::config::warnings::removed("action", "Rate");
+            return Ok(None);
+        }
+        Ok(Some(match self {
             CommonActionFile::Up => CommonAction::Up,
             CommonActionFile::Down => CommonAction::Down,
             CommonActionFile::UpHalf => CommonAction::UpHalf,
@@ -1411,54 +1324,14 @@ impl TryFrom<CommonActionFile> for CommonAction {
             CommonActionFile::ShowInfo => CommonAction::ShowInfo,
             CommonActionFile::AddOptions { kind } => CommonAction::AddOptions { kind },
             CommonActionFile::ContextMenu {} => CommonAction::ContextMenu,
-            CommonActionFile::Rate {
-                kind,
-                current,
-                min_rating,
-                max_rating,
-            } => {
-                match &kind {
-                    RateKind::Modal {
-                        values,
-                        custom,
-                        like,
-                    } => {
-                        if values.is_empty() && !custom && !like {
-                            bail!(
-                                "At least one of 'values', 'custom' or 'like' must be set for rating modal"
-                            );
-                        }
-
-                        if !values.is_empty() {
-                            if let Some(min) = values.iter().min()
-                                && *min < min_rating
-                            {
-                                bail!("Rating must be at least {min_rating}");
-                            }
-                            if let Some(max) = values.iter().max()
-                                && *max > max_rating
-                            {
-                                bail!("Rating must be at most {max_rating}");
-                            }
-                        }
-                    }
-                    RateKind::Value(v) if (*v < min_rating || *v > max_rating) => {
-                        bail!("Rating must be between {min_rating} and {max_rating}");
-                    }
-                    _ => {}
-                }
-                CommonAction::Rate {
-                    kind,
-                    current,
-                    min_rating,
-                    max_rating,
-                }
-            }
+            CommonActionFile::ToggleFavorite => CommonAction::ToggleFavorite,
+            // Early-returned above with a config warning.
+            CommonActionFile::Rate { .. } => unreachable!(),
             CommonActionFile::Save { kind, current } => CommonAction::Save { kind, current },
             CommonActionFile::DeleteFromPlaylist { kind } => {
                 CommonAction::DeleteFromPlaylist { kind }
             }
-        })
+        }))
     }
 }
 

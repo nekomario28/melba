@@ -1,8 +1,9 @@
 // Derived from rmpc rmpc/src/ui/panes/queue.rs @ 3f5bb1e5d47ad16caff0f43960a9319e0d209a58.
 // rmpc is BSD-3-Clause: (c) 2024 mierak and contributors; see licenses/LICENSE-rmpc.txt and PROVENANCE.md.
 // Adapted: `crate::model`/`crate::backend` replace `rmpc_mpd`; deleted server-playlist menu entries and the AddToPlaylist query handlers;
-// Adapted: rating/like (stickers), Save-to-playlist, DeleteFromPlaylist and ExternalCommand route to `crate::ui::unsupported_action`;
-// Adapted: range shuffle and whole-DB add (`AddKind::Action(all)` still enqueues queue items only) route to `crate::ui::unsupported_action`;
+// Adapted: `Rate`/like -> `ToggleFavorite` (favorites backend); `Save` remapped to
+// Apple Music library playlists via `add_to_playlist_or_show_modal`; DeleteFromPlaylist
+// and ExternalCommand removed; range shuffle (marked subset) removed;
 // Adapted: id-based `play_id`/`delete_from_queue` map onto the Backend trait; marked-item moves use sequential `swap_in_queue`
 // Adapted: instead of MPD `move` with a position range; column sort sends `swap_in_queue` per swap instead of a command list.
 use std::collections::HashSet;
@@ -12,8 +13,10 @@ use crate::{
     backend::resolve_and_enqueue,
     config::{
         keys::{
-            CommonAction, GlobalAction, QueueActions,
-            actions::{AddKind, AutoplayKind, CopyContent, CopyContentsKind, Sort, SortOpts},
+            CommonAction, QueueActions,
+            actions::{
+                AddKind, AutoplayKind, CopyContent, CopyContentsKind, SaveKind, Sort, SortOpts,
+            },
         },
         sort_mode::{SortMode, SortOptions},
         theme::{
@@ -40,11 +43,13 @@ use crate::{
         modals::{
             confirm_modal::{Action, ConfirmModal},
             info_list_modal::{InfoListModal, SongCtx},
-            menu::{create_add_modal, create_copy_to_clipboard_modal, modal::MenuModal},
+            menu::{
+                add_to_named_playlist, add_to_playlist_or_show_modal, create_add_modal,
+                create_copy_to_clipboard_modal, modal::MenuModal,
+            },
         },
         panes::queue_header::QueueHeaderPane,
         song_ext::SongExt as _,
-        unsupported_action,
         widgets::virtualized_table::VirtualizedTable,
     },
 };
@@ -156,6 +161,11 @@ impl QueuePane {
             })
     }
 
+    #[cfg(test)]
+    pub(crate) fn mark_for_test(&mut self, idx: usize) {
+        self.queue.marked_mut().insert(idx);
+    }
+
     fn items<'a>(&'a self, all: bool) -> Box<dyn Iterator<Item = (usize, &'a Song)> + 'a> {
         if all {
             Box::new(self.queue.items.iter().enumerate())
@@ -178,6 +188,11 @@ impl QueuePane {
     fn open_context_menu(&mut self, ctx: &Ctx) {
         let selected_song = self.queue.selected().cloned();
         let selected_song_id = selected_song.as_ref().map(|s| s.id);
+        let queue_items: Vec<String> = self.queue.items.iter().map(|s| s.file.clone()).collect();
+        let selected_items: Vec<String> = self
+            .items(false)
+            .map(|(_, song)| song.file.clone())
+            .collect();
 
         let modal = MenuModal::new(ctx)
             .list_section(ctx, |mut section| {
@@ -201,6 +216,39 @@ impl QueuePane {
                                 .build()
                         );
                     }
+                    Ok(())
+                });
+                Some(section)
+            })
+            .list_section(ctx, |mut section| {
+                // Apple Music: add the selected/marked songs to a library
+                // playlist, or save the whole queue as a new playlist.
+                section.add_item("Add to playlist", move |ctx| {
+                    if !selected_items.is_empty() {
+                        add_to_playlist_or_show_modal(selected_items, ctx);
+                    }
+                    Ok(())
+                });
+                section.add_item("Save queue as playlist", move |ctx| {
+                    let items = queue_items.clone();
+                    modal!(
+                        ctx,
+                        crate::ui::modals::input_modal::InputModal::new(ctx)
+                            .title("Create new playlist")
+                            .confirm_label("Save")
+                            .input_label("Playlist name:")
+                            .on_confirm(move |ctx, value| {
+                                let name = value.to_owned();
+                                let items = items.clone();
+                                ctx.command(move |_, client| {
+                                    let playlist = client.create_playlist(&name)?;
+                                    client.add_to_playlist(&playlist.id, &items)?;
+                                    crate::status_info!("Added to playlist {name}");
+                                    Ok(())
+                                });
+                                Ok(())
+                            })
+                    );
                     Ok(())
                 });
                 Some(section)
@@ -773,7 +821,8 @@ impl Pane for QueuePane {
                 }
 
                 QueueActions::Shuffle if !self.queue.marked().is_empty() => {
-                    unsupported_action("Shuffling part of the queue");
+                    // Marked-subset shuffle has no Melba backend path.
+                    crate::status_warn!("Shuffling part of the queue is not supported");
                 }
                 QueueActions::Shuffle => {
                     ctx.command(move |_, client| {
@@ -1178,8 +1227,35 @@ impl Pane for QueuePane {
                 CommonAction::ContextMenu => {
                     self.open_context_menu(ctx);
                 }
-                CommonAction::Rate { .. } => {
-                    unsupported_action("Rating songs");
+                CommonAction::ToggleFavorite => {
+                    // Apple Music heart: if everything in the selection is
+                    // already favorited, unfavorite all; otherwise favorite all.
+                    let uris: Vec<String> = self
+                        .items(false)
+                        .map(|(_, song)| song.file.clone())
+                        .collect();
+                    if uris.is_empty() {
+                        crate::status_warn!("No songs to favorite");
+                    } else {
+                        let query_uris = uris.clone();
+                        match ctx.query_sync(move |client| client.is_favorite(&query_uris)) {
+                            Ok(flags) => {
+                                let favorite = !flags.iter().all(|flag| *flag);
+                                ctx.command(move |_, client| {
+                                    client.set_favorite(&uris, favorite)?;
+                                    if favorite {
+                                        crate::status_info!("Added to Favorites");
+                                    } else {
+                                        crate::status_info!("Removed from Favorites");
+                                    }
+                                    Ok(())
+                                });
+                            }
+                            Err(err) => {
+                                crate::status_error!("Failed to query favorites: {err}");
+                            }
+                        }
+                    }
                 }
                 CommonAction::Save {
                     kind: _,
@@ -1188,24 +1264,42 @@ impl Pane for QueuePane {
                     event.abandon();
                 }
                 CommonAction::Save {
-                    kind: _,
+                    kind: SaveKind::Modal { all, .. },
                     current: false,
                 } => {
-                    unsupported_action("Saving songs to a playlist");
+                    let uris: Vec<String> =
+                        self.items(all).map(|(_, song)| song.file.clone()).collect();
+                    if !uris.is_empty() {
+                        add_to_playlist_or_show_modal(uris, ctx);
+                    }
+                }
+                CommonAction::Save {
+                    kind:
+                        SaveKind::Playlist {
+                            name,
+                            all,
+                            duplicates_strategy: _,
+                        },
+                    current: false,
+                } => {
+                    // Named playlist: resolve by name; create it when missing
+                    // (upstream created it implicitly on first add).
+                    let uris: Vec<String> =
+                        self.items(all).map(|(_, song)| song.file.clone()).collect();
+                    if uris.is_empty() {
+                        crate::status_warn!("No songs to add to a playlist");
+                    } else {
+                        let name = name.clone();
+                        add_to_named_playlist(name, uris, ctx);
+                    }
                 }
                 CommonAction::DeleteFromPlaylist { .. } => {
-                    unsupported_action("Deleting songs from a playlist");
+                    // Queue is not a playlist; removal is a no-op here.
                 }
             }
         } else if let Some(action) = event.claim_global() {
-            match action {
-                GlobalAction::ExternalCommand { .. } => {
-                    unsupported_action("External commands");
-                }
-                _ => {
-                    event.abandon();
-                }
-            }
+            let _ = action;
+            event.abandon();
         }
 
         self.highlight_enabled = true;

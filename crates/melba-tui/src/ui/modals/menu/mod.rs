@@ -1,6 +1,6 @@
 // Derived from rmpc rmpc/src/ui/modals/menu/mod.rs @ 3f5bb1e5d47ad16caff0f43960a9319e0d209a58.
 // rmpc is BSD-3-Clause: (c) 2024 mierak and contributors; see licenses/LICENSE-rmpc.txt and PROVENANCE.md.
-// Adapted: dropped `create_rating_modal`, `create_save_modal`, `add_to_playlist_or_show_modal`, `create_duplicate_songs_modal`, `create_delete_modal`, `delete_from_playlist_or_show_confirmation` (stickers/server playlists); `MpdClientExt::resolve_and_enqueue` -> `crate::backend::resolve_and_enqueue`, `Enqueue` -> `crate::model`.
+// Adapted: dropped `create_rating_modal`, `create_save_modal`, `create_duplicate_songs_modal`, `create_delete_modal`, `delete_from_playlist_or_show_confirmation` (stickers/server playlists); `add_to_playlist_or_show_modal` re-added adapted to Apple Music library playlists (`library_playlists`/`create_playlist`/`add_to_playlist`, "New playlist..." entry, no duplicate check yet); `MpdClientExt::resolve_and_enqueue` -> `crate::backend::resolve_and_enqueue`, `Enqueue` -> `crate::model`.
 
 use anyhow::Result;
 use input_section::InputSection;
@@ -290,4 +290,90 @@ where
         })
         .list_section(ctx, |section| Some(section.item("Cancel", |_ctx| Ok(()))))
         .build()
+}
+
+const NEW_PLAYLIST_LABEL: &str = "New playlist…";
+
+/// Re-port of upstream `add_to_playlist_or_show_modal` adapted to Apple Music
+/// library playlists: pick a library playlist (select), or choose
+/// "New playlist…" which asks for a name (input) then creates it and adds.
+/// Duplicate checking is a later tranche, so all uris are added.
+/// Add `uris` to the library playlist named `name`, creating it when it does
+/// not exist (mirrors upstream's implicit create-on-add). Runs entirely on the
+/// backend thread so the UI never blocks.
+pub fn add_to_named_playlist(name: String, uris: Vec<String>, ctx: &Ctx) {
+    ctx.command(move |_, client| {
+        let id = match client
+            .library_playlists()?
+            .into_iter()
+            .find(|p| p.name == name)
+        {
+            Some(p) => p.id,
+            None => client.create_playlist(&name)?.id,
+        };
+        client.add_to_playlist(&id, &uris)?;
+        crate::status_info!("Added to playlist {name}");
+        Ok(())
+    });
+}
+
+pub fn add_to_playlist_or_show_modal(uris: Vec<String>, ctx: &Ctx) {
+    use crate::ui::modals::{input_modal::InputModal, select_modal::SelectModal};
+
+    let playlists = match ctx.query_sync(|client| client.library_playlists()) {
+        Ok(v) => v,
+        Err(err) => {
+            status_error!("Failed to fetch library playlists: {err}");
+            return;
+        }
+    };
+
+    let mut options: Vec<String> = playlists.iter().map(|p| p.name.clone()).collect();
+    options.push(NEW_PLAYLIST_LABEL.to_owned());
+    let playlist_count = playlists.len();
+
+    let modal = SelectModal::builder()
+        .ctx(ctx)
+        .title("Add to playlist")
+        .options(options)
+        .confirm_label("Add")
+        .on_confirm(move |ctx, _selected, idx| {
+            if idx == playlist_count {
+                let uris = uris.clone();
+                crate::modal!(
+                    ctx,
+                    InputModal::new(ctx)
+                        .title("Create new playlist")
+                        .confirm_label("Create")
+                        .input_label("Playlist name:")
+                        .on_confirm(move |ctx, value| {
+                            let name = value.to_owned();
+                            let uris = uris.clone();
+                            ctx.command(move |_, client| {
+                                let playlist = client.create_playlist(&name)?;
+                                client.add_to_playlist(&playlist.id, &uris)?;
+                                Ok(())
+                            });
+                            Ok(())
+                        })
+                );
+                return Ok(());
+            }
+
+            let Some(playlist) = playlists.get(idx) else {
+                return Ok(());
+            };
+            let playlist = playlist.clone();
+            let uris = uris.clone();
+            let name = playlist.name.clone();
+            ctx.command(move |_, client| {
+                client.add_to_playlist(&playlist.id, &uris)?;
+                crate::status_info!("Added to playlist {name}");
+                Ok(())
+            });
+            Ok(())
+        })
+        .build();
+
+    crate::modal!(ctx, modal);
 }

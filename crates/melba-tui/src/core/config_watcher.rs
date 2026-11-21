@@ -1,5 +1,6 @@
 // Derived from rmpc rmpc/src/core/config_watcher.rs @ 3f5bb1e5d47ad16caff0f43960a9319e0d209a58.
 // rmpc is BSD-3-Clause: (c) 2024 mierak and contributors; see licenses/LICENSE-rmpc.txt and PROVENANCE.md.
+// Adapted: drains `crate::config::warnings` after hot-reload conversion.
 use std::{path::PathBuf, time::Duration};
 
 use crate::shared::paths::theme_paths;
@@ -158,6 +159,7 @@ pub fn init(
                 }) else {
                     continue;
                 };
+                crate::config::warnings::log_all();
 
                 // Persist the current theme name for future file events to only
                 // trigger when the currently active theme

@@ -1,5 +1,6 @@
 // Derived from rmpc rmpc/src/shared/tmux.rs @ 3f5bb1e5d47ad16caff0f43960a9319e0d209a58.
 // rmpc is BSD-3-Clause: (c) 2024 mierak and contributors; see licenses/LICENSE-rmpc.txt and PROVENANCE.md.
+// Adapted: trace strings say melba-tui.
 use std::sync::LazyLock;
 
 use anyhow::{Result, bail};
@@ -320,12 +321,12 @@ pub fn is_in_tmux_and_hidden() -> Result<bool> {
 
     let is_in_visible_pane = is_in_visible_pane()?;
     if !is_in_visible_pane {
-        log::trace!("rmpc is not in a visible Tmux pane");
+        log::trace!("melba-tui is not in a visible Tmux pane");
         return Ok(true);
     }
 
     if !session_has_attached_client()? {
-        log::trace!(is_in_visible_pane; "rmpc's tmux session has no attached clients");
+        log::trace!(is_in_visible_pane; "melba-tui's tmux session has no attached clients");
         return Ok(true);
     }
 

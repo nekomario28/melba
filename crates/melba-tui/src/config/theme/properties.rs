@@ -1,5 +1,9 @@
 // Derived from rmpc rmpc/src/config/theme/properties.rs @ 3f5bb1e5d47ad16caff0f43960a9319e0d209a58.
 // rmpc is BSD-3-Clause: (c) 2024 mierak and contributors; see licenses/LICENSE-rmpc.txt and PROVENANCE.md.
+// Adapted: status properties with no Apple Music equivalent (Single, Consume,
+// Partition, Crossfade, ActiveOutputs/ActiveOutput) convert to `None` with a
+// config warning and render as empty text; `Repeat` renders `RepeatMode`
+// (off/all/one labels); `RepeatV2` gains `one_label`/`one_style`.
 use std::collections::BTreeMap;
 
 use crate::model::Tag;
@@ -71,10 +75,14 @@ pub enum StatusPropertyFile {
         on_label: String,
         #[serde(default = "defaults::default_off_label")]
         off_label: String,
+        #[serde(default = "defaults::default_repeat_one_label")]
+        one_label: String,
         #[serde(default)]
         on_style: Option<StyleFile>,
         #[serde(default)]
         off_style: Option<StyleFile>,
+        #[serde(default)]
+        one_style: Option<StyleFile>,
     },
     RandomV2 {
         #[serde(default = "defaults::default_on_label")]
@@ -173,30 +181,17 @@ pub enum StatusProperty {
     Repeat {
         on_label: String,
         off_label: String,
+        /// Label for `RepeatMode::One` (Apple Music repeat-one).
+        one_label: String,
         on_style: Option<Style>,
         off_style: Option<Style>,
+        one_style: Option<Style>,
     },
     Random {
         on_label: String,
         off_label: String,
         on_style: Option<Style>,
         off_style: Option<Style>,
-    },
-    Single {
-        on_label: String,
-        off_label: String,
-        oneshot_label: String,
-        on_style: Option<Style>,
-        off_style: Option<Style>,
-        oneshot_style: Option<Style>,
-    },
-    Consume {
-        on_label: String,
-        off_label: String,
-        oneshot_label: String,
-        on_style: Option<Style>,
-        off_style: Option<Style>,
-        oneshot_style: Option<Style>,
     },
     State {
         playing_label: String,
@@ -206,10 +201,8 @@ pub enum StatusProperty {
         paused_style: Option<Style>,
         stopped_style: Option<Style>,
     },
-    Partition,
     Elapsed,
     Duration,
-    Crossfade,
     Bitrate,
     QueueLength {
         thousands_separator: String,
@@ -226,16 +219,6 @@ pub enum StatusProperty {
     SampleRate(),
     Bits(),
     Channels(),
-    ActiveOutputs {
-        separator: String,
-    },
-    ActiveOutput {
-        name: String,
-        on_label: String,
-        off_label: String,
-        on_style: Option<Style>,
-        off_style: Option<Style>,
-    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -420,11 +403,17 @@ impl From<Alignment> for ratatui::layout::Alignment {
     }
 }
 
-impl TryFrom<StatusPropertyFile> for StatusProperty {
-    type Error = anyhow::Error;
+impl StatusPropertyFile {
+    /// Converts a file-side status property to its runtime form. Properties
+    /// with no Apple Music equivalent convert to `None` and record a warning
+    /// in `crate::config::warnings`.
+    pub(crate) fn convert(self) -> Result<Option<StatusProperty>, anyhow::Error> {
+        fn removed<T>(name: &'static str) -> Option<T> {
+            crate::config::warnings::removed("status property", name);
+            None
+        }
 
-    fn try_from(value: StatusPropertyFile) -> Result<Self, Self::Error> {
-        Ok(match value {
+        Ok(Some(match self {
             StatusPropertyFile::StateV2 {
                 playing_label,
                 paused_label,
@@ -454,17 +443,19 @@ impl TryFrom<StatusPropertyFile> for StatusProperty {
                 paused_style: None,
                 stopped_style: None,
             },
-            StatusPropertyFile::Partition => StatusProperty::Partition,
+            StatusPropertyFile::Partition => return Ok(removed("Partition")),
             StatusPropertyFile::Duration => StatusProperty::Duration,
             StatusPropertyFile::Elapsed => StatusProperty::Elapsed,
             StatusPropertyFile::Volume => StatusProperty::Volume,
             StatusPropertyFile::Bitrate => StatusProperty::Bitrate,
-            StatusPropertyFile::Crossfade => StatusProperty::Crossfade,
+            StatusPropertyFile::Crossfade => return Ok(removed("Crossfade")),
             StatusPropertyFile::Repeat => StatusProperty::Repeat {
                 on_label: defaults::default_on_label(),
                 off_label: defaults::default_off_label(),
+                one_label: defaults::default_repeat_one_label(),
                 on_style: None,
                 off_style: None,
+                one_style: None,
             },
             StatusPropertyFile::Random => StatusProperty::Random {
                 on_label: defaults::default_on_label(),
@@ -472,34 +463,26 @@ impl TryFrom<StatusPropertyFile> for StatusProperty {
                 on_style: None,
                 off_style: None,
             },
-            StatusPropertyFile::Consume => StatusProperty::Consume {
-                on_label: defaults::default_on_label(),
-                off_label: defaults::default_off_label(),
-                oneshot_label: defaults::default_oneshot_label(),
-                on_style: None,
-                off_style: None,
-                oneshot_style: None,
-            },
-            StatusPropertyFile::Single => StatusProperty::Single {
-                on_label: defaults::default_on_label(),
-                off_label: defaults::default_off_label(),
-                oneshot_label: defaults::default_oneshot_label(),
-                on_style: None,
-                off_style: None,
-                oneshot_style: None,
-            },
+            StatusPropertyFile::Consume => return Ok(removed("Consume")),
+            StatusPropertyFile::Single => return Ok(removed("Single")),
             StatusPropertyFile::RepeatV2 {
                 on_label,
                 off_label,
+                one_label,
                 on_style,
                 off_style,
+                one_style,
             } => StatusProperty::Repeat {
                 on_label,
                 off_label,
+                one_label,
                 on_style: on_style
                     .map(|s| -> Result<_> { s.to_config_or(None, None) })
                     .transpose()?,
                 off_style: off_style
+                    .map(|s| -> Result<_> { s.to_config_or(None, None) })
+                    .transpose()?,
+                one_style: one_style
                     .map(|s| -> Result<_> { s.to_config_or(None, None) })
                     .transpose()?,
             },
@@ -518,48 +501,8 @@ impl TryFrom<StatusPropertyFile> for StatusProperty {
                     .map(|s| -> Result<_> { s.to_config_or(None, None) })
                     .transpose()?,
             },
-            StatusPropertyFile::ConsumeV2 {
-                on_label,
-                off_label,
-                oneshot_label,
-                on_style,
-                off_style,
-                oneshot_style,
-            } => StatusProperty::Consume {
-                on_label,
-                off_label,
-                oneshot_label,
-                on_style: on_style
-                    .map(|s| -> Result<_> { s.to_config_or(None, None) })
-                    .transpose()?,
-                off_style: off_style
-                    .map(|s| -> Result<_> { s.to_config_or(None, None) })
-                    .transpose()?,
-                oneshot_style: oneshot_style
-                    .map(|s| -> Result<_> { s.to_config_or(None, None) })
-                    .transpose()?,
-            },
-            StatusPropertyFile::SingleV2 {
-                on_label,
-                off_label,
-                oneshot_label,
-                on_style,
-                off_style,
-                oneshot_style,
-            } => StatusProperty::Single {
-                on_label,
-                off_label,
-                oneshot_label,
-                on_style: on_style
-                    .map(|s| -> Result<_> { s.to_config_or(None, None) })
-                    .transpose()?,
-                off_style: off_style
-                    .map(|s| -> Result<_> { s.to_config_or(None, None) })
-                    .transpose()?,
-                oneshot_style: oneshot_style
-                    .map(|s| -> Result<_> { s.to_config_or(None, None) })
-                    .transpose()?,
-            },
+            StatusPropertyFile::ConsumeV2 { .. } => return Ok(removed("ConsumeV2")),
+            StatusPropertyFile::SingleV2 { .. } => return Ok(removed("SingleV2")),
             StatusPropertyFile::QueueLength {
                 thousands_separator,
             } => StatusProperty::QueueLength {
@@ -577,27 +520,9 @@ impl TryFrom<StatusPropertyFile> for StatusProperty {
             StatusPropertyFile::SampleRate() => StatusProperty::SampleRate(),
             StatusPropertyFile::Bits() => StatusProperty::Bits(),
             StatusPropertyFile::Channels() => StatusProperty::Channels(),
-            StatusPropertyFile::ActiveOutputs { separator } => {
-                StatusProperty::ActiveOutputs { separator }
-            }
-            StatusPropertyFile::ActiveOutput {
-                name,
-                on_label,
-                off_label,
-                on_style,
-                off_style,
-            } => StatusProperty::ActiveOutput {
-                on_label: on_label.unwrap_or_else(|| name.clone()),
-                off_label: off_label.unwrap_or_else(|| name.clone()),
-                name,
-                on_style: on_style
-                    .map(|s| -> Result<_> { s.to_config_or(None, None) })
-                    .transpose()?,
-                off_style: off_style
-                    .map(|s| -> Result<_> { s.to_config_or(None, None) })
-                    .transpose()?,
-            },
-        })
+            StatusPropertyFile::ActiveOutputs { .. } => return Ok(removed("ActiveOutputs")),
+            StatusPropertyFile::ActiveOutput { .. } => return Ok(removed("ActiveOutput")),
+        }))
     }
 }
 
@@ -631,7 +556,17 @@ impl TryFrom<PropertyFile<PropertyKindFile>> for Property<PropertyKind> {
                 PropertyKindFileOrText::Property(prop) => {
                     PropertyKindOrText::Property(match prop {
                         PropertyKindFile::Song(s) => PropertyKind::Song(s.into()),
-                        PropertyKindFile::Status(s) => PropertyKind::Status(s.try_into()?),
+                        PropertyKindFile::Status(s) => match s.convert()? {
+                            Some(prop) => PropertyKind::Status(prop),
+                            // Dropped properties render as nothing.
+                            None => {
+                                return Ok(Property {
+                                    kind: PropertyKindOrText::Text(String::new()),
+                                    style: None,
+                                    default: None,
+                                });
+                            }
+                        },
                         PropertyKindFile::Widget(WidgetPropertyFile::Volume) => {
                             PropertyKind::Widget(WidgetProperty::Volume)
                         }

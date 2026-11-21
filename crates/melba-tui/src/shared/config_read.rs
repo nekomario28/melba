@@ -8,6 +8,8 @@ use std::{
 use crate::shared::paths::{config_paths, theme_paths};
 use thiserror::Error;
 
+// Adapted: drains `crate::config::warnings` (removed actions/properties/
+// panes) into status-bar warnings after conversion.
 // Adapted: `read_cli_config`/`read_cli_config_file` and CliConfig imports
 // removed (remote-control verbs are excluded scope); `into_config` calls
 // match the two-arg signature (no address/password overrides — melbad
@@ -65,12 +67,9 @@ pub fn read_config_for_debuginfo(
 
     let theme = theme.try_into().map_err(ConfigReadError::Conversion)?;
 
-    Ok((
-        config.clone(),
-        config.into_config(theme, false)?,
-        chosen_config_path,
-        chosen_theme_path,
-    ))
+    let converted = config.clone().into_config(theme, false)?;
+    crate::config::warnings::log_all();
+    Ok((config, converted, chosen_config_path, chosen_theme_path))
 }
 
 pub struct ConfigResult {
@@ -117,10 +116,12 @@ pub fn read_config_and_theme(args: &Args) -> Result<ConfigResult, ConfigReadErro
 
     let theme = theme.try_into().map_err(ConfigReadError::Conversion)?;
 
+    let config = config
+        .into_config(theme, false)
+        .map_err(ConfigReadError::Conversion)?;
+    crate::config::warnings::log_all();
     Ok(ConfigResult {
-        config: config
-            .into_config(theme, false)
-            .map_err(ConfigReadError::Conversion)?,
+        config,
         config_path: Some(chosen_config_path),
         theme_path,
     })

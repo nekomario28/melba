@@ -1,5 +1,9 @@
 // Derived from rmpc rmpc/src/config/keys/mod.rs @ 3f5bb1e5d47ad16caff0f43960a9319e0d209a58.
 // rmpc is BSD-3-Clause: (c) 2024 mierak and contributors; see licenses/LICENSE-rmpc.txt and PROVENANCE.md.
+// Adapted: default keybinds drop removed actions (consume/single/partition/
+// outputs/decoders/downloads/update/rescan/add-random/command mode); `r` is
+// `ToggleFavorite`; tab number keys follow the new default tab list.
+// Conversion drops file-side removed actions via `Option` (with warnings).
 use std::{borrow::Cow, collections::HashMap};
 
 #[cfg(debug_assertions)]
@@ -20,8 +24,7 @@ use serde::{Deserialize, Serialize};
 use crate::config::keys::actions::CopyContentsFile;
 use crate::config::keys::{
     actions::{
-        CopyContentFile, CopyContentsFile, CopyContentsKindFile, DuplicateStrategy, RateKind,
-        SaveKind,
+        CopyContentFile, CopyContentsFile, CopyContentsKindFile, DuplicateStrategy, SaveKind,
     },
     key::KeySequence,
 };
@@ -73,16 +76,9 @@ impl Default for KeyConfigFile {
         let global = HashMap::from([
             (s().char('q'),                       G::Quit),
             (s().char('?'),                       G::ShowHelp),
-            (s().char(':'),                       G::CommandMode),
             (s().char('o').char('I'),             G::ShowCurrentSongInfo),
-            (s().char('o').char('o'),             G::ShowOutputs),
-            (s().char('o').char('p'),             G::ShowDecoders),
-            (s().char('o').char('d'),             G::ShowDownloads),
-            (s().char('o').char('P'),             G::Partition { name: None, autocreate: false }),
             (s().char('z'),                       G::ToggleRepeat),
             (s().char('x'),                       G::ToggleRandom),
-            (s().char('c'),                       G::ToggleConsume),
-            (s().char('v'),                       G::ToggleSingle),
             (s().char('p'),                       G::TogglePause),
             (s().char('s'),                       G::Stop),
             (s().char('>'),                       G::NextTrack),
@@ -96,15 +92,10 @@ impl Default for KeyConfigFile {
             (s().tab().shift(),                   G::PreviousTab),
             (s().char('g').char('T'),             G::PreviousTab),
             (s().char('1'),                       G::SwitchToTab("Queue".to_string())),
-            (s().char('2'),                       G::SwitchToTab("Directories".to_string())),
-            (s().char('3'),                       G::SwitchToTab("Artists".to_string())),
-            (s().char('4'),                       G::SwitchToTab("Album Artists".to_string())),
-            (s().char('5'),                       G::SwitchToTab("Albums".to_string())),
-            (s().char('6'),                       G::SwitchToTab("Playlists".to_string())),
-            (s().char('7'),                       G::SwitchToTab("Search".to_string())),
-            (s().char('u'),                       G::Update),
-            (s().char('U'),                       G::Rescan),
-            (s().char('R'),                       G::AddRandom),
+            (s().char('2'),                       G::SwitchToTab("Artists".to_string())),
+            (s().char('3'),                       G::SwitchToTab("Albums".to_string())),
+            (s().char('4'),                       G::SwitchToTab("Playlists".to_string())),
+            (s().char('5'),                       G::SwitchToTab("Search".to_string())),
         ]);
 
         let navigation = HashMap::from([
@@ -157,7 +148,7 @@ impl Default for KeyConfigFile {
             (s().char('s').ctrl().char('s'),      C::Save { kind: SaveKind::Modal { all: false, duplicates_strategy: DuplicateStrategy::Ask }, current: false }),
             (s().char('s').ctrl().char('a'),      C::Save { kind: SaveKind::Modal { all: true, duplicates_strategy: DuplicateStrategy::Ask }, current: false }),
             (s().char('s').ctrl().char('c'),      C::Save { kind: SaveKind::Modal { all: false, duplicates_strategy: DuplicateStrategy::Ask }, current: true }),
-            (s().char('r'),                       C::Rate { kind: RateKind::default(), current: false, min_rating: 0, max_rating: 10 }),
+            (s().char('r'),                       C::ToggleFavorite),
         ]);
 
         let queue = HashMap::from([
@@ -203,12 +194,16 @@ impl TryFrom<KeyConfigFile> for KeyConfig {
                 global: value
                     .global
                     .into_iter()
-                    .map(|(k, v)| (k, v.into()))
+                    .filter_map(|(k, v)| v.convert().map(|a| (k, a)))
                     .collect(),
                 navigation: value
                     .navigation
                     .into_iter()
-                    .map(|(k, v)| -> anyhow::Result<_> { Ok((k, v.try_into()?)) })
+                    .filter_map(|(k, v)| {
+                        v.convert()
+                            .map(|a: Option<CommonAction>| a.map(|a| (k, a)))
+                            .transpose()
+                    })
                     .collect::<anyhow::Result<_>>()?,
                 albums: HashMap::new(),
                 artists: HashMap::new(),
@@ -226,12 +221,16 @@ impl TryFrom<KeyConfigFile> for KeyConfig {
             let global: HashMap<KeySequence, GlobalAction> = value
                 .global
                 .into_iter()
-                .map(|(k, v)| (k, v.into()))
+                .filter_map(|(k, v)| v.convert().map(|a| (k, a)))
                 .collect();
             let navigation: HashMap<KeySequence, CommonAction> = value
                 .navigation
                 .into_iter()
-                .map(|(k, v)| -> anyhow::Result<_> { Ok((k, v.try_into()?)) })
+                .filter_map(|(k, v)| {
+                    v.convert()
+                        .map(|a: Option<CommonAction>| a.map(|a| (k, a)))
+                        .transpose()
+                })
                 .collect::<anyhow::Result<_>>()?;
             let queue: HashMap<KeySequence, QueueActions> = value
                 .queue

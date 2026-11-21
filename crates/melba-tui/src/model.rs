@@ -242,10 +242,10 @@ pub struct Status {
     /// Melba has no partitions; kept for shape parity, always empty.
     pub partition: String,
     pub volume: Volume,
-    pub repeat: bool,
+    /// Melba `Cmd::SetLoop(0/1/2)`; replaces MPD's `repeat: bool` +
+    /// `single`/`consume` options, which have no daemon equivalent.
+    pub repeat: RepeatMode,
     pub random: bool,
-    pub single: OnOffOneshot,
-    pub consume: OnOffOneshot,
     pub playlist: Option<u32>,
     pub playlistlength: u32,
     pub state: State,
@@ -256,7 +256,6 @@ pub struct Status {
     pub elapsed: Duration,
     pub duration: Duration,
     pub bitrate: Option<u32>,
-    pub xfade: Option<u32>,
     pub mixrampdb: Option<String>,
     pub mixrampdelay: Option<String>,
     pub audio: Option<String>,
@@ -307,33 +306,37 @@ impl std::fmt::Display for State {
     }
 }
 
-#[derive(Debug, Serialize, strum::EnumString, strum::Display, PartialEq, Default, Clone, Copy)]
-pub enum OnOffOneshot {
-    #[strum(serialize = "On")]
-    On,
+/// Melba loop/repeat modes (`Cmd::SetLoop(0/1/2)`); replaces MPD's
+/// `repeat`/`single`/`consume` option booleans.
+#[derive(
+    Debug, Serialize, strum::EnumString, strum::Display, PartialEq, Eq, Default, Clone, Copy,
+)]
+pub enum RepeatMode {
     #[default]
     #[strum(serialize = "Off")]
     Off,
-    #[strum(serialize = "OS")]
-    Oneshot,
+    #[strum(serialize = "All")]
+    All,
+    #[strum(serialize = "One")]
+    One,
 }
 
-impl OnOffOneshot {
+impl RepeatMode {
+    /// Off -> All -> One -> Off, matching the Apple Music repeat control.
     pub fn cycle(self) -> Self {
         match self {
-            OnOffOneshot::On => OnOffOneshot::Off,
-            OnOffOneshot::Off => OnOffOneshot::Oneshot,
-            OnOffOneshot::Oneshot => OnOffOneshot::On,
+            RepeatMode::Off => RepeatMode::All,
+            RepeatMode::All => RepeatMode::One,
+            RepeatMode::One => RepeatMode::Off,
         }
     }
+}
 
-    pub fn cycle_skip_oneshot(self) -> Self {
-        match self {
-            OnOffOneshot::On => OnOffOneshot::Off,
-            OnOffOneshot::Off => OnOffOneshot::On,
-            OnOffOneshot::Oneshot => OnOffOneshot::Off,
-        }
-    }
+/// Summary of an Apple Music library playlist for pickers/modals.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlaylistSummary {
+    pub id: String,
+    pub name: String,
 }
 
 #[derive(Debug, Serialize, Default, PartialEq, derive_more::AsRef, Clone, Copy)]

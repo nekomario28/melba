@@ -7,7 +7,10 @@ use std::collections::{HashMap, HashSet};
 
 use crate::{
     config::tabs::PaneType,
-    model::{BackendEvent, OnOffOneshot, QueuePosition, Song, State, Status, ValueChange, Volume},
+    model::{
+        BackendEvent, PlaylistSummary, QueuePosition, RepeatMode, Song, State, Status, ValueChange,
+        Volume,
+    },
     shared::version::Version,
 };
 use anyhow::Result;
@@ -70,10 +73,23 @@ pub trait Backend {
     // --- options ---
     fn volume(&mut self, change: ValueChange) -> Result<()>;
     fn set_volume(&mut self, volume: Volume) -> Result<()>;
-    fn repeat(&mut self, enabled: bool) -> Result<()>;
+    /// Set the loop mode (`Cmd::SetLoop(0/1/2)`); the UI cycles
+    /// `RepeatMode::cycle()` before calling this.
+    fn set_repeat(&mut self, mode: RepeatMode) -> Result<()>;
+    /// Apple Music shuffle toggle (upstream `random`).
     fn random(&mut self, enabled: bool) -> Result<()>;
-    fn single(&mut self, single: OnOffOneshot) -> Result<()>;
-    fn consume(&mut self, consume: OnOffOneshot) -> Result<()>;
+
+    // --- favorites / library playlists ---
+    /// Whether each uri is favorited (library added + loved), in order.
+    fn is_favorite(&mut self, uris: &[String]) -> Result<Vec<bool>>;
+    /// Favorite (`true`) or unfavorite each uri.
+    fn set_favorite(&mut self, uris: &[String], favorite: bool) -> Result<()>;
+    /// The user's library playlists for pickers/modals.
+    fn library_playlists(&mut self) -> Result<Vec<PlaylistSummary>>;
+    /// Add song uris to a library playlist by id.
+    fn add_to_playlist(&mut self, playlist_id: &str, uris: &[String]) -> Result<()>;
+    /// Create a new library playlist and return its summary.
+    fn create_playlist(&mut self, name: &str) -> Result<PlaylistSummary>;
 
     // --- queue ---
     fn delete_from_queue(&mut self, songs: Vec<u32>) -> Result<()>;

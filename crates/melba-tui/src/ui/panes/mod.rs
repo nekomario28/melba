@@ -1,6 +1,6 @@
 // Derived from rmpc rmpc/src/ui/panes/mod.rs @ 3f5bb1e5d47ad16caff0f43960a9319e0d209a58.
 // rmpc is BSD-3-Clause: (c) 2024 mierak and contributors; see licenses/LICENSE-rmpc.txt and PROVENANCE.md.
-// Adapted: subset `Panes`/`PaneContainer` (browser/tag/art/lyrics land in 4) -- unported pane types resolve to `EmptyPane`, warned once; `MpdQueryResult` -> `QueryResult`; sticker and ActiveOutputs/ActiveOutput properties resolve via `default` (no MPD sticker/output surfaces).
+// Adapted: subset `Panes`/`PaneContainer` (browser/tag/art/lyrics land in 4) -- unported pane types resolve to `EmptyPane`, warned once; `MpdQueryResult` -> `QueryResult`; sticker properties resolve via `default`; Single/Consume/Partition/Crossfade/ActiveOutput(s) properties removed (no Apple Music equivalent); `Repeat` renders `RepeatMode`; `WidgetProperty::States` renders Repeat/Shuffle only.
 use std::{
     collections::{HashMap, VecDeque},
     time::Duration,
@@ -35,7 +35,7 @@ use crate::{
         },
     },
     ctx::Ctx,
-    model::{Bound, OnOffOneshot, Song, State},
+    model::{Bound, RepeatMode, Song, State},
     shared::{
         ext::{duration::DurationExt, num::NumExt, span::SpanExt},
         keys::ActionEvent,
@@ -400,9 +400,6 @@ impl Property<PropertyKind> {
                     status.elapsed.to_string(),
                     style,
                 ))),
-                StatusProperty::Partition => {
-                    Some(Either::Left(Span::styled(&status.partition, style)))
-                }
                 StatusProperty::Volume => Some(Either::Left(Span::styled(
                     status.volume.value().to_string(),
                     style,
@@ -410,11 +407,22 @@ impl Property<PropertyKind> {
                 StatusProperty::Repeat {
                     on_label,
                     off_label,
+                    one_label,
                     on_style,
                     off_style,
+                    one_style,
                 } => Some(Either::Left(Span::styled(
-                    if status.repeat { on_label } else { off_label },
-                    if status.repeat { on_style } else { off_style }.unwrap_or(style),
+                    match status.repeat {
+                        RepeatMode::Off => off_label,
+                        RepeatMode::All => on_label,
+                        RepeatMode::One => one_label,
+                    },
+                    match status.repeat {
+                        RepeatMode::Off => off_style,
+                        RepeatMode::All => on_style,
+                        RepeatMode::One => one_style,
+                    }
+                    .unwrap_or(style),
                 ))),
                 StatusProperty::Random {
                     on_label,
@@ -425,51 +433,7 @@ impl Property<PropertyKind> {
                     if status.random { on_label } else { off_label },
                     if status.random { on_style } else { off_style }.unwrap_or(style),
                 ))),
-                StatusProperty::Consume {
-                    on_label,
-                    off_label,
-                    oneshot_label,
-                    on_style,
-                    off_style,
-                    oneshot_style,
-                } => Some(Either::Left(Span::styled(
-                    match status.consume {
-                        OnOffOneshot::On => on_label,
-                        OnOffOneshot::Off => off_label,
-                        OnOffOneshot::Oneshot => oneshot_label,
-                    },
-                    match status.consume {
-                        OnOffOneshot::On => on_style,
-                        OnOffOneshot::Off => off_style,
-                        OnOffOneshot::Oneshot => oneshot_style,
-                    }
-                    .unwrap_or(style),
-                ))),
-                StatusProperty::Single {
-                    on_label,
-                    off_label,
-                    oneshot_label,
-                    on_style,
-                    off_style,
-                    oneshot_style,
-                } => Some(Either::Left(Span::styled(
-                    match status.single {
-                        OnOffOneshot::On => on_label,
-                        OnOffOneshot::Off => off_label,
-                        OnOffOneshot::Oneshot => oneshot_label,
-                    },
-                    match status.single {
-                        OnOffOneshot::On => on_style,
-                        OnOffOneshot::Off => off_style,
-                        OnOffOneshot::Oneshot => oneshot_style,
-                    }
-                    .unwrap_or(style),
-                ))),
                 StatusProperty::Bitrate => status.bitrate.as_ref().map_or_else(
-                    || self.default_as_span(song, ctx, tag_separator, strategy),
-                    |v| Some(Either::Left(Span::styled(v.to_string(), style))),
-                ),
-                StatusProperty::Crossfade => status.xfade.as_ref().map_or_else(
                     || self.default_as_span(song, ctx, tag_separator, strategy),
                     |v| Some(Either::Left(Span::styled(v.to_string(), style))),
                 ),
@@ -534,11 +498,6 @@ impl Property<PropertyKind> {
                     || self.default_as_span(song, ctx, tag_separator, strategy),
                     |v| Some(Either::Left(Span::styled(v.to_string(), style))),
                 ),
-                // MPD outputs/partitions are excluded scope; both resolve via
-                // `default` like an empty value.
-                StatusProperty::ActiveOutputs { .. } | StatusProperty::ActiveOutput { .. } => {
-                    self.default_as_span(song, ctx, tag_separator, strategy)
-                }
             },
             PropertyKindOrText::Property(PropertyKind::Widget(w)) => match w {
                 WidgetProperty::Volume => Some(Either::Left(Span::styled(
@@ -551,21 +510,16 @@ impl Property<PropertyKind> {
                 } => {
                     let separator = Span::styled(" / ", *separator_style);
                     Some(Either::Right(vec![
-                        Span::styled("Repeat", if status.repeat { *active_style } else { style }),
+                        Span::styled(
+                            "Repeat",
+                            if status.repeat == RepeatMode::Off {
+                                style
+                            } else {
+                                *active_style
+                            },
+                        ),
                         separator.clone(),
-                        Span::styled("Random", if status.random { *active_style } else { style }),
-                        separator.clone(),
-                        match status.consume {
-                            OnOffOneshot::On => Span::styled("Consume", *active_style),
-                            OnOffOneshot::Off => Span::styled("Consume", style),
-                            OnOffOneshot::Oneshot => Span::styled("Oneshot(C)", *active_style),
-                        },
-                        separator,
-                        match status.single {
-                            OnOffOneshot::On => Span::styled("Single", *active_style),
-                            OnOffOneshot::Off => Span::styled("Single", style),
-                            OnOffOneshot::Oneshot => Span::styled("Oneshot(S)", *active_style),
-                        },
+                        Span::styled("Shuffle", if status.random { *active_style } else { style }),
                     ]))
                 }
                 WidgetProperty::ScanStatus => ctx
@@ -796,7 +750,7 @@ impl SizedPaneOrSplit {
 mod format_tests {
     use std::{collections::HashMap, time::Duration};
 
-    use crate::model::{OnOffOneshot, Song, State, Status, Volume};
+    use crate::model::{RepeatMode, Song, State, Status, Volume};
     use either::Either;
     use itertools::Itertools;
     use ratatui::{style::Style, text::Span};
@@ -1384,7 +1338,6 @@ mod format_tests {
         #[case(StatusProperty::Volume, "100")]
         #[case(StatusProperty::Elapsed, "2:03")]
         #[case(StatusProperty::Duration, "2:03")]
-        #[case(StatusProperty::Crossfade, "3")]
         #[case(StatusProperty::Bitrate, "123")]
         #[case(StatusProperty::SampleRate(), "2822400")]
         #[case(StatusProperty::Bits(), "1")]
@@ -1415,14 +1368,11 @@ mod format_tests {
             };
             ctx.status = Status {
                 volume: Volume::new(123),
-                repeat: true,
+                repeat: RepeatMode::All,
                 random: true,
-                single: OnOffOneshot::On,
-                consume: OnOffOneshot::On,
                 bitrate: Some(123),
                 elapsed: Duration::from_secs(123),
                 duration: Duration::from_secs(123),
-                xfade: Some(3),
                 state: State::Play,
                 audio: Some("dsd64:2".to_string()),
                 ..Default::default()
@@ -1686,26 +1636,15 @@ mod format_tests {
         }
 
         #[rstest]
-        #[case(StatusPropertyFile::ConsumeV2 { on_label: "ye".to_string(), off_label: "naw".to_string(), oneshot_label: "1111".to_string(), on_style: None, off_style: None, oneshot_style: None }, Status { consume: OnOffOneshot::On, ..Default::default() }, "ye")]
-        #[case(StatusPropertyFile::ConsumeV2 { on_label: "ye".to_string(), off_label: "naw".to_string(), oneshot_label: "1111".to_string(), on_style: None, off_style: None, oneshot_style: None }, Status { consume: OnOffOneshot::Off, ..Default::default() }, "naw")]
-        #[case(StatusPropertyFile::ConsumeV2 { on_label: "ye".to_string(), off_label: "naw".to_string(), oneshot_label: "1111".to_string(), on_style: None, off_style: None, oneshot_style: None }, Status { consume: OnOffOneshot::Oneshot, ..Default::default() }, "1111")]
-        #[case(StatusPropertyFile::SingleV2 { on_label: "ye".to_string(), off_label: "naw".to_string(), oneshot_label: "1111".to_string(), on_style: None, off_style: None, oneshot_style: None }, Status { single: OnOffOneshot::On, ..Default::default() }, "ye")]
-        #[case(StatusPropertyFile::SingleV2 { on_label: "ye".to_string(), off_label: "naw".to_string(), oneshot_label: "1111".to_string(), on_style: None, off_style: None, oneshot_style: None }, Status { single: OnOffOneshot::Off, ..Default::default() }, "naw")]
-        #[case(StatusPropertyFile::SingleV2 { on_label: "ye".to_string(), off_label: "naw".to_string(), oneshot_label: "1111".to_string(), on_style: None, off_style: None, oneshot_style: None }, Status { single: OnOffOneshot::Oneshot, ..Default::default() }, "1111")]
         #[case(StatusPropertyFile::RandomV2 { on_label: "ye".to_string(), off_label: "naw".to_string(), on_style: None, off_style: None }, Status { random: true, ..Default::default() }, "ye")]
         #[case(StatusPropertyFile::RandomV2 { on_label: "ye".to_string(), off_label: "naw".to_string(), on_style: None, off_style: None }, Status { random: false, ..Default::default() }, "naw")]
-        #[case(StatusPropertyFile::RepeatV2 { on_label: "ye".to_string(), off_label: "naw".to_string(), on_style: None, off_style: None }, Status { repeat: true, ..Default::default() }, "ye")]
-        #[case(StatusPropertyFile::RepeatV2 { on_label: "ye".to_string(), off_label: "naw".to_string(), on_style: None, off_style: None }, Status { repeat: false, ..Default::default() }, "naw")]
-        #[case(StatusPropertyFile::Consume, Status { consume: OnOffOneshot::On, ..Default::default() }, "On")]
-        #[case(StatusPropertyFile::Consume, Status { consume: OnOffOneshot::Off, ..Default::default() }, "Off")]
-        #[case(StatusPropertyFile::Consume, Status { consume: OnOffOneshot::Oneshot, ..Default::default() }, "OS")]
-        #[case(StatusPropertyFile::Repeat, Status { repeat: true, ..Default::default() }, "On")]
-        #[case(StatusPropertyFile::Repeat, Status { repeat: false, ..Default::default() }, "Off")]
+        #[case(StatusPropertyFile::RepeatV2 { on_label: "ye".to_string(), off_label: "naw".to_string(), one_label: "uno".to_string(), on_style: None, off_style: None, one_style: None }, Status { repeat: RepeatMode::All, ..Default::default() }, "ye")]
+        #[case(StatusPropertyFile::RepeatV2 { on_label: "ye".to_string(), off_label: "naw".to_string(), one_label: "uno".to_string(), on_style: None, off_style: None, one_style: None }, Status { repeat: RepeatMode::One, ..Default::default() }, "uno")]
+        #[case(StatusPropertyFile::Repeat, Status { repeat: RepeatMode::All, ..Default::default() }, "On")]
+        #[case(StatusPropertyFile::Repeat, Status { repeat: RepeatMode::Off, ..Default::default() }, "Off")]
+        #[case(StatusPropertyFile::Repeat, Status { repeat: RepeatMode::One, ..Default::default() }, "One")]
         #[case(StatusPropertyFile::Random, Status { random: true, ..Default::default() }, "On")]
         #[case(StatusPropertyFile::Random, Status { random: false, ..Default::default() }, "Off")]
-        #[case(StatusPropertyFile::Single, Status { single: OnOffOneshot::On, ..Default::default() }, "On")]
-        #[case(StatusPropertyFile::Single, Status { single: OnOffOneshot::Off, ..Default::default() }, "Off")]
-        #[case(StatusPropertyFile::Single, Status { single: OnOffOneshot::Oneshot, ..Default::default() }, "OS")]
         fn on_off_states_label_is_correct(
             mut ctx: Ctx,
             #[case] prop: StatusPropertyFile,
@@ -1713,7 +1652,9 @@ mod format_tests {
             #[case] expected_label: &str,
         ) {
             let format = Property::<PropertyKind> {
-                kind: PropertyKindOrText::Property(PropertyKind::Status(prop.try_into().unwrap())),
+                kind: PropertyKindOrText::Property(PropertyKind::Status(
+                    prop.convert().unwrap().unwrap(),
+                )),
                 style: None,
                 default: None,
             };
@@ -1732,14 +1673,10 @@ mod format_tests {
         }
 
         #[rstest]
-        #[case(StatusPropertyFile::ConsumeV2 { on_style: Some(StyleFile::builder().fg("red".to_string()).build()), off_style: Some(StyleFile::builder().fg("green".to_string()).build()), oneshot_style: Some(StyleFile::builder().fg("blue".to_string()).build()), on_label: String::new(), off_label: String::new(), oneshot_label: String::new() }, Status { consume: OnOffOneshot::On, ..Default::default() }, Some(Style::default().red()))]
-        #[case(StatusPropertyFile::SingleV2  { on_style: Some(StyleFile::builder().fg("red".to_string()).build()), off_style: Some(StyleFile::builder().fg("green".to_string()).build()), oneshot_style: Some(StyleFile::builder().fg("blue".to_string()).build()),  on_label: String::new(), off_label: String::new(), oneshot_label: String::new() }, Status { single: OnOffOneshot::On, ..Default::default() }, Some(Style::default().red()))]
         #[case(StatusPropertyFile::RandomV2  { on_style: Some(StyleFile::builder().fg("red".to_string()).build()), off_style: Some(StyleFile::builder().fg("green".to_string()).build()), on_label: String::new(), off_label: String::new() }, Status { random: true, ..Default::default() }, Some(Style::default().red()))]
-        #[case(StatusPropertyFile::RepeatV2  { on_style: Some(StyleFile::builder().fg("red".to_string()).build()), off_style: Some(StyleFile::builder().fg("green".to_string()).build()), on_label: String::new(), off_label: String::new() }, Status { repeat: true, ..Default::default() }, Some(Style::default().red()))]
-        #[case(StatusPropertyFile::ConsumeV2 { on_style: None, off_style: None, oneshot_style: None, on_label: String::new(), off_label: String::new(), oneshot_label: String::new() }, Status { consume: OnOffOneshot::On, ..Default::default() }, None)]
-        #[case(StatusPropertyFile::SingleV2  { on_style: None, off_style: None, oneshot_style: None, on_label: String::new(), off_label: String::new(), oneshot_label: String::new() }, Status { single: OnOffOneshot::On, ..Default::default() }, None)]
+        #[case(StatusPropertyFile::RepeatV2  { on_style: Some(StyleFile::builder().fg("red".to_string()).build()), off_style: Some(StyleFile::builder().fg("green".to_string()).build()), one_style: Some(StyleFile::builder().fg("blue".to_string()).build()), on_label: String::new(), off_label: String::new(), one_label: String::new() }, Status { repeat: RepeatMode::All, ..Default::default() }, Some(Style::default().red()))]
         #[case(StatusPropertyFile::RandomV2  { on_style: None, off_style: None, on_label: String::new(), off_label: String::new() }, Status { random: true, ..Default::default() }, None)]
-        #[case(StatusPropertyFile::RepeatV2  { on_style: None, off_style: None, on_label: String::new(), off_label: String::new() }, Status { repeat: true, ..Default::default() }, None)]
+        #[case(StatusPropertyFile::RepeatV2  { on_style: None, off_style: None, one_style: None, on_label: String::new(), off_label: String::new(), one_label: String::new() }, Status { repeat: RepeatMode::All, ..Default::default() }, None)]
         fn on_off_oneshot_styles_are_correct(
             mut ctx: Ctx,
             #[case] prop: StatusPropertyFile,
@@ -1747,7 +1684,9 @@ mod format_tests {
             #[case] expected_style: Option<Style>,
         ) {
             let format = Property::<PropertyKind> {
-                kind: PropertyKindOrText::Property(PropertyKind::Status(prop.try_into().unwrap())),
+                kind: PropertyKindOrText::Property(PropertyKind::Status(
+                    prop.convert().unwrap().unwrap(),
+                )),
                 style: None,
                 default: None,
             };

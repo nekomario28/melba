@@ -1,5 +1,7 @@
 // Derived from rmpc rmpc/src/config/defaults.rs @ 3f5bb1e5d47ad16caff0f43960a9319e0d209a58.
 // rmpc is BSD-3-Clause: (c) 2024 mierak and contributors; see licenses/LICENSE-rmpc.txt and PROVENANCE.md.
+// Adapted: the `[zxcv]` flag block drops Consume/Single (no Apple Music
+// equivalent) and RepeatV2 gains a `one_label` (`RepeatMode::One`).
 #![allow(clippy::unnecessary_wraps)]
 
 use std::collections::HashMap;
@@ -55,6 +57,10 @@ pub fn default_off_label() -> String {
 
 pub fn default_oneshot_label() -> String {
     "OS".to_string()
+}
+
+pub fn default_repeat_one_label() -> String {
+    "One".to_string()
 }
 
 pub fn default_song_sort() -> Vec<SongPropertyFile> {
@@ -472,7 +478,13 @@ pub fn components() -> HashMap<String, PaneOrSplitFile> {
                                         PropertyKindFile::Status(StatusPropertyFile::RepeatV2 {
                                             on_label: "z".to_string(),
                                             off_label: "z".to_string(),
+                                            one_label: "1".to_string(),
                                             on_style: Some(StyleFile {
+                                                fg: Some("yellow".to_string()),
+                                                bg: None,
+                                                modifiers: Some(Modifiers::Bold),
+                                            }),
+                                            one_style: Some(StyleFile {
                                                 fg: Some("yellow".to_string()),
                                                 bg: None,
                                                 modifiers: Some(Modifiers::Bold),
@@ -501,58 +513,6 @@ pub fn components() -> HashMap<String, PaneOrSplitFile> {
                                                 fg: Some("blue".to_string()),
                                                 bg: None,
                                                 modifiers: Some(Modifiers::Dim),
-                                            }),
-                                        }),
-                                    ),
-                                    style: None,
-                                    default: None,
-                                },
-                                PropertyFile {
-                                    kind: PropertyKindFileOrText::Property(
-                                        PropertyKindFile::Status(StatusPropertyFile::ConsumeV2 {
-                                            on_label: "c".to_string(),
-                                            off_label: "c".to_string(),
-                                            oneshot_label: "c".to_string(),
-                                            on_style: Some(StyleFile {
-                                                fg: Some("yellow".to_string()),
-                                                bg: None,
-                                                modifiers: Some(Modifiers::Bold),
-                                            }),
-                                            off_style: Some(StyleFile {
-                                                fg: Some("blue".to_string()),
-                                                bg: None,
-                                                modifiers: Some(Modifiers::Dim),
-                                            }),
-                                            oneshot_style: Some(StyleFile {
-                                                fg: Some("red".to_string()),
-                                                bg: None,
-                                                modifiers: Some(Modifiers::Dim),
-                                            }),
-                                        }),
-                                    ),
-                                    style: None,
-                                    default: None,
-                                },
-                                PropertyFile {
-                                    kind: PropertyKindFileOrText::Property(
-                                        PropertyKindFile::Status(StatusPropertyFile::SingleV2 {
-                                            on_label: "v".to_string(),
-                                            off_label: "v".to_string(),
-                                            oneshot_label: "v".to_string(),
-                                            on_style: Some(StyleFile {
-                                                fg: Some("yellow".to_string()),
-                                                bg: None,
-                                                modifiers: Some(Modifiers::Bold),
-                                            }),
-                                            off_style: Some(StyleFile {
-                                                fg: Some("blue".to_string()),
-                                                bg: None,
-                                                modifiers: Some(Modifiers::Dim),
-                                            }),
-                                            oneshot_style: Some(StyleFile {
-                                                fg: Some("red".to_string()),
-                                                bg: None,
-                                                modifiers: Some(Modifiers::Bold),
                                             }),
                                         }),
                                     ),

@@ -1,8 +1,10 @@
 // Derived from rmpc rmpc/src/ui/mod.rs @ 3f5bb1e5d47ad16caff0f43960a9319e0d209a58.
 // rmpc is BSD-3-Clause: (c) 2024 mierak and contributors; see licenses/LICENSE-rmpc.txt and PROVENANCE.md.
-// Adapted: `rmpc_mpd` -> `crate::model`/`crate::backend`; MPD-only actions
-// (outputs/decoders/partitions/stickers/downloads/add-random/update/rescan/
-// external commands/CLI) route to `unsupported_action`; IPC/remote removed.
+// Adapted: `rmpc_mpd` -> `crate::model`/`crate::backend`; actions with no
+// Apple Music equivalent are removed from the runtime enums (config files
+// warn+drop them at load); `ToggleRepeat` cycles `RepeatMode` via
+// `set_repeat` (`Cmd::SetLoop(0/1/2)`); `Save{current}` adds the current song
+// to a library playlist; IPC/remote removed.
 pub mod dir_or_song;
 pub mod dirstack;
 pub mod input;
@@ -24,7 +26,7 @@ use ratatui::{
 };
 
 use crate::{
-    config::keys::{CommonAction, GlobalAction},
+    config::keys::{CommonAction, GlobalAction, actions::SaveKind},
     config::{
         Config,
         tabs::{SizedPaneOrSplit, TabName},
@@ -32,7 +34,7 @@ use crate::{
     },
     ctx::Ctx,
     model::{BackendEvent, State, ValueChange},
-    shared::{events::Level, id::Id, keys::ActionEvent, mouse_event::MouseEvent, version::Version},
+    shared::{events::Level, id::Id, keys::ActionEvent, mouse_event::MouseEvent},
     ui::{
         input::InputResultEvent,
         modals::{
@@ -287,13 +289,6 @@ impl<'ui> Ui<'ui> {
 
         if let Some(action) = key.claim_global() {
             match action {
-                GlobalAction::Partition { .. } => {
-                    unsupported_action("Partitions");
-                }
-                GlobalAction::Command { .. } | GlobalAction::CommandMode => {
-                    // No CLI subcommand runner (and no yt-dlp) in melba-tui.
-                    unsupported_action("CLI commands");
-                }
                 GlobalAction::NextTrack if ctx.status.state != State::Stop => {
                     ctx.command(move |_, client| {
                         client.next()?;
@@ -325,9 +320,11 @@ impl<'ui> Ui<'ui> {
                     });
                 }
                 GlobalAction::ToggleRepeat => {
-                    let repeat = !ctx.status.repeat;
+                    // Apple Music repeat control: Off -> All -> One -> Off
+                    // (`Cmd::SetLoop(0/1/2)`).
+                    let mode = ctx.status.repeat.cycle();
                     ctx.command(move |_, client| {
-                        client.repeat(repeat)?;
+                        client.set_repeat(mode)?;
                         Ok(())
                     });
                 }
@@ -335,42 +332,6 @@ impl<'ui> Ui<'ui> {
                     let random = !ctx.status.random;
                     ctx.command(move |_, client| {
                         client.random(random)?;
-                        Ok(())
-                    });
-                }
-                GlobalAction::ToggleSingle => {
-                    let single = ctx.status.single;
-                    ctx.command(move |_, client| {
-                        if client.version() < Version::new(0, 21, 0) {
-                            client.single(single.cycle_skip_oneshot())?;
-                        } else {
-                            client.single(single.cycle())?;
-                        }
-                        Ok(())
-                    });
-                }
-                GlobalAction::ToggleConsume => {
-                    let consume = ctx.status.consume;
-                    ctx.command(move |_, client| {
-                        if client.version() < Version::new(0, 24, 0) {
-                            client.consume(consume.cycle_skip_oneshot())?;
-                        } else {
-                            client.consume(consume.cycle())?;
-                        }
-                        Ok(())
-                    });
-                }
-                GlobalAction::ToggleSingleOnOff => {
-                    let single = ctx.status.single;
-                    ctx.command(move |_, client| {
-                        client.single(single.cycle_skip_oneshot())?;
-                        Ok(())
-                    });
-                }
-                GlobalAction::ToggleConsumeOnOff => {
-                    let consume = ctx.status.consume;
-                    ctx.command(move |_, client| {
-                        client.consume(consume.cycle_skip_oneshot())?;
                         Ok(())
                     });
                 }
@@ -421,9 +382,6 @@ impl<'ui> Ui<'ui> {
                         Ok(())
                     });
                 }
-                GlobalAction::CrossfadeUp | GlobalAction::CrossfadeDown => {
-                    unsupported_action("Crossfade");
-                }
                 GlobalAction::SeekForward
                     if matches!(ctx.status.state, State::Play | State::Pause) =>
                 {
@@ -447,12 +405,6 @@ impl<'ui> Ui<'ui> {
                         client.seek_current(ValueChange::Set(0))?;
                         Ok(())
                     });
-                }
-                GlobalAction::Update => {
-                    unsupported_action("Updating the music database");
-                }
-                GlobalAction::Rescan => {
-                    unsupported_action("Rescanning the music database");
                 }
                 GlobalAction::NextTab => {
                     self.change_tab(ctx.config.next_screen(&ctx.active_tab), ctx)?;
@@ -479,19 +431,10 @@ impl<'ui> Ui<'ui> {
                 GlobalAction::SeekBack => {}
                 GlobalAction::SeekForward => {}
                 GlobalAction::SeekToStart => {}
-                GlobalAction::ExternalCommand { .. } => {
-                    unsupported_action("External commands");
-                }
                 GlobalAction::Quit => return Ok(KeyHandleResult::Quit),
                 GlobalAction::ShowHelp => {
                     let modal = KeybindsModal::new(ctx);
                     crate::modal!(ctx, modal);
-                }
-                GlobalAction::ShowOutputs => {
-                    unsupported_action("Outputs");
-                }
-                GlobalAction::ShowDecoders => {
-                    unsupported_action("Decoders");
                 }
                 GlobalAction::ShowCurrentSongInfo => {
                     if let Some(current_song) = ctx.current_song() {
@@ -507,22 +450,27 @@ impl<'ui> Ui<'ui> {
                         crate::status_info!("No song is currently playing");
                     }
                 }
-                GlobalAction::AddRandom => {
-                    unsupported_action("Adding random songs");
-                }
-                GlobalAction::ShowDownloads => {
-                    unsupported_action("Downloads");
-                }
             }
-        } else if let Some(action) = key.claim_common() {
-            match action {
-                CommonAction::Rate { current: true, .. } => {
-                    unsupported_action("Rating songs");
+        } else if let Some(CommonAction::Save {
+            kind,
+            current: true,
+        }) = key.claim_common()
+            && let Some(current) = ctx.current_song()
+        {
+            match kind {
+                SaveKind::Playlist { name, .. } => {
+                    crate::ui::modals::menu::add_to_named_playlist(
+                        name.clone(),
+                        vec![current.file.clone()],
+                        ctx,
+                    );
                 }
-                CommonAction::Save { current: true, .. } => {
-                    unsupported_action("Saving songs to a playlist");
+                SaveKind::Modal { .. } => {
+                    crate::ui::modals::menu::add_to_playlist_or_show_modal(
+                        vec![current.file.clone()],
+                        ctx,
+                    );
                 }
-                _ => {}
             }
         }
 
@@ -811,12 +759,6 @@ impl TryFrom<BackendEvent> for UiEvent {
 }
 
 /// Central sink for keybind actions that have no Melba equivalent. Emits a
-/// warn status message so unsupported actions never panic and never silently
-/// no-op (plan: unsupported keybinds warn, they don't panic).
-pub(crate) fn unsupported_action(description: &str) {
-    crate::status_warn!("{description} is not available in melba-tui");
-}
-
 #[derive(Debug)]
 pub enum KeyHandleResult {
     None,

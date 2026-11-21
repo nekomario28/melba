@@ -11,7 +11,9 @@ use chrono::Utc;
 
 use crate::{
     backend::{Backend, metadata},
-    model::{Bound, OnOffOneshot, QueuePosition, Song, State, Status, ValueChange, Volume},
+    model::{
+        Bound, PlaylistSummary, QueuePosition, RepeatMode, Song, State, Status, ValueChange, Volume,
+    },
     shared::version::Version,
 };
 
@@ -159,10 +161,11 @@ pub struct Fixture {
     current: Option<usize>,
     state: State,
     volume: Volume,
-    repeat: bool,
+    repeat: RepeatMode,
     random: bool,
-    single: OnOffOneshot,
-    consume: OnOffOneshot,
+    favorites: std::collections::HashSet<String>,
+    playlists: Vec<(PlaylistSummary, Vec<String>)>,
+    next_playlist_id: u64,
     version: u32,
     started_at: Option<Instant>,
     paused_elapsed: Duration,
@@ -177,10 +180,26 @@ impl Default for Fixture {
             current: Some(0),
             state: State::Play,
             volume: Volume::new(65),
-            repeat: false,
+            repeat: RepeatMode::Off,
             random: false,
-            single: OnOffOneshot::Off,
-            consume: OnOffOneshot::Off,
+            favorites: std::collections::HashSet::new(),
+            playlists: vec![
+                (
+                    PlaylistSummary {
+                        id: "pl-1".to_owned(),
+                        name: "Evening Rotation".to_owned(),
+                    },
+                    Vec::new(),
+                ),
+                (
+                    PlaylistSummary {
+                        id: "pl-2".to_owned(),
+                        name: "Quiet Focus".to_owned(),
+                    },
+                    Vec::new(),
+                ),
+            ],
+            next_playlist_id: 3,
             version: 1,
             started_at: Some(
                 Instant::now()
@@ -194,6 +213,15 @@ impl Default for Fixture {
 }
 
 impl Fixture {
+    #[cfg(test)]
+    pub(crate) fn playlist_items(&self, id: &str) -> Vec<String> {
+        self.playlists
+            .iter()
+            .find(|(p, _)| p.id == id)
+            .map(|(_, items)| items.clone())
+            .unwrap_or_default()
+    }
+
     #[cfg(test)]
     pub(crate) fn with_queue(queue: Vec<Song>) -> Self {
         Self {
@@ -237,8 +265,6 @@ impl Backend for Fixture {
             volume: self.volume,
             repeat: self.repeat,
             random: self.random,
-            single: self.single,
-            consume: self.consume,
             playlist: Some(self.version),
             playlistlength: self.queue.len() as u32,
             state: self.state,
@@ -254,7 +280,6 @@ impl Backend for Fixture {
             elapsed: self.elapsed(),
             duration,
             bitrate: Some(256),
-            xfade: None,
             mixrampdb: None,
             mixrampdelay: None,
             audio: Some("44100:16:2".to_owned()),
@@ -354,7 +379,7 @@ impl Backend for Fixture {
         if let Some(i) = self.current {
             if i + 1 < self.queue.len() {
                 self.current = Some(i + 1);
-            } else if self.repeat {
+            } else if self.repeat == RepeatMode::All {
                 self.current = Some(0);
             }
             self.paused_elapsed = Duration::ZERO;
@@ -419,8 +444,8 @@ impl Backend for Fixture {
         Ok(())
     }
 
-    fn repeat(&mut self, enabled: bool) -> Result<()> {
-        self.repeat = enabled;
+    fn set_repeat(&mut self, mode: RepeatMode) -> Result<()> {
+        self.repeat = mode;
         self.emit(crate::model::BackendEvent::Options);
         self.bump();
         Ok(())
@@ -433,18 +458,40 @@ impl Backend for Fixture {
         Ok(())
     }
 
-    fn single(&mut self, single: OnOffOneshot) -> Result<()> {
-        self.single = single;
-        self.emit(crate::model::BackendEvent::Options);
-        self.bump();
+    fn is_favorite(&mut self, uris: &[String]) -> Result<Vec<bool>> {
+        Ok(uris.iter().map(|u| self.favorites.contains(u)).collect())
+    }
+
+    fn set_favorite(&mut self, uris: &[String], favorite: bool) -> Result<()> {
+        for uri in uris {
+            if favorite {
+                self.favorites.insert(uri.clone());
+            } else {
+                self.favorites.remove(uri);
+            }
+        }
         Ok(())
     }
 
-    fn consume(&mut self, consume: OnOffOneshot) -> Result<()> {
-        self.consume = consume;
-        self.emit(crate::model::BackendEvent::Options);
-        self.bump();
+    fn library_playlists(&mut self) -> Result<Vec<PlaylistSummary>> {
+        Ok(self.playlists.iter().map(|(p, _)| p.clone()).collect())
+    }
+
+    fn add_to_playlist(&mut self, playlist_id: &str, uris: &[String]) -> Result<()> {
+        if let Some((_, items)) = self.playlists.iter_mut().find(|(p, _)| p.id == playlist_id) {
+            items.extend(uris.iter().cloned());
+        }
         Ok(())
+    }
+
+    fn create_playlist(&mut self, name: &str) -> Result<PlaylistSummary> {
+        let summary = PlaylistSummary {
+            id: format!("pl-{}", self.next_playlist_id),
+            name: name.to_owned(),
+        };
+        self.next_playlist_id += 1;
+        self.playlists.push((summary.clone(), Vec::new()));
+        Ok(summary)
     }
 
     fn delete_from_queue(&mut self, songs: Vec<u32>) -> Result<()> {
