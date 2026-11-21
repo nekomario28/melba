@@ -76,7 +76,9 @@ def read_until(master_fd, needles, timeout, buf, state):
 
 def run_pass(binary, label, extra_argv_prefix=None, extra_env=None):
     print(f"--- {label} ---")
-    argv = (extra_argv_prefix or []) + [binary]
+    # The fixture backend is explicit: the default backend is melbad, which
+    # needs a running daemon the smoke does not provide.
+    argv = (extra_argv_prefix or []) + [binary, "--backend", "fixture"]
 
     with tempfile.TemporaryDirectory() as tmp:
         env = dict(os.environ)

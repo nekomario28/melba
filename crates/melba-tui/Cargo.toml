@@ -19,6 +19,7 @@ clap = { version = "4.5", features = ["derive", "cargo", "string"] }
 color_quant = "1" # sixel palette quantization
 crossbeam = "0.8" # UI<->client-thread channels (BackendQuery/BackendCommand)
 crossterm = { version = "0.29", features = ["serde", "osc52"] }
+dbus = "0.9" # melbad MPRIS client (backend/melbad.rs), same version crates/melba resolves
 derive_more = { version = "2", features = ["into_iterator", "into", "as_ref", "display", "deref", "debug"] }
 either = "1" # Either<Span, Vec<Span>> in property/header templates
 enum-map = "2" # KeyConfig's per-input-mode action maps
@@ -44,6 +45,7 @@ unicode-width = "0.2" # input-buffer cursor/column math
 winnow = "0.7" # keybind sequence parser (keys/key.rs)
 
 [dev-dependencies]
+dbus-crossroads = "0.5" # fake melbad service in the melbad backend tests (root crate's version)
 rstest = "0.26"
 test-case = "3"
 

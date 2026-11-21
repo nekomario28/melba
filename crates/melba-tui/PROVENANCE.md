@@ -151,6 +151,12 @@ ledger" section of `specs/melba-tui/plan.md`, not here.
   `QueryResult`/`PreviewGroup` envelopes; replaces `rmpc_mpd::MpdClient` and
   `rmpc/src/shared/mpd_query.rs`.
 - `src/backend/fixture.rs` — synthetic fixture backend (slice 2 demo data).
+- `src/backend/melbad.rs` — blocking D-Bus client of the running melbad
+  (`org.mpris.MediaPlayer2.melba` Player interface + `melba:*` metadata +
+  `Melba*` queue verbs); slice 3's real playback backend.
+- `src/tests/melbad_backend.rs` — private `dbus-daemon` + fake
+  `org.mpris.MediaPlayer2.melba` service the melbad backend tests run
+  against.
 - `src/shared/env.rs`, `src/shared/paths.rs`, `src/shared/version.rs` — local
   reimplementation of the `rmpc_shared` env/path/version helpers we actually
   use (`rmpc-shared` is excluded scope).

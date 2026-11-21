@@ -212,28 +212,46 @@ impl Default for HeaderConfigFile {
                             style: None,
                         },
                     ],
-                    right: vec![PropertyFile {
-                        kind: PropertyKindFileOrText::Property(PropertyKindFile::Widget(
-                            WidgetPropertyFile::States {
-                                active_style: Some(StyleFile {
-                                    fg: Some("white".to_string()),
-                                    bg: None,
-                                    modifiers: Some(Modifiers::Bold),
-                                }),
-                                separator_style: Some(StyleFile {
-                                    fg: Some("white".to_string()),
-                                    bg: None,
-                                    modifiers: None,
-                                }),
-                            },
-                        )),
-                        style: Some(StyleFile {
-                            fg: Some("dark_gray".to_string()),
-                            bg: None,
-                            modifiers: None,
-                        }),
-                        default: None,
-                    }],
+                    right: vec![
+                        PropertyFile {
+                            kind: PropertyKindFileOrText::Property(PropertyKindFile::Widget(
+                                WidgetPropertyFile::States {
+                                    active_style: Some(StyleFile {
+                                        fg: Some("white".to_string()),
+                                        bg: None,
+                                        modifiers: Some(Modifiers::Bold),
+                                    }),
+                                    separator_style: Some(StyleFile {
+                                        fg: Some("white".to_string()),
+                                        bg: None,
+                                        modifiers: None,
+                                    }),
+                                },
+                            )),
+                            style: Some(StyleFile {
+                                fg: Some("dark_gray".to_string()),
+                                bg: None,
+                                modifiers: None,
+                            }),
+                            default: None,
+                        },
+                        PropertyFile {
+                            kind: PropertyKindFileOrText::Text(" ".to_string()),
+                            style: None,
+                            default: None,
+                        },
+                        PropertyFile {
+                            kind: PropertyKindFileOrText::Property(PropertyKindFile::Status(
+                                StatusPropertyFile::Quality,
+                            )),
+                            style: None,
+                            default: Some(Box::new(PropertyFile {
+                                kind: PropertyKindFileOrText::Text(String::new()),
+                                style: None,
+                                default: None,
+                            })),
+                        },
+                    ],
                 },
             ],
         }

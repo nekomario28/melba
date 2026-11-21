@@ -75,6 +75,9 @@ pub enum SongProperty {
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 pub enum StatusPropertyFile {
     Volume,
+    /// Stream quality label (`ALAC · LOSSLESS · 24-bit · 96 kHz`,
+    /// `AAC · 44.1 kHz`), empty when the backend reports no label.
+    Quality,
     Repeat,
     Random,
     Single,
@@ -189,6 +192,7 @@ pub enum StatusPropertyFile {
 #[derive(Debug, Clone, Display, Hash, Eq, PartialEq)]
 pub enum StatusProperty {
     Volume,
+    Quality,
     Repeat {
         on_label: String,
         off_label: String,
@@ -462,6 +466,7 @@ impl StatusPropertyFile {
             StatusPropertyFile::Elapsed => StatusProperty::Elapsed,
             StatusPropertyFile::Volume => StatusProperty::Volume,
             StatusPropertyFile::Bitrate => StatusProperty::Bitrate,
+            StatusPropertyFile::Quality => StatusProperty::Quality,
             StatusPropertyFile::Crossfade => return Ok(removed("Crossfade")),
             StatusPropertyFile::Repeat => StatusProperty::Repeat {
                 on_label: defaults::default_on_label(),

@@ -445,9 +445,17 @@ fn main_task<B: RatatuiBackend + std::io::Write>(
                     },
                     WorkDone::None => {}
                 },
-                AppEvent::WorkDone(Err(err)) => {
-                    status_error!("{}", err);
-                }
+                AppEvent::WorkDone(Err(err)) => match crate::backend::surface_error(&err) {
+                    crate::backend::ErrorSurface::Warn(message) => {
+                        status_warn!("{message}");
+                    }
+                    crate::backend::ErrorSurface::Debug => {
+                        log::debug!(error:? = err; "Repeated unavailable-capability error");
+                    }
+                    crate::backend::ErrorSurface::Error => {
+                        status_error!("{}", err);
+                    }
+                },
                 AppEvent::Resized { columns, rows } => {
                     ctx.scheduler.schedule_replace(
                         *ON_RESIZE_SCHEDULE_ID,
@@ -542,6 +550,11 @@ fn main_task<B: RatatuiBackend + std::io::Write>(
                     if let Err(err) = ui.on_event(UiEvent::Reconnected, &mut ctx) {
                         log::error!(error:? = err, event:?; "UI failed to handle resize event");
                     }
+                    log::info!(
+                        "Reconnected to backend version {}; capabilities: {:?}",
+                        ctx.backend_version,
+                        ctx.supported_commands
+                    );
                     status_warn!("melba-tui reconnected to the backend and will reinitialize");
                     connected = true;
                 }

@@ -5,6 +5,8 @@ pub mod browse_panes;
 pub mod fixtures;
 pub mod home_and_favorites;
 pub mod lyrics_and_art;
+pub mod melbad_backend;
+pub mod melbad_e2e;
 pub mod no_network;
 pub mod provenance;
 pub mod render_smoke;

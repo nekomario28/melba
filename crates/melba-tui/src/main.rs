@@ -1,8 +1,8 @@
 // Derived from rmpc rmpc/src/main.rs @ 3f5bb1e5d47ad16caff0f43960a9319e0d209a58.
 // rmpc is BSD-3-Clause: (c) 2024 mierak and contributors; see licenses/LICENSE-rmpc.txt and PROVENANCE.md.
 // Adapted: MPD connect/IPC socket/remote verbs/cli_config removed; the
-// interactive shell runs on the `Backend` trait (fixture only for now,
-// `--backend melbad` keeps the slice-3 bail). Terminal setup/restore and the
+// interactive shell runs on the `Backend` trait (`--backend melbad`, the
+// default, attaches to the running melbad; `--backend fixture` is demo data). Terminal setup/restore and the
 // panic hook come from `shared::terminal`.
 use std::io::IsTerminal as _;
 
@@ -11,7 +11,7 @@ use clap::Parser;
 use crossbeam::channel::unbounded;
 use melba_tui::{
     AppEvent, Ctx,
-    backend::{Backend, fixture::Fixture},
+    backend::{Backend, Melbad, fixture::Fixture},
     config::{
         BackendKind, Config,
         cli::{Args, BackendKindArg, Command},
@@ -114,9 +114,7 @@ fn main() -> Result<()> {
 
     let mut backend: Box<dyn Backend + Send> = match backend_kind {
         BackendKind::Fixture => Box::<Fixture>::default(),
-        BackendKind::Melbad => {
-            anyhow::bail!("the melbad backend lands in slice 3; use --backend fixture")
-        }
+        BackendKind::Melbad => Box::new(Melbad::session()),
     };
 
     let tx_clone = event_tx.clone();

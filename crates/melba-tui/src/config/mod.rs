@@ -40,13 +40,13 @@ use crate::{
     tmux,
 };
 
-/// Which playback backend `melba-tui` talks to. `Fixture` is the synthetic
-/// demo backend (slice 2); `Melbad` is the live daemon (slice 3).
+/// Which playback backend `melba-tui` talks to. `Melbad` is the live daemon
+/// and the default; `Fixture` is the synthetic demo backend.
 #[derive(Debug, Default, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum BackendKind {
-    #[default]
     Fixture,
+    #[default]
     Melbad,
 }
 

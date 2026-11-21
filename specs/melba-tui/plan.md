@@ -110,8 +110,9 @@ Local commits, unpublished until the slice-2 gates below all pass.
 | 4a | 2.3 | landed `08980b1` | Apple Music alignment of what has landed: drop MPD-only surface, remap favorite/playlist/repeat to Apple Music semantics, Apple-Music-shaped `Backend` + fixture (see capability matrix) |
 | 4b | 2.3 | landed `58324b1` | browser widget + `ui/browser`; Artists and Albums (library) via tag browser, Playlists (library: open, play, remove songs, delete), Search (one query, catalog or library scope, kind filter), Recently Played (Apple history, not stickers); one coherent invented fixture library |
 | 4c | 2.3 | landed `bd2432c` | Lyrics (Melba-side synced-lyrics type, no `shared/lrc`), album art + image facade (kitty/sixel/iterm2/block, no ueberzug) + Melba-side image worker |
-| 4d | 2.3 | landed (this commit) | Apple Music features rmpc lacks: Favorite column/property for song lists, Home pane mirroring the GUI home (Liked Songs, Made for You, Recently Played, Your Top Songs, Your Top Artists, Recommended for You), catalog artist page (top songs + albums) from Search, add-to-playlist duplicate check through the upstream `duplicates_strategy` |
-| — | 3 | after slice 2 | `Melbad` backend over D-Bus/MPRIS |
+| 4d | 2.3 | landed `c5197bc` | Apple Music features rmpc lacks: Favorite column/property for song lists, Home pane mirroring the GUI home (Liked Songs, Made for You, Recently Played, Your Top Songs, Your Top Artists, Recommended for You), catalog artist page (top songs + albums) from Search, add-to-playlist duplicate check through the upstream `duplicates_strategy` |
+| S3a | 3 | landed | `Melbad` backend: playback/queue/status over `org.mpris.MediaPlayer2.melba`, connection states, quality/verdict property; tests against a fake service on a private bus |
+| S3b | 3 | landed | evidence against a real `melbad serve` from this tree on a private bus (private PipeWire with only a null sink, temp HOME/XDG, generated WAV files, `unshare -rn`; ignored test `melbad_e2e`); default backend becomes `melbad` |
 | — | 4 | after 3 | MusicKit read boundary |
 | — | 5 | last | audit, notices, evidence, release inclusion |
 
@@ -165,6 +166,55 @@ Decisions fixed for tranches 3–4:
 - tmux hooks, IPC socket, lyrics watcher stay unwired.
 - CI TUI clippy moves to `-D warnings` once lib dead-code warnings reach
   zero (expected at the end of tranche 4).
+
+### Slice 3 decisions (2026-11-21)
+
+Ground truth is the daemon's D-Bus surface (`src/player.rs` `serve`) and the
+GUI worker that already drives it (`crates/melba/src/daemon_worker.rs`).
+`melba-tui` is one more client of that service; it never owns the bus name,
+never starts or stops `melbad`, and changes nothing in the daemon.
+
+- Reads: one `Properties.GetAll` per poll (at most every 500 ms, on the
+  backend thread). The queue is `melba:queue`/`titles`/`artists`/`artUrls`
+  with `melba:idx` and `melba:nextIndices`; album and duration are known only
+  for the current track (`xesam:album`, `mpris:length`), so other rows carry
+  no duration and the queue total counts only what is known.
+- Events: snapshot diffs map to `Player` (state, track id), `Playlist`
+  (queue rows), `Options` (shuffle, loop) and `Mixer` (volume).
+- Transport: `Play`/`Pause`/`PlayPause`/`Stop`/`Next`/`Previous`; absolute
+  seek `SetPosition(trackid, us)`, relative seek `Seek(us)`; `Volume`,
+  `Shuffle`, `LoopStatus` properties. Playing a row: `MelbaPlayQueued(row,
+  uri)` takes `row` as a position in the upcoming plan (`melba:nextIndices`,
+  `queued_position` in `src/player.rs`), not a queue index, so an upcoming
+  row goes through it (stale rows are refused); any other row (played, or
+  outside the plan) goes through `MelbaGoTo(index)`.
+- The daemon applies every queue method on its playback thread after the
+  D-Bus call returns. Commands stay ordered, but a read right after a call
+  can predate it, so each length-changing edit waits (bounded) until a
+  snapshot shows the expected length before the next one is computed.
+  Queue entries are normalized with the daemon's `track_uri` (bare paths
+  become `file://`), so a row can be sent back to the daemon as is.
+- Queue: append `MelbaEnqueue`; positioned add = append then
+  `MelbaQueueReorder(last, target)`; move = `MelbaQueueReorder`; swap = two
+  reorders; clear = `MelbaQueueEmpty` (falls back to `Stop` +
+  `MelbaQueueClear` when the daemon does not introspect it).
+- Row delete has no daemon verb, and the GUI's answer is clear-and-re-add.
+  Stopped: `MelbaLoadQueue(remaining, adjusted idx, 0, false)`, exact.
+  Playing or paused: `MelbaQueueClear` (keeps the playing song) then
+  `MelbaEnqueue(upcoming minus deleted)`, so the song keeps playing; rows
+  above it are dropped as a consequence. Deleting the playing row while
+  playing or paused is refused with a warning (Next skips it).
+- No daemon or session bus: an empty stopped status, one warning per
+  transition ("melbad is not running"), reconnect on later polls, commands
+  fail with that message. No autostart of `melbad`.
+- Library, search, playlists, favorites, lyrics and remote artwork wait for
+  slice 4. Until then they fail with one `Unavailable` warning per kind per
+  session (later ones only at debug level), never with empty lists that
+  would read as "you have none". `file://` artwork (daemon cover cache) is
+  read locally.
+- Quality: the GUI's `StreamQuality::label` text plus `sink · verdict`,
+  shown only when a label exists; the daemon's verdict word is shown as-is,
+  never upgraded.
 
 ## License and provenance mechanics (every code PR)
 

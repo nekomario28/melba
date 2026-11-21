@@ -497,6 +497,10 @@ impl Property<PropertyKind> {
                     if status.random { on_label } else { off_label },
                     if status.random { on_style } else { off_style }.unwrap_or(style),
                 ))),
+                StatusProperty::Quality => status.quality_label().map_or_else(
+                    || self.default_as_span(song, ctx, tag_separator, strategy),
+                    |v| Some(Either::Left(Span::styled(v, style))),
+                ),
                 StatusProperty::Bitrate => status.bitrate.as_ref().map_or_else(
                     || self.default_as_span(song, ctx, tag_separator, strategy),
                     |v| Some(Either::Left(Span::styled(v.to_string(), style))),

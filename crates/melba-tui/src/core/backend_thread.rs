@@ -81,7 +81,18 @@ pub fn init(
                         }
                         BackendRequest::Command(command) => {
                             if let Err(err) = (command.callback)(&mut *backend) {
-                                crate::status_error!("Backend command failed: {err}");
+                                match crate::backend::surface_error(&err) {
+                                    crate::backend::ErrorSurface::Warn(message) => {
+                                        crate::status_warn!("{message}");
+                                    }
+                                    crate::backend::ErrorSurface::Debug => {
+                                        log::debug!(error:? = err;
+                                            "Repeated unavailable-capability error");
+                                    }
+                                    crate::backend::ErrorSurface::Error => {
+                                        crate::status_error!("Backend command failed: {err}");
+                                    }
+                                }
                             }
                         }
                     }

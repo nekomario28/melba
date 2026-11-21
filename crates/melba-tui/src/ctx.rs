@@ -83,7 +83,11 @@ impl Ctx {
         client_request_sender: Sender<ClientRequest>,
         mut scheduler: Scheduler<(Sender<AppEvent>, Sender<ClientRequest>), DefaultTimeProvider>,
     ) -> Result<Self> {
+        let backend_version = client.version();
         let supported_commands: HashSet<String> = client.supported_commands();
+        log::info!(
+            "Backend reports version {backend_version}; capabilities: {supported_commands:?}"
+        );
 
         let status = client.get_status()?;
         let queue = client.playlist_info()?.unwrap_or_default();
@@ -102,7 +106,7 @@ impl Ctx {
             .clone();
         scheduler.start();
         Ok(Self {
-            backend_version: client.version(),
+            backend_version,
             config: std::sync::Arc::new(config),
             status,
             queue,

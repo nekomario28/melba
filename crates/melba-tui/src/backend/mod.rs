@@ -2,6 +2,7 @@
 //! replacing rmpc's `crate::backend::Backend`. `Fixture` is the slice-2
 //! implementation; `Melbad` (D-Bus/MPRIS) lands in slice 3.
 pub mod fixture;
+pub mod melbad;
 
 use std::collections::{HashMap, HashSet};
 
@@ -17,6 +18,7 @@ use crate::{
 use anyhow::Result;
 
 pub use fixture::Fixture;
+pub use melbad::Melbad;
 
 /// Everything a pane is allowed to ask the playback backend for. Method names
 /// mirror the upstream `MpdClient` surface so ported `ctx.query`/`ctx.command`
@@ -433,6 +435,62 @@ pub fn metadata(pairs: &[(&str, &str)]) -> HashMap<String, crate::model::Metadat
             )
         })
         .collect()
+}
+
+/// A capability the melbad backend cannot serve yet (Apple Music reads land in
+/// slice 4). Distinct from a backend outage: surfaces once per kind per
+/// session as a status warning instead of an error, so panes do not mistake it
+/// for "you have none" or a crash. `kind` names the feature group, e.g.
+/// `"lyrics"` or `"library"`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Unavailable(pub &'static str);
+
+impl Unavailable {
+    pub fn kind(self) -> &'static str {
+        self.0
+    }
+}
+
+impl std::fmt::Display for Unavailable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} needs the Apple Music connection (not wired in melba-tui yet)",
+            self.0
+        )
+    }
+}
+
+impl std::error::Error for Unavailable {}
+
+/// How a backend error is surfaced to the status bar.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ErrorSurface {
+    /// First occurrence of an [`Unavailable`] kind this session: show the
+    /// message as a warning.
+    Warn(String),
+    /// A repeat [`Unavailable`] kind: log only.
+    Debug,
+    /// Anything else: a real error.
+    Error,
+}
+
+static WARNED_UNAVAILABLE: std::sync::OnceLock<std::sync::Mutex<HashSet<&'static str>>> =
+    std::sync::OnceLock::new();
+
+/// Classifies a backend error for the status bar; `Unavailable` kinds warn
+/// exactly once per session (subsequent ones debug-log only).
+pub fn surface_error(err: &anyhow::Error) -> ErrorSurface {
+    let Some(unavailable) = err.downcast_ref::<Unavailable>() else {
+        return ErrorSurface::Error;
+    };
+    let warned = WARNED_UNAVAILABLE.get_or_init(|| std::sync::Mutex::new(HashSet::new()));
+    let mut warned = warned.lock().unwrap_or_else(|e| e.into_inner());
+    if warned.insert(unavailable.0) {
+        ErrorSurface::Warn(unavailable.to_string())
+    } else {
+        ErrorSurface::Debug
+    }
 }
 
 /// Track-state helpers shared by backends.

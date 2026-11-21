@@ -294,6 +294,11 @@ pub struct Status {
     pub mixrampdb: Option<String>,
     pub mixrampdelay: Option<String>,
     pub audio: Option<String>,
+    /// Opened-source format facts reported by the melbad backend
+    /// (`melba:codec`/`sink`/`verdict`); `None` from the fixture.
+    pub codec: Option<String>,
+    pub sink: Option<String>,
+    pub verdict: Option<String>,
     pub updating_db: Option<u32>,
     pub error: Option<String>,
     pub lastloadedplaylist: Option<String>,
@@ -316,6 +321,34 @@ impl Status {
         self.audio
             .as_ref()
             .and_then(|audio| parse_audio_format(audio).2)
+    }
+
+    /// The GUI's stream-quality line (`crates/melba/src/player.rs`
+    /// `StreamQuality::label`): codec word plus kHz, ALAC bit depth, then the
+    /// daemon's sink and verdict; `None` when codec or rate do not label.
+    pub fn quality_label(&self) -> Option<String> {
+        let codec = match self.codec.as_deref() {
+            Some("alac") => "ALAC · LOSSLESS",
+            Some("mp4a") | Some("aac") => "AAC",
+            _ => return None,
+        };
+        let rate = self.samplerate().filter(|&rate| rate != 0)? as f64 / 1000.0;
+        // AAC is lossy: its decoder's PCM precision is not an encoded depth.
+        let depth = if self.codec.as_deref() == Some("alac")
+            && let Some(bits) = self.bits().filter(|&bits| bits > 0)
+        {
+            format!(" · {bits}-bit")
+        } else {
+            String::new()
+        };
+        let mut label = format!("{codec}{depth} · {rate} kHz");
+        for extra in [&self.sink, &self.verdict] {
+            if let Some(text) = extra.as_deref().filter(|text| !text.is_empty()) {
+                label.push_str(" · ");
+                label.push_str(text);
+            }
+        }
+        Some(label)
     }
 }
 
