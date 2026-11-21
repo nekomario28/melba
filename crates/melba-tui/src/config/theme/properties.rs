@@ -1,6 +1,7 @@
 // Derived from rmpc rmpc/src/config/theme/properties.rs @ 3f5bb1e5d47ad16caff0f43960a9319e0d209a58.
 // rmpc is BSD-3-Clause: (c) 2024 mierak and contributors; see licenses/LICENSE-rmpc.txt and PROVENANCE.md.
 // Adapted: status properties with no Apple Music equivalent (Single, Consume,
+// Adapted: `SongProperty::Favorite`/`SongPropertyFile::Favorite` added; renders the configured heart symbol only when `ctx.favorites` knows the uri is favorite.
 // Partition, Crossfade, ActiveOutputs/ActiveOutput) convert to `None` with a
 // config warning and render as empty text; `Repeat` renders `RepeatMode`
 // (off/all/one labels); `RepeatV2` gains `one_label`/`one_style`.
@@ -37,6 +38,12 @@ pub enum SongPropertyFile {
     Added(),
     LastModified(),
     Other(String),
+    /// Favorite (heart) marker; renders `symbol` (default "♥") when the song
+    /// is favorited, otherwise an empty string.
+    Favorite {
+        #[serde(default)]
+        symbol: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, strum::Display, Hash, Eq, PartialEq)]
@@ -59,6 +66,10 @@ pub enum SongProperty {
     LastModified(),
     #[strum(to_string = "Other(\"{0}\")")]
     Other(String),
+    /// Favorite marker rendered from `ctx.favorites`; carries the resolved
+    /// symbol so the property stays `Hash`/`Eq` like the other variants.
+    #[strum(to_string = "Favorite")]
+    Favorite(String),
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
@@ -383,6 +394,9 @@ impl From<SongPropertyFile> for SongProperty {
             SongPropertyFile::Track => SongProperty::Track,
             SongPropertyFile::Disc => SongProperty::Disc,
             SongPropertyFile::Other(name) => SongProperty::Other(name),
+            SongPropertyFile::Favorite { symbol } => {
+                SongProperty::Favorite(symbol.unwrap_or_else(|| "♥".to_owned()))
+            }
             SongPropertyFile::Position => SongProperty::Position,
             SongPropertyFile::SampleRate() => SongProperty::SampleRate(),
             SongPropertyFile::Bits() => SongProperty::Bits(),
@@ -688,6 +702,7 @@ impl TryFrom<SongProperty> for Tag {
             SongProperty::Added() => bail!("Cannot convert Added to Tag"),
             SongProperty::LastModified() => bail!("Cannot convert LastModified to Tag"),
             SongProperty::Other(val) => Ok(Tag::Custom(val)),
+            SongProperty::Favorite(_) => bail!("Cannot convert Favorite to Tag"),
         }
     }
 }

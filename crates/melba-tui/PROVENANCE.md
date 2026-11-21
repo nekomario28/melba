@@ -173,6 +173,13 @@ ledger" section of `specs/melba-tui/plan.md`, not here.
 - `src/tests/lyrics_and_art.rs` — lyrics/album-art behavior tests (line
   boundaries, render modes, query replace, encoders, worker roundtrip,
   stale-image ordering, artists config).
+- `src/ui/panes/home.rs` — Home pane mirroring `crates/melba/src/ui/home.rs`
+  sections (Liked Songs, Made for you, Recently played, Your top songs,
+  Your top artists, Recommended for you) on the ported `BrowserPane`/`DirStack`;
+  top artists drill into the catalog artist page (`Top songs`/`Albums`).
+- `src/tests/home_and_favorites.rs` — tranche-4d behavior tests: favorite
+  map population/optimism/stale-answer ordering, Home sections + drill,
+  catalog artist page, playlist duplicate strategies + Ask modal.
 - `tests/pty_smoke.py` — PTY smoke test (not wired into CI).
 - `src/lib.rs`, `src/shared/mod.rs`, `src/config/mod.rs`
   module wiring, `assets/synthetic_art.png` (generated placeholder art

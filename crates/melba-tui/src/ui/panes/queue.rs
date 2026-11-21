@@ -6,6 +6,7 @@
 // and ExternalCommand removed; range shuffle (marked subset) removed;
 // Adapted: id-based `play_id`/`delete_from_queue` map onto the Backend trait; marked-item moves use sequential `swap_in_queue`
 // Adapted: instead of MPD `move` with a position range; column sort sends `swap_in_queue` per swap instead of a command list.
+// Adapted: `ToggleFavorite` optimistic via `ctx.favorites`; `SaveKind::{Modal,Playlist}` pass `duplicates_strategy` through to `add_to_playlist_or_show_modal`/`add_to_named_playlist`.
 use std::collections::HashSet;
 
 use super::Pane;
@@ -225,7 +226,11 @@ impl QueuePane {
                 // playlist, or save the whole queue as a new playlist.
                 section.add_item("Add to playlist", move |ctx| {
                     if !selected_items.is_empty() {
-                        add_to_playlist_or_show_modal(selected_items, ctx);
+                        add_to_playlist_or_show_modal(
+                            selected_items,
+                            crate::config::keys::actions::DuplicateStrategy::default(),
+                            ctx,
+                        );
                     }
                     Ok(())
                 });
@@ -1237,24 +1242,20 @@ impl Pane for QueuePane {
                     if uris.is_empty() {
                         crate::status_warn!("No songs to favorite");
                     } else {
-                        let query_uris = uris.clone();
-                        match ctx.query_sync(move |client| client.is_favorite(&query_uris)) {
-                            Ok(flags) => {
-                                let favorite = !flags.iter().all(|flag| *flag);
-                                ctx.command(move |_, client| {
-                                    client.set_favorite(&uris, favorite)?;
-                                    if favorite {
-                                        crate::status_info!("Added to Favorites");
-                                    } else {
-                                        crate::status_info!("Removed from Favorites");
-                                    }
-                                    Ok(())
-                                });
+                        // Optimistic heart (Melba GUI rule): decide from the
+                        // cached `ctx.favorites` state, record the user's
+                        // intent immediately, then let the backend catch up.
+                        let favorite = uris.iter().any(|u| ctx.is_favorite(u) != Some(true));
+                        ctx.set_favorites_optimistic(&uris, favorite);
+                        ctx.command(move |_, client| {
+                            client.set_favorite(&uris, favorite)?;
+                            if favorite {
+                                crate::status_info!("Added to Favorites");
+                            } else {
+                                crate::status_info!("Removed from Favorites");
                             }
-                            Err(err) => {
-                                crate::status_error!("Failed to query favorites: {err}");
-                            }
-                        }
+                            Ok(())
+                        });
                     }
                 }
                 CommonAction::Save {
@@ -1264,13 +1265,17 @@ impl Pane for QueuePane {
                     event.abandon();
                 }
                 CommonAction::Save {
-                    kind: SaveKind::Modal { all, .. },
+                    kind:
+                        SaveKind::Modal {
+                            all,
+                            duplicates_strategy,
+                        },
                     current: false,
                 } => {
                     let uris: Vec<String> =
                         self.items(all).map(|(_, song)| song.file.clone()).collect();
                     if !uris.is_empty() {
-                        add_to_playlist_or_show_modal(uris, ctx);
+                        add_to_playlist_or_show_modal(uris, duplicates_strategy, ctx);
                     }
                 }
                 CommonAction::Save {
@@ -1278,7 +1283,7 @@ impl Pane for QueuePane {
                         SaveKind::Playlist {
                             name,
                             all,
-                            duplicates_strategy: _,
+                            duplicates_strategy,
                         },
                     current: false,
                 } => {
@@ -1290,7 +1295,7 @@ impl Pane for QueuePane {
                         crate::status_warn!("No songs to add to a playlist");
                     } else {
                         let name = name.clone();
-                        add_to_named_playlist(name, uris, ctx);
+                        add_to_named_playlist(name, uris, duplicates_strategy, ctx);
                     }
                 }
                 CommonAction::DeleteFromPlaylist { .. } => {

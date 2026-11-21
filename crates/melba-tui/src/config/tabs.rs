@@ -1,6 +1,7 @@
 // Derived from rmpc rmpc/src/config/tabs.rs @ 3f5bb1e5d47ad16caff0f43960a9319e0d209a58.
 // rmpc is BSD-3-Clause: (c) 2024 mierak and contributors; see licenses/LICENSE-rmpc.txt and PROVENANCE.md.
 // Adapted: `PaneType::{Directories, AlbumArtists}` removed (no Apple Music
+// Adapted: `PaneType::Home` added as the first default tab (Melba-side pane).
 // equivalent); the file variants still deserialize but convert to `Empty`
 // with a config warning. Default tabs drop those two tabs.
 #![allow(deprecated)] // TODO remove after cleanup
@@ -105,6 +106,7 @@ pub enum StickerPaneSort {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[allow(clippy::large_enum_variant)]
 pub enum PaneTypeFile {
+    Home,
     Queue,
     QueueHeader(),
     #[cfg(debug_assertions)]
@@ -159,6 +161,7 @@ pub enum PaneTypeFile {
 #[derive(Debug, Clone, Hash, Eq, PartialEq, strum::Display, strum::EnumDiscriminants)]
 #[strum_discriminants(derive(strum::Display, Hash))]
 pub enum PaneType {
+    Home,
     Queue,
     QueueHeader(),
     #[cfg(debug_assertions)]
@@ -232,6 +235,7 @@ impl TryFrom<PaneTypeFile> for PaneType {
 
     fn try_from(value: PaneTypeFile) -> Result<PaneType, Self::Error> {
         Ok(match value {
+            PaneTypeFile::Home => PaneType::Home,
             PaneTypeFile::Queue => PaneType::Queue,
             PaneTypeFile::QueueHeader() => PaneType::QueueHeader(),
             #[cfg(debug_assertions)]
@@ -895,6 +899,26 @@ impl SizedPaneOrSplit {
 impl Default for TabsFile {
     fn default() -> Self {
         Self(vec![
+            TabFile {
+                name: "Home".to_string(),
+                border_type: BorderTypeFile::None,
+                pane: PaneOrSplitFile::Split {
+                    borders: BordersFile::NONE,
+                    direction: DirectionFile::Vertical,
+                    panes: vec![SubPaneFile {
+                        size: "100%".to_string(),
+                        background_color: None,
+                        borders: BordersFile::ALL,
+                        border_style: None,
+                        border_active_style: None,
+                        border_title: Vec::new(),
+                        border_title_position: BorderTitlePosition::Top,
+                        border_title_alignment: Alignment::Left,
+                        border_symbols: BorderSymbolsFile::Rounded,
+                        pane: PaneOrSplitFile::Pane(PaneTypeFile::Home),
+                    }],
+                },
+            },
             TabFile {
                 name: "Queue".to_string(),
                 border_type: BorderTypeFile::None,

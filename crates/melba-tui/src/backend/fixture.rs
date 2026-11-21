@@ -64,10 +64,15 @@ struct LibraryData {
     catalog: Vec<Song>,
     /// uris that are in the user's library
     library_uris: std::collections::HashSet<String>,
-    /// catalog-only artists/albums (searchable in Catalog scope)
+    /// catalog-only artists; `extra_albums` carries (summary, artist id,
+    /// song uris) so the catalog artist page resolves like library albums.
     extra_artists: Vec<ArtistSummary>,
-    extra_albums: Vec<AlbumSummary>,
+    extra_albums: Vec<(AlbumSummary, String, Vec<String>)>,
     recently: Vec<String>,
+    /// Home sections: uris resolved through `catalog`.
+    top_songs: Vec<String>,
+    recommended: Vec<String>,
+    top_artists: Vec<ArtistSummary>,
 }
 
 fn library_data() -> LibraryData {
@@ -445,13 +450,17 @@ fn library_data() -> LibraryData {
         id: "ar-9".to_owned(),
         name: "Static Choir".to_owned(),
     }];
-    let extra_albums = vec![AlbumSummary {
-        id: "al-9".to_owned(),
-        name: "Noise Garden".to_owned(),
-        artist: "Static Choir".to_owned(),
-        year: Some(2025),
-        track_count: 2,
-    }];
+    let extra_albums = vec![(
+        AlbumSummary {
+            id: "al-9".to_owned(),
+            name: "Noise Garden".to_owned(),
+            artist: "Static Choir".to_owned(),
+            year: Some(2025),
+            track_count: 2,
+        },
+        "ar-9".to_owned(),
+        vec!["stream:2001".to_owned(), "stream:2002".to_owned()],
+    )];
     catalog.push(demo_song(
         0,
         "stream:2001",
@@ -482,6 +491,26 @@ fn library_data() -> LibraryData {
         "stream:1006".to_owned(),
     ];
 
+    // Home sections: invented picks from the same catalog. `recommended`
+    // includes a catalog-only song; `top_artists` mixes a library artist
+    // with the catalog-only Static Choir.
+    let top_songs = vec![
+        "stream:1003".to_owned(),
+        "stream:1011".to_owned(),
+        "stream:1017".to_owned(),
+        "stream:1024".to_owned(),
+    ];
+    let recommended = vec![
+        "stream:1005".to_owned(),
+        "stream:1015".to_owned(),
+        "stream:2001".to_owned(),
+    ];
+    let top_artists = vec![
+        artists[0].clone(),
+        artists[1].clone(),
+        extra_artists[0].clone(),
+    ];
+
     LibraryData {
         artists,
         albums,
@@ -490,6 +519,9 @@ fn library_data() -> LibraryData {
         extra_artists,
         extra_albums,
         recently,
+        top_songs,
+        recommended,
+        top_artists,
     }
 }
 
@@ -505,6 +537,9 @@ pub struct Fixture {
     random: bool,
     favorites: std::collections::HashSet<String>,
     playlists: Vec<(PlaylistSummary, Vec<String>)>,
+    /// Catalog "Made for you" playlists (`MadeForYou`); read-only, their ids
+    /// resolve through `playlist_songs` like library playlists.
+    made_for_you: Vec<(PlaylistSummary, Vec<String>)>,
     next_playlist_id: u64,
     version: u32,
     started_at: Option<Instant>,
@@ -539,7 +574,11 @@ impl Default for Fixture {
             volume: Volume::new(65),
             repeat: RepeatMode::Off,
             random: false,
-            favorites: std::collections::HashSet::new(),
+            // Two pre-favorited library songs so "Liked Songs" and the
+            // Favorite column have content out of the box.
+            favorites: ["stream:1001".to_owned(), "stream:1010".to_owned()]
+                .into_iter()
+                .collect(),
             playlists: vec![
                 (
                     PlaylistSummary {
@@ -561,6 +600,30 @@ impl Default for Fixture {
                         name: "Weekend Circuit".to_owned(),
                     },
                     vec!["stream:1016".to_owned(), "stream:1018".to_owned()],
+                ),
+            ],
+            made_for_you: vec![
+                (
+                    PlaylistSummary {
+                        id: "mfy-1".to_owned(),
+                        name: "Morning Blend".to_owned(),
+                    },
+                    vec![
+                        "stream:1002".to_owned(),
+                        "stream:1012".to_owned(),
+                        "stream:1022".to_owned(),
+                    ],
+                ),
+                (
+                    PlaylistSummary {
+                        id: "mfy-2".to_owned(),
+                        name: "Deep Focus Mix".to_owned(),
+                    },
+                    vec![
+                        "stream:1007".to_owned(),
+                        "stream:1019".to_owned(),
+                        "stream:2002".to_owned(),
+                    ],
                 ),
             ],
             next_playlist_id: 4,
@@ -1040,6 +1103,7 @@ impl Backend for Fixture {
         let uris = self
             .playlists
             .iter()
+            .chain(&self.made_for_you)
             .find(|(p, _)| p.id == playlist_id)
             .map(|(_, items)| items.clone())
             .unwrap_or_default();
@@ -1099,6 +1163,7 @@ impl Backend for Fixture {
             .library
             .albums
             .iter()
+            .chain(&self.library.extra_albums)
             .find(|(a, _, _)| a.id == album_id)
             .map(|(_, _, uris)| uris.clone())
             .unwrap_or_default();
@@ -1150,7 +1215,7 @@ impl Backend for Fixture {
             SearchKind::Albums => {
                 let mut albums = self.library_albums().unwrap_or_default();
                 if scope == SearchScope::Catalog {
-                    albums.extend(self.library.extra_albums.iter().cloned());
+                    albums.extend(self.library.extra_albums.iter().map(|(a, _, _)| a.clone()));
                 }
                 result.albums = albums
                     .into_iter()
@@ -1195,6 +1260,102 @@ impl Backend for Fixture {
                     .find(|s| &s.file == uri)
                     .cloned()
             })
+            .collect())
+    }
+
+    fn liked_songs(&mut self) -> Result<Vec<Song>> {
+        Ok(self
+            .library
+            .catalog
+            .iter()
+            .filter(|s| self.favorites.contains(&s.file))
+            .cloned()
+            .collect())
+    }
+
+    fn made_for_you(&mut self) -> Result<Vec<PlaylistSummary>> {
+        Ok(self.made_for_you.iter().map(|(p, _)| p.clone()).collect())
+    }
+
+    fn top_songs(&mut self) -> Result<Vec<Song>> {
+        Ok(self
+            .library
+            .top_songs
+            .iter()
+            .filter_map(|uri| {
+                self.library
+                    .catalog
+                    .iter()
+                    .find(|s| &s.file == uri)
+                    .cloned()
+            })
+            .collect())
+    }
+
+    fn top_artists(&mut self) -> Result<Vec<ArtistSummary>> {
+        Ok(self.library.top_artists.clone())
+    }
+
+    fn recommendations(&mut self) -> Result<Vec<Song>> {
+        Ok(self
+            .library
+            .recommended
+            .iter()
+            .filter_map(|uri| {
+                self.library
+                    .catalog
+                    .iter()
+                    .find(|s| &s.file == uri)
+                    .cloned()
+            })
+            .collect())
+    }
+
+    fn artist_top_songs(&mut self, artist_id: &str) -> Result<Vec<Song>> {
+        let artist_name = self
+            .library
+            .artists
+            .iter()
+            .chain(&self.library.extra_artists)
+            .find(|a| a.id == artist_id)
+            .map(|a| a.name.clone())
+            .unwrap_or_default();
+        Ok(self
+            .library
+            .catalog
+            .iter()
+            .filter(|s| {
+                s.metadata
+                    .get("artist")
+                    .is_some_and(|v| v.first() == artist_name)
+            })
+            .take(3)
+            .cloned()
+            .collect())
+    }
+
+    fn artist_albums(&mut self, artist_id: &str) -> Result<Vec<AlbumSummary>> {
+        Ok(self
+            .library
+            .albums
+            .iter()
+            .chain(&self.library.extra_albums)
+            .filter(|(_, aid, _)| aid == artist_id)
+            .map(|(a, _, _)| a.clone())
+            .collect())
+    }
+
+    fn playlist_duplicates(&mut self, playlist_id: &str, uris: &[String]) -> Result<Vec<String>> {
+        let existing: std::collections::HashSet<&String> = self
+            .playlists
+            .iter()
+            .find(|(p, _)| p.id == playlist_id)
+            .map(|(_, items)| items.iter().collect())
+            .unwrap_or_default();
+        Ok(uris
+            .iter()
+            .filter(|u| existing.contains(u))
+            .cloned()
             .collect())
     }
 }

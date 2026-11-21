@@ -1,6 +1,7 @@
 // Derived from rmpc rmpc/src/ui/dir_or_song.rs @ 3f5bb1e5d47ad16caff0f43960a9319e0d209a58.
 // rmpc is BSD-3-Clause: (c) 2024 mierak and contributors; see licenses/LICENSE-rmpc.txt and PROVENANCE.md.
 // Adapted: `rmpc_mpd::commands::{Song, lsinfo::*}` -> `crate::model`.
+// Adapted: `SongProperty::Favorite` is a stable no-op ordering key (state lives in `ctx.favorites`, not the song).
 use std::{cmp::Ordering, collections::HashMap, str::FromStr};
 
 use crate::model::Song;
@@ -266,6 +267,9 @@ impl CmpByProp {
             SongProperty::Bits() => CmpByProp::cmp(a.bits(), b.bits()),
             SongProperty::Channels() => CmpByProp::cmp(a.channels(), b.channels()),
             SongProperty::Added() => CmpByProp::cmp(a.added, b.added),
+            // Favorite state needs `ctx.favorites`; sorting by it is not
+            // meaningful here, keep a stable order (all equal).
+            SongProperty::Favorite(_) => CmpByProp::cmp(Option::<u8>::None, None),
             SongProperty::LastModified() => {
                 CmpByProp::cmp(Some(a.last_modified), Some(b.last_modified))
             }

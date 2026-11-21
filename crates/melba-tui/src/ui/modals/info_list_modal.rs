@@ -1,6 +1,7 @@
 // Derived from rmpc rmpc/src/ui/modals/info_list_modal.rs @ 3f5bb1e5d47ad16caff0f43960a9319e0d209a58.
 // rmpc is BSD-3-Clause: (c) 2024 mierak and contributors; see licenses/LICENSE-rmpc.txt and PROVENANCE.md.
 // Adapted: `rmpc_mpd::commands::Song` -> `crate::model::Song`; otherwise verbatim.
+// Adapted: `File`/`Filename` rows removed from `SongCtx` key-values (MPD path concepts Apple Music has no equivalent for).
 use std::time::Duration;
 
 use crate::model::Song;
@@ -27,7 +28,7 @@ use crate::{
         keys::ActionEvent,
         mouse_event::{MouseEvent, MouseEventKind},
     },
-    ui::{dirstack::DirState, song_ext::SongExt as _},
+    ui::dirstack::DirState,
 };
 
 #[derive(Debug)]
@@ -350,18 +351,6 @@ pub struct SongCtx<'a>(pub &'a Song, pub &'a Ctx);
 impl From<SongCtx<'_>> for KeyValues {
     fn from(SongCtx(song, ctx): SongCtx) -> Self {
         let mut result = Vec::new();
-        result.push(KeyValue {
-            key: "File".to_owned(),
-            value: song.file.clone(),
-        });
-        let file_name = song.file_name().unwrap_or_default();
-        if !file_name.is_empty() {
-            result.push(KeyValue {
-                key: "Filename".to_owned(),
-                value: file_name.into_owned(),
-            });
-        }
-
         if let Some(title) = song.metadata.get("title") {
             result.extend(title.iter().map(|item| KeyValue {
                 key: "Title".to_owned(),

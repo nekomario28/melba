@@ -245,7 +245,10 @@ fn default_surface_has_no_removed_features() {
 
     // Tab order per the matrix.
     let names: Vec<&str> = config.tabs.names.iter().map(|n| n.0.as_str()).collect();
-    assert_eq!(names, ["Queue", "Artists", "Albums", "Playlists", "Search"]);
+    assert_eq!(
+        names,
+        ["Home", "Queue", "Artists", "Albums", "Playlists", "Search"]
+    );
 }
 
 #[rstest]
@@ -337,6 +340,12 @@ fn favorite_mixed_selection_favorites_all(
     );
     ctx.active_tab = ctx.config.tabs.names.first().unwrap().clone();
     ctx.queue = fixture_songs();
+    // The queue-load path populates `ctx.favorites` asynchronously; emulate
+    // the merged answer (a favorited, b not).
+    ctx.merge_favorite_states(
+        0,
+        vec![("a.flac".to_owned(), true), ("b.flac".to_owned(), false)],
+    );
     let mut pane = QueuePane::new(&ctx);
     pane.mark_for_test(0);
     pane.mark_for_test(1);
@@ -381,6 +390,12 @@ fn favorite_all_favorited_removes_all(
     );
     ctx.active_tab = ctx.config.tabs.names.first().unwrap().clone();
     ctx.queue = fixture_songs();
+    // The queue-load path populates `ctx.favorites` asynchronously; emulate
+    // the merged answer (both favorited).
+    ctx.merge_favorite_states(
+        0,
+        vec![("a.flac".to_owned(), true), ("b.flac".to_owned(), true)],
+    );
     let mut pane = QueuePane::new(&ctx);
     pane.mark_for_test(0);
     pane.mark_for_test(1);
@@ -450,6 +465,7 @@ fn save_to_named_playlist_adds_and_creates(
     crate::ui::modals::menu::add_to_named_playlist(
         "Evening Rotation".to_owned(),
         vec!["a.flac".to_owned()],
+        crate::config::keys::actions::DuplicateStrategy::All,
         &ctx,
     );
     std::thread::sleep(Duration::from_millis(100));
@@ -468,6 +484,7 @@ fn save_to_named_playlist_adds_and_creates(
     crate::ui::modals::menu::add_to_named_playlist(
         "Road Trip".to_owned(),
         vec!["b.flac".to_owned()],
+        crate::config::keys::actions::DuplicateStrategy::All,
         &ctx,
     );
     std::thread::sleep(Duration::from_millis(100));

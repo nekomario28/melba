@@ -5,35 +5,35 @@
 │     │ ──────────────────────────────────────────────────────────────────────────────────────────────────────── █     │
 ╰─────│                                   Global                                                                 █─────╯
 ╭─────│ q                     Quit                            Exit melba-tui                                     █─────╮
-│     │ ?                     ShowHelp                        Show keybinds                                      █ion  │
-│     │ oI                    ShowCurrentSongInfo             Show metadata of the currently playing song in a   █─────┤
-│     │                                                       modal popup                                        █:30 ▲│
-│     │ >                     NextTrack                       Play next track in the queue                       █:00 █│
-│     │ <                     PreviousTrack                   Play previous track in the queue                   █:30 █│
-│     │ s                     Stop                            Stop playback                                      █:00 █│
-│     │ z                     ToggleRepeat                    Toggle repeat                                      │:30 █│
-│     │ x                     ToggleRandom                    Toggles shuffle                                    │    █│
-│     │ p                     TogglePause                     Pause/Unpause playback                             │    █│
-│     │ .                     VolumeUp                        Raise volume                                       │    █│
-│     │ ,                     VolumeDown                      Lower volume                                       │    █│
-│     │ f                     SeekForward                     Seek currently playing track forwards              │    █│
-│     │ b                     SeekBack                        Seek currently playing track backwards             │    █│
-│     │ <Tab>                 NextTab                         Switch to next tab                                 │    █│
-│     │ gt                    NextTab                         Switch to next tab                                 │    █│
-│     │ <S-Tab>               PreviousTab                     Switch to previous tab                             │    █│
-│     │ gT                    PreviousTab                     Switch to previous tab                             │    █│
-│     │ 1                     SwitchToTab(Queue)              Switch directly to Queue tab                       │    █│
-│     │ 2                     SwitchToTab(Artists)            Switch directly to Artists tab                     │    █│
-│     │ 3                     SwitchToTab(Albums)             Switch directly to Albums tab                      │    █│
-│     │ 4                     SwitchToTab(Playlists)          Switch directly to Playlists tab                   │    █│
-│     │ 5                     SwitchToTab(Search)             Switch directly to Search tab                      │    █│
-│     │                                 Navigation                                                               │    █│
-├─────│ <Down>                Down                            Go down                                            │    █│
-│     │ j                     Down                            Go down                                            │    █│
-│     │ <Up>                  Up                              Go up                                              │    █│
-│     │ k                     Up                              Go up                                              │    █│
-│     │ <Right>               Right                           Go right                                           │    █│
-│     │ l                     Right                           Go right                                           │    ▼│
+│     │ ?                     ShowHelp                        Show keybinds                                      █     │
+│     │ oI                    ShowCurrentSongInfo             Show metadata of the currently playing song in a   █     │
+│     │                                                       modal popup                                        █     │
+│     │ >                     NextTrack                       Play next track in the queue                       █     │
+│     │ <                     PreviousTrack                   Play previous track in the queue                   █     │
+│     │ s                     Stop                            Stop playback                                      █     │
+│     │ z                     ToggleRepeat                    Toggle repeat                                      │     │
+│     │ x                     ToggleRandom                    Toggles shuffle                                    │     │
+│     │ p                     TogglePause                     Pause/Unpause playback                             │     │
+│     │ .                     VolumeUp                        Raise volume                                       │     │
+│     │ ,                     VolumeDown                      Lower volume                                       │     │
+│     │ f                     SeekForward                     Seek currently playing track forwards              │     │
+│     │ b                     SeekBack                        Seek currently playing track backwards             │     │
+│     │ <Tab>                 NextTab                         Switch to next tab                                 │     │
+│     │ gt                    NextTab                         Switch to next tab                                 │     │
+│     │ <S-Tab>               PreviousTab                     Switch to previous tab                             │     │
+│     │ gT                    PreviousTab                     Switch to previous tab                             │     │
+│     │ 1                     SwitchToTab(Queue)              Switch directly to Queue tab                       │     │
+│     │ 2                     SwitchToTab(Artists)            Switch directly to Artists tab                     │     │
+│     │ 3                     SwitchToTab(Albums)             Switch directly to Albums tab                      │     │
+│     │ 4                     SwitchToTab(Playlists)          Switch directly to Playlists tab                   │     │
+│     │ 5                     SwitchToTab(Search)             Switch directly to Search tab                      │     │
+│     │                                 Navigation                                                               │     │
+│     │ <Down>                Down                            Go down                                            │     │
+│     │ j                     Down                            Go down                                            │     │
+│     │ <Up>                  Up                              Go up                                              │     │
+│     │ k                     Up                              Go up                                              │     │
+│     │ <Right>               Right                           Go right                                           │     │
+│     │ l                     Right                           Go right                                           │     │
 ╰─────│ <Left>                Left                            Go left                                            ▼─────╯
 ╭─────╰──────────────────────────────────────────────────────────────────────────────────────────────────────────╯time ╮
 │  NORMAL  │ ██████████████████████████████████████                                                                    │

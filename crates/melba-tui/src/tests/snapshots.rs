@@ -76,7 +76,7 @@ fn fixed_status() -> Status {
     }
 }
 
-fn seeded_ctx(mut ctx: Ctx) -> Ctx {
+pub(crate) fn seeded_ctx(mut ctx: Ctx) -> Ctx {
     ctx.active_tab = ctx
         .config
         .tabs
@@ -452,4 +452,55 @@ fn block_art_40x20(ctx: Ctx, _terminal: ratatui::Terminal<ratatui::backend::Test
         .map(str::to_owned)
         .collect::<Vec<_>>();
     assert_snapshot("block_art_40x20", &text);
+}
+
+#[rstest]
+fn home_root_120x40(ctx: Ctx, terminal: ratatui::Terminal<ratatui::backend::TestBackend>) {
+    let mut ctx = seeded_ctx(ctx);
+    ctx.active_tab = "Home".into();
+    let mut terminal = terminal;
+    terminal.backend_mut().resize(120, 40);
+    let mut ui = Ui::new(&ctx).expect("ui");
+    let lines = render_ui(&mut ui, &mut ctx, &mut terminal);
+    assert_snapshot("home_root_120x40", &lines);
+}
+
+#[rstest]
+fn home_drilled_120x40(ctx: Ctx, terminal: ratatui::Terminal<ratatui::backend::TestBackend>) {
+    use crate::{backend::QueryResult, config::tabs::PaneType, ui::dirstack::Path};
+    let mut ctx = seeded_ctx(ctx);
+    ctx.active_tab = "Home".into();
+    let mut terminal = terminal;
+    terminal.backend_mut().resize(120, 40);
+    let mut ui = Ui::new(&ctx).expect("ui");
+    ui.before_show(*terminal.backend().buffer().area(), &mut ctx)
+        .expect("before_show");
+
+    deliver(
+        &mut ui,
+        &mut ctx,
+        "home_fetch_songs",
+        PaneType::Home,
+        QueryResult::SongsList {
+            data: invented_queue()[..3].to_vec(),
+            path: Some(Path::from("liked".to_owned())),
+        },
+    );
+    crate::ui::browser::BrowserPane::open(&mut ui.panes.home, false, &ctx).expect("open section");
+
+    let lines = render_ui(&mut ui, &mut ctx, &mut terminal);
+    assert_snapshot("home_drilled_120x40", &lines);
+}
+
+#[rstest]
+fn queue_tab_120x40(ctx: Ctx, terminal: ratatui::Terminal<ratatui::backend::TestBackend>) {
+    let mut ctx = seeded_ctx(ctx);
+    ctx.active_tab = "Queue".into();
+    // Mark one queue song favorite so the first column shows the heart.
+    ctx.set_favorites_optimistic(std::slice::from_ref(&ctx.queue[0].file), true);
+    let mut terminal = terminal;
+    terminal.backend_mut().resize(120, 40);
+    let mut ui = Ui::new(&ctx).expect("ui");
+    let lines = render_ui(&mut ui, &mut ctx, &mut terminal);
+    assert_snapshot("queue_tab_120x40", &lines);
 }

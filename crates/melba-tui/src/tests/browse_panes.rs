@@ -38,7 +38,7 @@ use crate::{
     },
 };
 
-fn spawn_backend(
+pub(crate) fn spawn_backend(
     fixture: Fixture,
     rx: Receiver<ClientRequest>,
 ) -> (Receiver<AppEvent>, std::thread::JoinHandle<()>) {
@@ -50,7 +50,7 @@ fn spawn_backend(
 /// Drain the app channel: feed `WorkDone` query results back to the pane like
 /// the event loop's `on_command_finished` would. Returns any modal events so
 /// callers can confirm them.
-fn pump<P: Pane>(
+pub(crate) fn pump<P: Pane>(
     app_rx: &Receiver<AppEvent>,
     pane: &mut P,
     ctx: &Ctx,
@@ -70,7 +70,9 @@ fn pump<P: Pane>(
 }
 
 /// Drain the UI-side channel for pushed modals.
-fn pump_ui(ui_rx: &Receiver<AppEvent>) -> Vec<Box<dyn crate::ui::modals::Modal + Send + Sync>> {
+pub(crate) fn pump_ui(
+    ui_rx: &Receiver<AppEvent>,
+) -> Vec<Box<dyn crate::ui::modals::Modal + Send + Sync>> {
     std::thread::sleep(Duration::from_millis(120));
     let mut modals = Vec::new();
     while let Ok(event) = ui_rx.try_recv() {
@@ -81,13 +83,13 @@ fn pump_ui(ui_rx: &Receiver<AppEvent>) -> Vec<Box<dyn crate::ui::modals::Modal +
     modals
 }
 
-fn confirm(mut modal: Box<dyn crate::ui::modals::Modal + Send + Sync>, ctx: &mut Ctx) {
+pub(crate) fn confirm(mut modal: Box<dyn crate::ui::modals::Modal + Send + Sync>, ctx: &mut Ctx) {
     let mut event: ActionEvent = Arc::new(vec![CommonAction::Confirm.into()]).into();
     modal.handle_key(&mut event, ctx).unwrap();
     std::thread::sleep(Duration::from_millis(120));
 }
 
-fn item_names(items: &[DirOrSong]) -> Vec<String> {
+pub(crate) fn item_names(items: &[DirOrSong]) -> Vec<String> {
     items
         .iter()
         .map(|i| match i {
@@ -103,16 +105,16 @@ fn item_names(items: &[DirOrSong]) -> Vec<String> {
         .collect()
 }
 
-struct CtxKit {
-    ctx: Ctx,
+pub(crate) struct CtxKit {
+    pub(crate) ctx: Ctx,
     /// backend thread events (`WorkDone` query results)
-    app_rx: Receiver<AppEvent>,
+    pub(crate) app_rx: Receiver<AppEvent>,
     /// UI-side events pushed through `ctx.app_event_sender` (modals, status)
-    ui_rx: Receiver<AppEvent>,
+    pub(crate) ui_rx: Receiver<AppEvent>,
     _handle: std::thread::JoinHandle<()>,
 }
 
-fn kit(fixture: Fixture) -> CtxKit {
+pub(crate) fn kit(fixture: Fixture) -> CtxKit {
     let app_event_channel = app_event_channel();
     let work_request_channel = work_request_channel();
     let client_request_channel = client_request_channel();

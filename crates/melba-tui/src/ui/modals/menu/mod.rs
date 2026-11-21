@@ -1,6 +1,6 @@
 // Derived from rmpc rmpc/src/ui/modals/menu/mod.rs @ 3f5bb1e5d47ad16caff0f43960a9319e0d209a58.
 // rmpc is BSD-3-Clause: (c) 2024 mierak and contributors; see licenses/LICENSE-rmpc.txt and PROVENANCE.md.
-// Adapted: dropped `create_rating_modal`, `create_save_modal`, `create_duplicate_songs_modal`, `create_delete_modal`, `delete_from_playlist_or_show_confirmation` (stickers/server playlists); `add_to_playlist_or_show_modal` re-added adapted to Apple Music library playlists (`library_playlists`/`create_playlist`/`add_to_playlist`, "New playlist..." entry, no duplicate check yet); `MpdClientExt::resolve_and_enqueue` -> `crate::backend::resolve_and_enqueue`, `Enqueue` -> `crate::model`.
+// Adapted: dropped `create_rating_modal`, `create_save_modal`, `create_duplicate_songs_modal`, `create_delete_modal`, `delete_from_playlist_or_show_confirmation` (stickers/server playlists); `add_to_playlist_or_show_modal` re-added adapted to Apple Music library playlists (`library_playlists`/`create_playlist`/`add_to_playlist`, "New playlist..." entry, duplicate check via `playlist_duplicates` + `duplicates_strategy`/`Ask` confirm modal); `MpdClientExt::resolve_and_enqueue` -> `crate::backend::resolve_and_enqueue`, `Enqueue` -> `crate::model`.
 
 use anyhow::Result;
 use input_section::InputSection;
@@ -14,6 +14,7 @@ use ratatui::{
 };
 
 use crate::{
+    QueryResult,
     backend::resolve_and_enqueue,
     config::{
         keys::actions::{AddOpts, CopyContent, CopyContents},
@@ -294,30 +295,194 @@ where
 
 const NEW_PLAYLIST_LABEL: &str = "New playlist…";
 
-/// Re-port of upstream `add_to_playlist_or_show_modal` adapted to Apple Music
-/// library playlists: pick a library playlist (select), or choose
-/// "New playlist…" which asks for a name (input) then creates it and adds.
-/// Duplicate checking is a later tranche, so all uris are added.
 /// Add `uris` to the library playlist named `name`, creating it when it does
-/// not exist (mirrors upstream's implicit create-on-add). Runs entirely on the
-/// backend thread so the UI never blocks.
-pub fn add_to_named_playlist(name: String, uris: Vec<String>, ctx: &Ctx) {
+/// not exist (mirrors upstream's implicit create-on-add). Duplicate handling
+/// follows `strategy` like upstream `add_to_playlist_or_show_modal`, but all
+/// backend work happens on the backend thread (`query` + `command`, never
+/// `query_sync`).
+pub fn add_to_named_playlist(
+    name: String,
+    uris: Vec<String>,
+    strategy: crate::config::keys::actions::DuplicateStrategy,
+    ctx: &Ctx,
+) {
+    add_to_playlist_checked(None, name, uris, strategy, ctx);
+}
+
+/// Core add-to-playlist flow for every `Save` path (picker, named playlist,
+/// current song). `playlist_id` is `None` when the target was given by name
+/// only; it is resolved (and created when missing) on the backend thread.
+fn add_to_playlist_checked(
+    playlist_id: Option<String>,
+    playlist_name: String,
+    uris: Vec<String>,
+    strategy: crate::config::keys::actions::DuplicateStrategy,
+    ctx: &Ctx,
+) {
+    use crate::config::keys::actions::DuplicateStrategy;
+
+    if matches!(strategy, DuplicateStrategy::Ask) {
+        // Duplicates must be known before the modal can be built, so this is
+        // a query answered on the UI side by `resolve_duplicate_check`.
+        let name = playlist_name.clone();
+        ctx.query()
+            .id(DUPLICATE_CHECK)
+            .replace_id(DUPLICATE_CHECK)
+            .query(move |client| {
+                let found = client
+                    .library_playlists()?
+                    .into_iter()
+                    .find(|p| p.name == name || Some(&p.id) == playlist_id.as_ref());
+                let (playlist_id, duplicates) = match found {
+                    Some(p) => (
+                        Some(p.id.clone()),
+                        client.playlist_duplicates(&p.id, &uris)?,
+                    ),
+                    None => (playlist_id.clone(), Vec::new()),
+                };
+                Ok(QueryResult::DuplicateCheck(Box::new(
+                    crate::backend::DuplicateCheck {
+                        playlist_id,
+                        playlist_name: name,
+                        uris,
+                        duplicates,
+                    },
+                )))
+            });
+        return;
+    }
+
     ctx.command(move |_, client| {
-        let id = match client
-            .library_playlists()?
-            .into_iter()
-            .find(|p| p.name == name)
-        {
-            Some(p) => p.id,
-            None => client.create_playlist(&name)?.id,
+        let playlist_id = match playlist_id {
+            Some(id) => id,
+            None => match client
+                .library_playlists()?
+                .into_iter()
+                .find(|p| p.name == playlist_name)
+            {
+                Some(p) => p.id,
+                None => client.create_playlist(&playlist_name)?.id,
+            },
         };
-        client.add_to_playlist(&id, &uris)?;
-        crate::status_info!("Added to playlist {name}");
+        let duplicates = client.playlist_duplicates(&playlist_id, &uris)?;
+        match strategy {
+            DuplicateStrategy::None if !duplicates.is_empty() => {
+                crate::status_warn!(
+                    "{} of {} songs are already in {playlist_name}; nothing added",
+                    duplicates.len(),
+                    uris.len()
+                );
+            }
+            DuplicateStrategy::NonDuplicate if !duplicates.is_empty() => {
+                let missing: Vec<String> = uris
+                    .iter()
+                    .filter(|u| !duplicates.contains(u))
+                    .cloned()
+                    .collect();
+                client.add_to_playlist(&playlist_id, &missing)?;
+                crate::status_info!("Added {} songs to playlist {playlist_name}", missing.len());
+            }
+            _ => {
+                client.add_to_playlist(&playlist_id, &uris)?;
+                crate::status_info!("Added {} songs to playlist {playlist_name}", uris.len());
+            }
+        }
         Ok(())
     });
 }
 
-pub fn add_to_playlist_or_show_modal(uris: Vec<String>, ctx: &Ctx) {
+/// UI side of the Ask duplicate check: add directly when nothing is
+/// duplicated, otherwise ask via a confirm modal ("Add all" /
+/// "Skip duplicates" / "Cancel").
+pub fn resolve_duplicate_check(check: crate::backend::DuplicateCheck, ctx: &Ctx) {
+    use crate::ui::modals::confirm_modal::{Action, ConfirmModal};
+
+    let crate::backend::DuplicateCheck {
+        playlist_id,
+        playlist_name,
+        uris,
+        duplicates,
+    } = check;
+
+    if duplicates.is_empty() {
+        let name = playlist_name.clone();
+        ctx.command(move |_, client| {
+            let playlist_id = match playlist_id {
+                Some(id) => id,
+                None => match client
+                    .library_playlists()?
+                    .into_iter()
+                    .find(|p| p.name == name)
+                {
+                    Some(p) => p.id,
+                    None => client.create_playlist(&name)?.id,
+                },
+            };
+            client.add_to_playlist(&playlist_id, &uris)?;
+            crate::status_info!("Added {} songs to playlist {name}", uris.len());
+            Ok(())
+        });
+        return;
+    }
+
+    let dup_count = duplicates.len();
+    let all_uris = uris.clone();
+    let skip_uris: Vec<String> = uris
+        .into_iter()
+        .filter(|u| !duplicates.contains(u))
+        .collect();
+    let id = playlist_id.clone().unwrap_or_default();
+    let name = playlist_name.clone();
+    let modal = ConfirmModal::builder()
+        .ctx(ctx)
+        .message(vec![format!(
+            "{dup_count} of {} songs are already in {playlist_name}",
+            all_uris.len()
+        )])
+        .action(Action::CustomButtons {
+            buttons: vec![
+                (
+                    "Add all",
+                    Box::new(move |ctx| {
+                        let id = id.clone();
+                        let uris = all_uris.clone();
+                        let name = name.clone();
+                        ctx.command(move |_, client| {
+                            client.add_to_playlist(&id, &uris)?;
+                            crate::status_info!("Added {} songs to playlist {name}", uris.len());
+                            Ok(())
+                        });
+                        Ok(())
+                    }),
+                ),
+                (
+                    "Skip duplicates",
+                    Box::new(move |ctx| {
+                        let id = playlist_id.clone().unwrap_or_default();
+                        let uris = skip_uris.clone();
+                        let name = playlist_name.clone();
+                        ctx.command(move |_, client| {
+                            client.add_to_playlist(&id, &uris)?;
+                            crate::status_info!("Added {} songs to playlist {name}", uris.len());
+                            Ok(())
+                        });
+                        Ok(())
+                    }),
+                ),
+                ("Cancel", Box::new(|_ctx| Ok(()))),
+            ],
+        })
+        .build();
+    crate::modal!(ctx, modal);
+}
+
+const DUPLICATE_CHECK: &str = "playlist_duplicate_check";
+
+pub fn add_to_playlist_or_show_modal(
+    uris: Vec<String>,
+    strategy: crate::config::keys::actions::DuplicateStrategy,
+    ctx: &Ctx,
+) {
     use crate::ui::modals::{input_modal::InputModal, select_modal::SelectModal};
 
     let playlists = match ctx.query_sync(|client| client.library_playlists()) {
@@ -352,6 +517,10 @@ pub fn add_to_playlist_or_show_modal(uris: Vec<String>, ctx: &Ctx) {
                             ctx.command(move |_, client| {
                                 let playlist = client.create_playlist(&name)?;
                                 client.add_to_playlist(&playlist.id, &uris)?;
+                                crate::status_info!(
+                                    "Added {} songs to playlist {name}",
+                                    uris.len()
+                                );
                                 Ok(())
                             });
                             Ok(())
@@ -365,12 +534,7 @@ pub fn add_to_playlist_or_show_modal(uris: Vec<String>, ctx: &Ctx) {
             };
             let playlist = playlist.clone();
             let uris = uris.clone();
-            let name = playlist.name.clone();
-            ctx.command(move |_, client| {
-                client.add_to_playlist(&playlist.id, &uris)?;
-                crate::status_info!("Added to playlist {name}");
-                Ok(())
-            });
+            add_to_playlist_checked(Some(playlist.id), playlist.name, uris, strategy, ctx);
             Ok(())
         })
         .build();

@@ -1,12 +1,13 @@
 // Derived from rmpc rmpc/src/ctx.rs @ 3f5bb1e5d47ad16caff0f43960a9319e0d209a58.
 // rmpc is BSD-3-Clause: (c) 2024 mierak and contributors; see licenses/LICENSE-rmpc.txt and PROVENANCE.md.
 // Adapted: `Client`/MPD APIs -> `&mut dyn crate::backend::Backend`;
+// Adapted: `favorites` map + generation counters added for optimistic favorite toggles; `refresh_favorites`/`merge_favorite_states`/`set_favorites_optimistic` are Melba-side.
 // stickers, partitions/outputs, local-lrc index and yt-dlp manager removed
 // (excluded scope). `ctx.command` closures keep the upstream
 // (Sender<AppEvent>, client) signature so ported call sites stay verbatim.
 use std::{
-    cell::Cell,
-    collections::HashSet,
+    cell::{Cell, RefCell},
+    collections::{HashMap, HashSet},
     ops::AddAssign,
     time::{Duration, Instant},
 };
@@ -17,7 +18,7 @@ use crossbeam::channel::{SendError, Sender, bounded};
 
 use crate::{
     AppEvent, BackendCommand, BackendQuery, BackendQuerySync, QueryResult, WorkRequest,
-    backend::Backend,
+    backend::{Backend, FAVORITES_UPDATE},
     config::{
         Config,
         tabs::{PaneType, TabName},
@@ -58,6 +59,18 @@ pub struct Ctx {
     pub(crate) input: InputManager,
     pub(crate) key_resolver: KeyResolver,
     pub(crate) cached_queue_time_total: Duration,
+    /// Known favorite state per song uri. Entries carry a generation so an
+    /// `is_favorite` answer issued before the user's optimistic toggle can
+    /// not overwrite it ("the interface is optimistic" -- Melba GUI rule).
+    pub(crate) favorites: RefCell<HashMap<String, FavoriteEntry>>,
+    pub(crate) favorites_generation: Cell<u64>,
+}
+
+/// One favorite-state entry in `Ctx::favorites`.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct FavoriteEntry {
+    favorite: bool,
+    generation: u64,
 }
 
 #[bon]
@@ -109,7 +122,103 @@ impl Ctx {
             input: InputManager::default(),
             key_resolver,
             cached_queue_time_total,
+            favorites: RefCell::new(HashMap::new()),
+            favorites_generation: Cell::new(0),
         })
+    }
+
+    /// Known favorite state for `uri`, if it was queried or toggled.
+    pub(crate) fn is_favorite(&self, uri: &str) -> Option<bool> {
+        self.favorites.borrow().get(uri).map(|e| e.favorite)
+    }
+
+    /// `SongProperty::Favorite` display text shared by every ctx-aware song
+    /// property path (header/property panes, queue table, browser rows):
+    /// the configured symbol when the uri is a known favorite, empty when
+    /// unknown or not favorite.
+    pub(crate) fn favorite_marker(&self, uri: &str, symbol: &str) -> String {
+        if self.is_favorite(uri) == Some(true) {
+            symbol.to_owned()
+        } else {
+            String::new()
+        }
+    }
+
+    fn next_favorites_generation(&self) -> u64 {
+        let generation = self.favorites_generation.get() + 1;
+        self.favorites_generation.replace(generation);
+        generation
+    }
+
+    /// Optimistically record `favorite` for `uris` (writes a fresh
+    /// generation so already-in-flight answers lose to it).
+    pub(crate) fn set_favorites_optimistic(&self, uris: &[String], favorite: bool) {
+        let generation = self.next_favorites_generation();
+        let mut favorites = self.favorites.borrow_mut();
+        for uri in uris {
+            favorites.insert(
+                uri.clone(),
+                FavoriteEntry {
+                    favorite,
+                    generation,
+                },
+            );
+        }
+    }
+
+    /// Ask the backend for the favorite state of `uris`. The answer merges
+    /// through `merge_favorite_states`.
+    pub(crate) fn request_favorite_states(&self, uris: Vec<String>) {
+        if uris.is_empty() {
+            return;
+        }
+        let generation = self.next_favorites_generation();
+        self.query().id(FAVORITES_UPDATE).query(move |client| {
+            Ok(QueryResult::FavoriteStates {
+                generation,
+                entries: client
+                    .is_favorite(&uris)?
+                    .into_iter()
+                    .zip(uris)
+                    .map(|(fav, uri)| (uri, fav))
+                    .collect(),
+            })
+        });
+    }
+
+    /// Merge an `is_favorite` answer; an answer issued before a newer
+    /// optimistic write (`generation` order) is dropped for those uris.
+    pub(crate) fn merge_favorite_states(&self, generation: u64, entries: Vec<(String, bool)>) {
+        // Later writes (optimistic toggles or new requests) must outrank any
+        // answer seen so far, so keep the counter at or above this merge.
+        if generation > self.favorites_generation.get() {
+            self.favorites_generation.replace(generation);
+        }
+        let mut favorites = self.favorites.borrow_mut();
+        for (uri, favorite) in entries {
+            match favorites.get(&uri) {
+                Some(entry) if entry.generation > generation => {}
+                _ => {
+                    favorites.insert(
+                        uri,
+                        FavoriteEntry {
+                            favorite,
+                            generation,
+                        },
+                    );
+                }
+            }
+        }
+    }
+
+    /// Favorite-state refresh after a Database event: re-ask for every uri
+    /// the map already knows plus the current queue.
+    pub(crate) fn refresh_favorites(&self) {
+        let mut uris: Vec<String> = self.favorites.borrow().keys().cloned().collect();
+        uris.extend(self.queue.iter().map(|s| s.file.clone()));
+        uris.sort();
+        uris.dedup();
+        self.request_favorite_states(uris);
     }
 
     /// Queue refresh path shared with the event loop: replaces the queue and

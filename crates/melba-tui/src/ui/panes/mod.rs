@@ -1,6 +1,7 @@
 // Derived from rmpc rmpc/src/ui/panes/mod.rs @ 3f5bb1e5d47ad16caff0f43960a9319e0d209a58.
 // rmpc is BSD-3-Clause: (c) 2024 mierak and contributors; see licenses/LICENSE-rmpc.txt and PROVENANCE.md.
 // Adapted: subset `Panes`/`PaneContainer` -- browser panes land in 4b (Artists/Albums via `tag_browser`, Playlists, Search, RecentlyPlayed); unported pane types resolve to `EmptyPane`, warned once; `MpdQueryResult` -> `QueryResult`; sticker properties resolve via `default`; Single/Consume/Partition/Crossfade/ActiveOutput(s) properties removed (no Apple Music equivalent); `Repeat` renders `RepeatMode`; `WidgetProperty::States` renders Repeat/Shuffle only.
+// Adapted: `Panes::Home` added (Melba-side pane); `SongProperty::Favorite` renders the configured symbol when the uri is a known favorite.
 use std::{
     collections::{HashMap, VecDeque},
     time::Duration,
@@ -56,6 +57,7 @@ use crate::{
 pub mod album_art;
 pub mod empty;
 pub mod header;
+pub mod home;
 pub mod lyrics;
 pub mod playlists;
 pub mod progress_bar;
@@ -70,6 +72,7 @@ pub mod volume;
 
 #[derive(Debug, Display, strum::EnumDiscriminants)]
 pub enum Panes<'pane_ref, 'pane> {
+    Home(&'pane_ref mut home::HomePane),
     Queue(&'pane_ref mut QueuePane),
     QueueHeader(&'pane_ref mut QueueHeaderPane),
     Artists(&'pane_ref mut TagBrowserPane),
@@ -94,6 +97,7 @@ impl<P: Pane + std::fmt::Debug> BoxedPane for P {}
 
 #[derive(Debug)]
 pub struct PaneContainer<'panes> {
+    pub home: home::HomePane,
     pub queue: QueuePane,
     pub queue_header: QueueHeaderPane,
     pub artists: TagBrowserPane,
@@ -113,6 +117,7 @@ pub struct PaneContainer<'panes> {
 impl<'panes> PaneContainer<'panes> {
     pub fn new(ctx: &Ctx) -> Result<Self> {
         Ok(Self {
+            home: home::HomePane::new(ctx),
             queue: QueuePane::new(ctx),
             queue_header: QueueHeaderPane::new(ctx),
             artists: TagBrowserPane::new(LibraryKind::Artists, PaneType::Artists, ctx),
@@ -158,6 +163,7 @@ impl<'panes> PaneContainer<'panes> {
         ctx: &Ctx,
     ) -> Result<Panes<'pane_ref, 'panes>> {
         match pane {
+            PaneType::Home => Ok(Panes::Home(&mut self.home)),
             PaneType::Queue => Ok(Panes::Queue(&mut self.queue)),
             PaneType::QueueHeader() => Ok(Panes::QueueHeader(&mut self.queue_header)),
             PaneType::Artists => Ok(Panes::Artists(&mut self.artists)),
@@ -210,6 +216,7 @@ impl<'panes> PaneContainer<'panes> {
 macro_rules! pane_call {
     ($screen:ident, $fn:ident($($param:expr),+)) => {
         match &mut $screen {
+            Panes::Home(s) => s.$fn($($param),+),
             Panes::Queue(s) => s.$fn($($param),+),
             Panes::QueueHeader(s) => s.$fn($($param),+),
             Panes::Artists(s) => s.$fn($($param),+),
@@ -304,6 +311,9 @@ impl Property<SongProperty> {
             // Stickers are excluded scope (no MPD sticker backend); resolve
             // via the property's `default` chain like a missing tag.
             PropertyKindOrText::Sticker(_key) => self.default(song, tag_separator, strategy, ctx),
+            PropertyKindOrText::Property(SongProperty::Favorite(symbol)) => song
+                .map(|song| ctx.favorite_marker(&song.file, symbol))
+                .or_else(|| self.default(song, tag_separator, strategy, ctx)),
             PropertyKindOrText::Property(property) => {
                 if let Some(song) = song {
                     song.format(property, tag_separator, strategy).map_or_else(
@@ -407,6 +417,13 @@ impl Property<PropertyKind> {
             // missing tag.
             PropertyKindOrText::Sticker(_key) => {
                 self.default_as_span(song, ctx, tag_separator, strategy)
+            }
+            PropertyKindOrText::Property(PropertyKind::Song(SongProperty::Favorite(symbol))) => {
+                song.map(|song| {
+                    let text = ctx.favorite_marker(&song.file, symbol);
+                    Either::Left(Span::styled(text, style))
+                })
+                .or_else(|| self.default_as_span(song, ctx, tag_separator, strategy))
             }
             PropertyKindOrText::Property(PropertyKind::Song(property)) => {
                 if let Some(song) = song {

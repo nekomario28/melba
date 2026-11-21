@@ -1,6 +1,7 @@
 // Derived from rmpc rmpc/src/ui/mod.rs @ 3f5bb1e5d47ad16caff0f43960a9319e0d209a58.
 // rmpc is BSD-3-Clause: (c) 2024 mierak and contributors; see licenses/LICENSE-rmpc.txt and PROVENANCE.md.
 // Adapted: `rmpc_mpd` -> `crate::model`/`crate::backend`; actions with no
+// Adapted: `PaneType::Home` pane routing added; `UiEvent::Database` refreshes `ctx.favorites`.
 // Apple Music equivalent are removed from the runtime enums (config files
 // warn+drop them at load); `ToggleRepeat` cycles `RepeatMode` via
 // `set_repeat` (`Cmd::SetLoop(0/1/2)`); `Save{current}` adds the current song
@@ -463,16 +464,25 @@ impl<'ui> Ui<'ui> {
             && let Some(current) = ctx.current_song()
         {
             match kind {
-                SaveKind::Playlist { name, .. } => {
+                SaveKind::Playlist {
+                    name,
+                    duplicates_strategy,
+                    ..
+                } => {
                     crate::ui::modals::menu::add_to_named_playlist(
                         name.clone(),
                         vec![current.file.clone()],
+                        *duplicates_strategy,
                         ctx,
                     );
                 }
-                SaveKind::Modal { .. } => {
+                SaveKind::Modal {
+                    duplicates_strategy,
+                    ..
+                } => {
                     crate::ui::modals::menu::add_to_playlist_or_show_modal(
                         vec![current.file.clone()],
+                        *duplicates_strategy,
                         ctx,
                     );
                 }
@@ -626,9 +636,15 @@ impl<'ui> Ui<'ui> {
         match event {
             UiEvent::Database => {
                 ctx.input.clear_all_buffers();
+                ctx.refresh_favorites();
                 crate::status_warn!(
                     "The music database has been updated. Some parts of the UI may have been reinitialized to prevent inconsistent behaviours."
                 );
+            }
+            UiEvent::SongChanged => {
+                if let Some(song) = ctx.current_song() {
+                    ctx.request_favorite_states(vec![song.file.clone()]);
+                }
             }
             UiEvent::ConfigChanged => {
                 // Call on_hide for all panes in the current tab and current
@@ -687,6 +703,7 @@ impl<'ui> Ui<'ui> {
                 || self.layout.panes_iter().any(|pane| pane.pane == *pane_type);
 
             match self.panes.get_mut(pane_type, ctx)? {
+                Panes::Home(p) => p.on_event(&mut event, visible, ctx),
                 Panes::Queue(p) => p.on_event(&mut event, visible, ctx),
                 Panes::QueueHeader(p) => p.on_event(&mut event, visible, ctx),
                 Panes::Artists(p) | Panes::Albums(p) => p.on_event(&mut event, visible, ctx),
@@ -721,14 +738,34 @@ impl<'ui> Ui<'ui> {
         mut data: crate::backend::QueryResult,
         ctx: &mut Ctx,
     ) -> Result<()> {
-        match pane {
-            Some(pane_type) => {
+        // Favorites: any pane that loads songs gets their favorite state
+        // merged into `ctx.favorites` (async; never blocks the UI thread).
+        {
+            let uris: Vec<String> = match &data {
+                crate::backend::QueryResult::SongsList { data, .. }
+                | crate::backend::QueryResult::RecentlyPlayedList(data) => {
+                    data.iter().map(|s| s.file.clone()).collect()
+                }
+                crate::backend::QueryResult::SearchList(results) => {
+                    results.songs.iter().map(|s| s.file.clone()).collect()
+                }
+                crate::backend::QueryResult::ArtistPage { top_songs, .. } => {
+                    top_songs.iter().map(|s| s.file.clone()).collect()
+                }
+                _ => Vec::new(),
+            };
+            ctx.request_favorite_states(uris);
+        }
+
+        if let Some(pane_type) = pane {
+            {
                 let visible =
                     self.tabs.get(&ctx.active_tab).is_some_and(|tab| {
                         tab.panes.panes_iter().any(|pane| pane.pane == pane_type)
                     }) || self.layout.panes_iter().any(|pane| pane.pane == pane_type);
 
                 match self.panes.get_mut(&pane_type, ctx)? {
+                    Panes::Home(p) => p.on_query_finished(id, data, visible, ctx),
                     Panes::Queue(p) => p.on_query_finished(id, data, visible, ctx),
                     Panes::QueueHeader(p) => p.on_query_finished(id, data, visible, ctx),
                     Panes::Artists(p) | Panes::Albums(p) => {
@@ -750,12 +787,17 @@ impl<'ui> Ui<'ui> {
                     Panes::Empty(_) => Ok(()),
                 }?;
             }
-            None => {
-                // Upstream routes unclaimed query results to all open modals;
-                // the Outputs/Decoders modal ids do not exist in melba-tui.
-                for modal in &mut self.modals {
-                    modal.on_query_finished(id, &mut data, ctx)?;
-                }
+        } else {
+            if let crate::backend::QueryResult::DuplicateCheck(check) = data {
+                // Ask-strategy duplicate check resolved: ask (or add
+                // directly when nothing is duplicated).
+                crate::ui::modals::menu::resolve_duplicate_check(*check, ctx);
+                return Ok(());
+            }
+            // Upstream routes unclaimed query results to all open modals;
+            // the Outputs/Decoders modal ids do not exist in melba-tui.
+            for modal in &mut self.modals {
+                modal.on_query_finished(id, &mut data, ctx)?;
             }
         }
 

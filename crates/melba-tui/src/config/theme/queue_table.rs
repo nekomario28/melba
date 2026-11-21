@@ -1,4 +1,5 @@
 // Derived from rmpc rmpc/src/config/theme/queue_table.rs @ 3f5bb1e5d47ad16caff0f43960a9319e0d209a58.
+// Adapted: a narrow `Favorite` heart column is prepended to the default queue table.
 // rmpc is BSD-3-Clause: (c) 2024 mierak and contributors; see licenses/LICENSE-rmpc.txt and PROVENANCE.md.
 use std::num::{ParseFloatError, ParseIntError};
 
@@ -96,6 +97,25 @@ pub(crate) struct QueueTableColumnsFile(pub Vec<SongTableColumnFile>);
 impl Default for QueueTableColumnsFile {
     fn default() -> Self {
         QueueTableColumnsFile(vec![
+            SongTableColumnFile {
+                prop: PropertyFile {
+                    kind: PropertyKindFileOrText::Property(SongPropertyFile::Favorite {
+                        symbol: None,
+                    }),
+                    default: None,
+                    style: None,
+                },
+                label: None,
+                label_prop: Some(PropertyFile {
+                    kind: PropertyKindFileOrText::Text(String::new()),
+                    default: None,
+                    style: None,
+                }),
+                width_percent: None,
+                width: Some("3".to_string()),
+                alignment: None,
+                scroll_speed: None,
+            },
             SongTableColumnFile {
                 prop: PropertyFile {
                     kind: PropertyKindFileOrText::Property(SongPropertyFile::Artist),

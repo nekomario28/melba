@@ -1,6 +1,7 @@
 // Derived from rmpc rmpc/src/ui/panes/search/mod.rs @ 3f5bb1e5d47ad16caff0f43960a9319e0d209a58.
 // rmpc is BSD-3-Clause: (c) 2024 mierak and contributors; see licenses/LICENSE-rmpc.txt and PROVENANCE.md.
 // Adapted: MPD find/search -> Apple Music search. The multi-field filter form
+// Adapted: catalog-scope artist rows drill into the catalog artist page (`Top songs`/`Albums` groups via `artist_top_songs`/`artist_albums`); library-scope artists keep the 4b library-albums behavior; `Save` paths carry `duplicates_strategy`.
 // becomes one query input + Catalog/Library scope + Songs/Albums/Artists/
 // Playlists kind selector (`Backend::search`); sticker rating/liked filters,
 // custom query, external commands and server playlists removed. Non-song
@@ -32,7 +33,7 @@ use crate::{
         theme::properties::{Property, SongProperty},
     },
     ctx::Ctx,
-    model::{AlbumSummary, ArtistSummary, Enqueue, PlaylistSummary, SearchKind, Song},
+    model::{AlbumSummary, ArtistSummary, Enqueue, PlaylistSummary, SearchKind, SearchScope, Song},
     shared::{
         clipboard::Clipboard,
         keys::ActionEvent,
@@ -63,6 +64,9 @@ pub enum SearchItem {
     Album(AlbumSummary),
     Artist(ArtistSummary),
     Playlist(PlaylistSummary),
+    /// Non-interactive group label used inside the catalog artist page
+    /// ("Top songs", "Albums").
+    Section(String),
 }
 
 impl SearchItem {
@@ -78,6 +82,7 @@ impl SearchItem {
             },
             SearchItem::Artist(artist) => artist.name.clone(),
             SearchItem::Playlist(playlist) => playlist.name.clone(),
+            SearchItem::Section(label) => label.clone(),
         }
     }
 
@@ -87,6 +92,7 @@ impl SearchItem {
             SearchItem::Album(_) => "Album",
             SearchItem::Artist(_) => "Artist",
             SearchItem::Playlist(_) => "Playlist",
+            SearchItem::Section(_) => "",
         }
     }
 }
@@ -98,6 +104,7 @@ impl DirStackItem for SearchItem {
             SearchItem::Album(album) => &album.id,
             SearchItem::Artist(artist) => &artist.id,
             SearchItem::Playlist(playlist) => &playlist.id,
+            SearchItem::Section(label) => label.as_str(),
         }
     }
 
@@ -137,6 +144,7 @@ impl DirStackItem for SearchItem {
                 group.push(ListItem::new(format!("Name: {}", playlist.name)));
                 vec![group]
             }
+            SearchItem::Section(_) => Vec::new(),
         }
     }
 
@@ -210,6 +218,9 @@ pub struct SearchPane {
     phase: Phase,
     songs_dir: Dir<SearchItem, ListState>,
     column_areas: EnumMap<BrowserArea, Rect>,
+    /// Scope of the last executed search; decides whether an artist drill
+    /// shows the catalog artist page (Catalog) or library albums (Library).
+    last_scope: SearchScope,
 }
 
 impl SearchPane {
@@ -238,6 +249,7 @@ impl SearchPane {
             songs_dir: Dir::default(),
             inputs,
             column_areas: EnumMap::default(),
+            last_scope: SearchScope::Library,
         }
     }
 
@@ -295,6 +307,7 @@ impl SearchPane {
                 SearchItem::Playlist(playlist) => result.push(Enqueue::Playlist {
                     id: playlist.id.clone(),
                 }),
+                SearchItem::Section(_) => {}
             }
         }
 
@@ -368,6 +381,7 @@ impl SearchPane {
             return;
         }
 
+        self.last_scope = scope;
         ctx.query()
             .id(SEARCH)
             .replace_id(SEARCH)
@@ -379,14 +393,33 @@ impl SearchPane {
             });
     }
 
-    /// Drill into the selected non-song result: fetch its songs and replace
-    /// the results list.
+    /// Drill into the selected non-song result. Catalog-scope artists show
+    /// the catalog artist page ("Top songs" + "Albums" groups); every other
+    /// item fetches its songs and replaces the results list.
     fn drill_into(&mut self, item: &SearchItem, ctx: &Ctx) {
+        if let SearchItem::Artist(artist) = item
+            && self.last_scope == SearchScope::Catalog
+        {
+            let id = artist.id.clone();
+            ctx.query()
+                .id(DRILL)
+                .replace_id(DRILL)
+                .target(PaneType::Search)
+                .query(move |client| {
+                    Ok(QueryResult::ArtistPage {
+                        top_songs: client.artist_top_songs(&id)?,
+                        albums: client.artist_albums(&id)?,
+                        path: None,
+                    })
+                });
+            return;
+        }
+
         let (id, kind) = match item {
             SearchItem::Album(album) => (album.id.clone(), SearchKind::Albums),
             SearchItem::Artist(artist) => (artist.id.clone(), SearchKind::Artists),
             SearchItem::Playlist(playlist) => (playlist.id.clone(), SearchKind::Playlists),
-            SearchItem::Song(_) => return,
+            SearchItem::Song(_) | SearchItem::Section(_) => return,
         };
 
         ctx.query()
@@ -716,7 +749,12 @@ impl SearchPane {
                     event.abandon();
                 }
                 CommonAction::Save {
-                    kind: SaveKind::Playlist { name, all, .. },
+                    kind:
+                        SaveKind::Playlist {
+                            name,
+                            all,
+                            duplicates_strategy,
+                        },
                     current: false,
                 } => {
                     let song_uris = self.song_uris(all);
@@ -725,10 +763,14 @@ impl SearchPane {
                         return Ok(());
                     }
 
-                    add_to_named_playlist(name.clone(), song_uris, ctx);
+                    add_to_named_playlist(name.clone(), song_uris, duplicates_strategy, ctx);
                 }
                 CommonAction::Save {
-                    kind: SaveKind::Modal { all, .. },
+                    kind:
+                        SaveKind::Modal {
+                            all,
+                            duplicates_strategy,
+                        },
                     current: false,
                 } => {
                     let song_uris = self.song_uris(all);
@@ -737,7 +779,7 @@ impl SearchPane {
                         return Ok(());
                     }
 
-                    add_to_playlist_or_show_modal(song_uris, ctx);
+                    add_to_playlist_or_show_modal(song_uris, duplicates_strategy, ctx);
                 }
                 CommonAction::DeleteFromPlaylist { .. } => {
                     // Search results are not inside a playlist.
@@ -794,7 +836,11 @@ impl SearchPane {
 
                         let song_uris = self.song_uris(true);
                         section.add_item("Add all to playlist", move |ctx| {
-                            add_to_playlist_or_show_modal(song_uris, ctx);
+                            add_to_playlist_or_show_modal(
+                                song_uris,
+                                crate::config::keys::actions::DuplicateStrategy::default(),
+                                ctx,
+                            );
                             Ok(())
                         });
                     }
@@ -805,7 +851,11 @@ impl SearchPane {
                 let song_uris = self.song_uris(false);
                 if !song_uris.is_empty() {
                     section.add_item("Add to playlist", move |ctx| {
-                        add_to_playlist_or_show_modal(song_uris, ctx);
+                        add_to_playlist_or_show_modal(
+                            song_uris,
+                            crate::config::keys::actions::DuplicateStrategy::default(),
+                            ctx,
+                        );
                         Ok(())
                     });
                 }
@@ -996,6 +1046,19 @@ impl Pane for SearchPane {
             }
             (DRILL, QueryResult::SongsList { data, .. }) => {
                 self.songs_dir = Dir::new(data.into_iter().map(SearchItem::Song).collect());
+                ctx.render()?;
+            }
+            (
+                DRILL,
+                QueryResult::ArtistPage {
+                    top_songs, albums, ..
+                },
+            ) => {
+                let mut items = vec![SearchItem::Section("Top songs".to_owned())];
+                items.extend(top_songs.into_iter().map(SearchItem::Song));
+                items.push(SearchItem::Section("Albums".to_owned()));
+                items.extend(albums.into_iter().map(SearchItem::Album));
+                self.songs_dir = Dir::new(items);
                 ctx.render()?;
             }
             _ => {}

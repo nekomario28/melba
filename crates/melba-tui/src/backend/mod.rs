@@ -121,6 +121,29 @@ pub trait Backend {
     /// Listening history, most recent first (`RecentlyPlayed`).
     fn recently_played(&mut self, limit: usize) -> Result<Vec<Song>>;
 
+    // --- home / catalog reads (Apple Music sections rmpc lacks) ---
+
+    /// Library songs the user favorited/loved (`SavedTracks`).
+    fn liked_songs(&mut self) -> Result<Vec<Song>>;
+    /// Catalog "Made for you" playlists (`MadeForYou`). Their ids are
+    /// accepted by `playlist_songs` like library playlist ids.
+    fn made_for_you(&mut self) -> Result<Vec<PlaylistSummary>>;
+    /// The user's top songs (`TopTracks`).
+    fn top_songs(&mut self) -> Result<Vec<Song>>;
+    /// The user's top artists (`TopArtists`); may include catalog artists
+    /// that are not in the library.
+    fn top_artists(&mut self) -> Result<Vec<ArtistSummary>>;
+    /// Catalog recommendations (`Recommendations`).
+    fn recommendations(&mut self) -> Result<Vec<Song>>;
+    /// Catalog artist page, top-songs group (`ArtistTopTracks`).
+    fn artist_top_songs(&mut self, artist_id: &str) -> Result<Vec<Song>>;
+    /// Catalog artist page, albums group (`ArtistAlbums`, catalog).
+    fn artist_albums(&mut self, artist_id: &str) -> Result<Vec<AlbumSummary>>;
+
+    /// Which of `uris` are already present in the playlist
+    /// (`CheckPlaylistDuplicates`); order of the input is preserved.
+    fn playlist_duplicates(&mut self, playlist_id: &str, uris: &[String]) -> Result<Vec<String>>;
+
     /// Upstream `MpdClientExt::delete_multiple` adapted: executes each
     /// `Delete` against library playlists.
     fn delete_multiple(&mut self, items: Vec<Delete>) -> Result<()> {
@@ -216,6 +239,12 @@ pub trait Backend {
                             .find(|a| &a.id == id)
                             .map_or_else(|| Ok(Vec::new()), |a| self.library_artist_albums(a))
                     });
+                    // Catalog artists (e.g. from Home "Your top artists")
+                    // resolve through the catalog artist page instead.
+                    let albums = match albums {
+                        Ok(albums) if albums.is_empty() => self.artist_albums(id),
+                        other => other,
+                    };
                     match albums {
                         Ok(albums) => albums
                             .iter()
@@ -293,11 +322,38 @@ pub enum QueryResult {
         path: Option<crate::ui::dirstack::Path>,
     },
     RecentlyPlayedList(Vec<Song>),
+    /// Catalog artist page groups: top songs + catalog albums (`ArtistTopTracks`
+    /// + `ArtistAlbums` fetched in one query).
+    ArtistPage {
+        top_songs: Vec<Song>,
+        albums: Vec<AlbumSummary>,
+        path: Option<crate::ui::dirstack::Path>,
+    },
     SearchList(Box<SearchResults>),
     CurrentSong(Option<Song>),
+    /// Async `is_favorite` answers merged into `ctx.favorites`; `gen`
+    /// orders answers against optimistic writes (see `Ctx::favorites`).
+    FavoriteStates {
+        generation: u64,
+        entries: Vec<(String, bool)>,
+    },
+    /// `playlist_duplicates` answer consumed by the Ask-strategy confirm
+    /// modal (see `menu::add_to_playlist_checked`).
+    DuplicateCheck(Box<DuplicateCheck>),
     Lyrics(Option<crate::model::Lyrics>),
     AlbumArt(Option<Vec<u8>>),
     Any(Box<dyn std::any::Any + Send + Sync>),
+}
+
+/// Result of a `playlist_duplicates` check, delivered to the UI so it can
+/// decide between adding and asking (`DuplicateStrategy::Ask`). `playlist_id`
+/// is `None` when the target playlist does not exist yet and must be created.
+#[derive(Debug)]
+pub struct DuplicateCheck {
+    pub playlist_id: Option<String>,
+    pub playlist_name: String,
+    pub uris: Vec<String>,
+    pub duplicates: Vec<String>,
 }
 
 /// Payload of `QueryResult::Status` (boxed to keep the enum small). Melba-side
@@ -454,6 +510,9 @@ pub(crate) fn resolve_and_enqueue(
 /// `shared/mpd_query.rs`); sticker/outputs/external-command ids have no Melba
 /// equivalent and are omitted.
 pub const GLOBAL_STATUS_UPDATE: &str = "global_status_update";
+/// Id of the ctx-level `is_favorite` queries (target `None`, merged into
+/// `ctx.favorites` in the event loop).
+pub const FAVORITES_UPDATE: &str = "favorites_update";
 pub const GLOBAL_VOLUME_UPDATE: &str = "global_volume_update";
 pub const GLOBAL_QUEUE_UPDATE: &str = "global_queue_update";
 

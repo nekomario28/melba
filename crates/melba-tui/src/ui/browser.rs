@@ -1,6 +1,7 @@
 // Derived from rmpc rmpc/src/ui/browser.rs @ 3f5bb1e5d47ad16caff0f43960a9319e0d209a58.
 // rmpc is BSD-3-Clause: (c) 2024 mierak and contributors; see licenses/LICENSE-rmpc.txt and PROVENANCE.md.
 // Adapted: sticker/rating actions replaced by ToggleFavorite; server-playlist save/delete replaced by library playlists (`add_to_named_playlist`/`add_to_playlist_or_show_modal`/`delete_from_playlist`); ExternalCommand, `MpdDelete` positions and `Enqueue::File/Find` removed (`Enqueue::Song/Album/Playlist`, `Delete`); `Client` -> `dyn Backend`, `MpdQueryResult` -> `QueryResult`.
+// Adapted: `ToggleFavorite` now updates `ctx.favorites` optimistically (no UI-thread `is_favorite`); `Save` paths pass `duplicates_strategy` through to the playlist-duplicate check.
 use std::collections::HashMap;
 
 use anyhow::Result;
@@ -706,24 +707,19 @@ where
                 if uris.is_empty() {
                     status_warn!("No songs to favorite");
                 } else {
-                    let query_uris = uris.clone();
-                    match ctx.query_sync(move |client| client.is_favorite(&query_uris)) {
-                        Ok(flags) => {
-                            let favorite = !flags.iter().all(|flag| *flag);
-                            ctx.command(move |_, client| {
-                                client.set_favorite(&uris, favorite)?;
-                                if favorite {
-                                    status_info!("Added to Favorites");
-                                } else {
-                                    status_info!("Removed from Favorites");
-                                }
-                                Ok(())
-                            });
+                    // Optimistic heart: decide from cached `ctx.favorites`,
+                    // record intent now, backend catches up (no UI blocking).
+                    let favorite = uris.iter().any(|u| ctx.is_favorite(u) != Some(true));
+                    ctx.set_favorites_optimistic(&uris, favorite);
+                    ctx.command(move |_, client| {
+                        client.set_favorite(&uris, favorite)?;
+                        if favorite {
+                            status_info!("Added to Favorites");
+                        } else {
+                            status_info!("Removed from Favorites");
                         }
-                        Err(err) => {
-                            crate::status_error!("Failed to query favorites: {err}");
-                        }
-                    }
+                        Ok(())
+                    });
                 }
             }
             CommonAction::Save {
@@ -733,7 +729,12 @@ where
                 event.abandon();
             }
             CommonAction::Save {
-                kind: SaveKind::Playlist { name, all, .. },
+                kind:
+                    SaveKind::Playlist {
+                        name,
+                        all,
+                        duplicates_strategy,
+                    },
                 current: false,
             } => {
                 let list_songs = self.list_songs_in_items(all);
@@ -746,10 +747,14 @@ where
                     return Ok(());
                 }
 
-                add_to_named_playlist(name.clone(), all_songs, ctx);
+                add_to_named_playlist(name.clone(), all_songs, duplicates_strategy, ctx);
             }
             CommonAction::Save {
-                kind: SaveKind::Modal { all, .. },
+                kind:
+                    SaveKind::Modal {
+                        all,
+                        duplicates_strategy,
+                    },
                 current: false,
             } => {
                 let list_songs = self.list_songs_in_items(all);
@@ -762,7 +767,7 @@ where
                     return Ok(());
                 }
 
-                add_to_playlist_or_show_modal(song_paths, ctx);
+                add_to_playlist_or_show_modal(song_paths, duplicates_strategy, ctx);
             }
             CommonAction::DeleteFromPlaylist {
                 kind:
@@ -933,7 +938,11 @@ where
                         Ok(items.into_iter().map(|s| s.file).collect())
                     })?;
 
-                    add_to_playlist_or_show_modal(uris, ctx);
+                    add_to_playlist_or_show_modal(
+                        uris,
+                        crate::config::keys::actions::DuplicateStrategy::default(),
+                        ctx,
+                    );
                     Ok(())
                 });
 

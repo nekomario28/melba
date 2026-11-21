@@ -107,8 +107,8 @@ Local commits, unpublished until the slice-2 gates below all pass.
 | 3b | 2.2 | landed `2fb498c` | interaction shell: modals (confirm/info/input/select/keybinds/info_list/menu), queue pane, full `Ui`, `core/event_loop`, Melba-side backend thread, interactive `main.rs`, TestBackend snapshots, PTY smoke, ledger guard |
 | 4a | 2.3 | landed `08980b1` | Apple Music alignment of what has landed: drop MPD-only surface, remap favorite/playlist/repeat to Apple Music semantics, Apple-Music-shaped `Backend` + fixture (see capability matrix) |
 | 4b | 2.3 | landed `58324b1` | browser widget + `ui/browser`; Artists and Albums (library) via tag browser, Playlists (library: open, play, remove songs, delete), Search (one query, catalog or library scope, kind filter), Recently Played (Apple history, not stickers); one coherent invented fixture library |
-| 4c | 2.3 | landed (this commit) | Lyrics (Melba-side synced-lyrics type, no `shared/lrc`), album art + image facade (kitty/sixel/iterm2/block, no ueberzug) + Melba-side image worker |
-| 4d | 2.3 | next | Apple Music features rmpc lacks (matrix "add" rows): favorite state in song lists, add/remove library, Made for You / recommendations, artist page (top songs + albums), add-to-playlist duplicate check |
+| 4c | 2.3 | landed `bd2432c` | Lyrics (Melba-side synced-lyrics type, no `shared/lrc`), album art + image facade (kitty/sixel/iterm2/block, no ueberzug) + Melba-side image worker |
+| 4d | 2.3 | landed (this commit) | Apple Music features rmpc lacks: Favorite column/property for song lists, Home pane mirroring the GUI home (Liked Songs, Made for You, Recently Played, Your Top Songs, Your Top Artists, Recommended for You), catalog artist page (top songs + albums) from Search, add-to-playlist duplicate check through the upstream `duplicates_strategy` |
 | — | 3 | after slice 2 | `Melbad` backend over D-Bus/MPRIS |
 | — | 4 | after 3 | MusicKit read boundary |
 | — | 5 | last | audit, notices, evidence, release inclusion |
@@ -137,7 +137,9 @@ API field or enum name alone is not a capability (`crates/melba/AGENTS.md`).
 | Album art | MPD readpicture/albumart | remap to Apple artwork URLs | `mk.artwork_bytes` |
 | Outputs, decoders, partitions, DB update/rescan, add-random, downloads, yt-dlp, external commands | modals/actions | remove | no Apple Music equivalent; external commands also a #103 security exclusion |
 | Related artists | (none) | do not add | worker answers an empty list |
-| Made for You, recommendations, top songs/artists, artist page, add/remove library | (none in rmpc) | add in 4d | `MadeForYou`, `Recommendations`, `TopTracks`, `TopArtists`, `Artist*`, `SetSaved` |
+| Made for You, recommendations, top songs/artists, liked songs, artist page | (none in rmpc) | add in 4d (Home pane mirrors `crates/melba/src/ui/home.rs` sections) | `MadeForYou`, `Recommendations`, `TopTracks`, `TopArtists`, `SavedTracks`, `ArtistTopTracks`, `ArtistAlbums` |
+| Add/remove library without love | (none) | not separate: Melba's heart is library add + love in one (`mk.rs` save/unsave), so Favorite covers it | `SetSaved` |
+| Playlist duplicate check | `duplicates_strategy` | remap to Apple check before add | `CheckPlaylistDuplicates` |
 
 Removed surface stays out of default keybinds, keybind help, menus,
 headers, theme defaults and pane types. rmpc config files that still name a

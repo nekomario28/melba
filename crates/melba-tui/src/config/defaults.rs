@@ -2,6 +2,7 @@
 // rmpc is BSD-3-Clause: (c) 2024 mierak and contributors; see licenses/LICENSE-rmpc.txt and PROVENANCE.md.
 // Adapted: the `[zxcv]` flag block drops Consume/Single (no Apple Music
 // equivalent) and RepeatV2 gains a `one_label` (`RepeatMode::One`).
+// Adapted: `artist_and_album` header component gains a `Favorite` heart marker (empty when the song is not a known favorite).
 #![allow(clippy::unnecessary_wraps)]
 
 use std::collections::HashMap;
@@ -213,6 +214,15 @@ pub fn components() -> HashMap<String, PaneOrSplitFile> {
                 align: Alignment::Center,
                 scroll_speed: 1,
                 content: vec![
+                    PropertyFile {
+                        kind: PropertyKindFileOrText::Property(PropertyKindFile::Song(
+                            SongPropertyFile::Favorite {
+                                symbol: Some("\u{2665} ".to_string()),
+                            },
+                        )),
+                        style: None,
+                        default: None,
+                    },
                     PropertyFile {
                         kind: PropertyKindFileOrText::Property(PropertyKindFile::Song(
                             SongPropertyFile::Artist,

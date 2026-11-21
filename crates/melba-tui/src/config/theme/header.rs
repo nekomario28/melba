@@ -1,4 +1,5 @@
 // Derived from rmpc rmpc/src/config/theme/header.rs @ 3f5bb1e5d47ad16caff0f43960a9319e0d209a58.
+// Adapted: `Favorite` heart marker added to the default center current-song line.
 // rmpc is BSD-3-Clause: (c) 2024 mierak and contributors; see licenses/LICENSE-rmpc.txt and PROVENANCE.md.
 use anyhow::Result;
 use itertools::Itertools;
@@ -166,6 +167,15 @@ impl Default for HeaderConfigFile {
                         },
                     ],
                     center: vec![
+                        PropertyFile {
+                            kind: PropertyKindFileOrText::Property(PropertyKindFile::Song(
+                                SongPropertyFile::Favorite {
+                                    symbol: Some("♥ ".to_string()),
+                                },
+                            )),
+                            default: None,
+                            style: None,
+                        },
                         PropertyFile {
                             kind: PropertyKindFileOrText::Property(PropertyKindFile::Song(
                                 SongPropertyFile::Artist,

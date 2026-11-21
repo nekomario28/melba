@@ -1,6 +1,7 @@
 // Derived from rmpc rmpc/src/core/event_loop.rs @ 3f5bb1e5d47ad16caff0f43960a9319e0d209a58.
 // rmpc is BSD-3-Clause: (c) 2024 mierak and contributors; see licenses/LICENSE-rmpc.txt and PROVENANCE.md.
 // Adapted: `crate::model`/`crate::backend` replace `rmpc_mpd` (IdleEvent -> BackendEvent,
+// Adapted: queue updates and song changes also request `is_favorite` states into `ctx.favorites`; `BackendEvent::Database` refreshes them.
 // MpdQueryResult -> QueryResult); removed tmux hooks, on_song_change/on_exit/on_resize
 // external commands, lyrics watcher/index, yt-dlp, album art, IPC/remote and sticker
 // fetch branches; `ClientRequest` -> `BackendRequest` via `ctx.query()`.
@@ -16,8 +17,8 @@ use ratatui::{Terminal, layout::Rect, prelude::Backend as RatatuiBackend};
 use crate::{
     AppEvent,
     backend::{
-        GLOBAL_QUEUE_UPDATE, GLOBAL_STATUS_UPDATE, GLOBAL_VOLUME_UPDATE, QueryResult,
-        run_status_update,
+        FAVORITES_UPDATE, GLOBAL_QUEUE_UPDATE, GLOBAL_STATUS_UPDATE, GLOBAL_VOLUME_UPDATE,
+        QueryResult, run_status_update,
     },
     config::Config,
     ctx::Ctx,
@@ -414,7 +415,21 @@ fn main_task<B: RatatuiBackend + std::io::Write>(
                         (GLOBAL_VOLUME_UPDATE, None, QueryResult::Any(_)) => {
                             render_wanted = true;
                         }
+                        (
+                            FAVORITES_UPDATE,
+                            None,
+                            QueryResult::FavoriteStates {
+                                generation,
+                                entries,
+                            },
+                        ) => {
+                            ctx.merge_favorite_states(generation, entries);
+                            render_wanted = true;
+                        }
                         (GLOBAL_QUEUE_UPDATE, None, QueryResult::Queue(queue)) => {
+                            ctx.request_favorite_states(
+                                queue.iter().map(|s| s.file.clone()).collect(),
+                            );
                             ctx.set_queue(queue);
                             render_wanted = true;
                             log::debug!(len = ctx.queue.len(); "Queue updated");

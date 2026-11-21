@@ -1,6 +1,7 @@
 // Derived from rmpc rmpc/src/ui/song_ext.rs @ 3f5bb1e5d47ad16caff0f43960a9319e0d209a58.
 // rmpc is BSD-3-Clause: (c) 2024 mierak and contributors; see licenses/LICENSE-rmpc.txt and PROVENANCE.md.
 // Adapted: `rmpc_mpd` -> `crate::model`, `mpd_query::PreviewGroup` -> `crate::backend::PreviewGroup`; sticker preview/as_line/matches paths resolve via `default` (no sticker backend).
+// Adapted: `File`/`Filename`/`Last Modified` rows removed from `to_preview` [Info] (MPD path concepts); `Added` kept (Apple library date added). `SongProperty::Favorite` renders the configured symbol from `ctx.favorites`.
 use std::{borrow::Cow, cmp::Ordering, collections::VecDeque};
 
 use crate::model::Song;
@@ -165,26 +166,6 @@ impl SongExt for Song {
 
         let mut info_group = PreviewGroup::new(Some(" --- [Info]"), Some(group_style));
 
-        let file = Line::from(vec![
-            start_of_line_spacer.clone(),
-            Span::styled("File", key_style),
-            separator.clone(),
-            Span::from(self.file.clone()),
-        ]);
-        info_group.push(file.into());
-
-        if let Some(file_name) = self.file_name() {
-            info_group.push(
-                Line::from(vec![
-                    start_of_line_spacer.clone(),
-                    Span::styled("Filename", key_style),
-                    separator.clone(),
-                    Span::from(file_name.into_owned()),
-                ])
-                .into(),
-            );
-        }
-
         if let Some(title) = self.metadata.get("title") {
             title.for_each(|item| {
                 info_group.push(
@@ -237,16 +218,6 @@ impl SongExt for Song {
                 .into(),
             );
         }
-
-        info_group.push(
-            Line::from(vec![
-                start_of_line_spacer.clone(),
-                Span::styled("Last Modified", key_style),
-                separator.clone(),
-                Span::from(self.last_modified.to_string()),
-            ])
-            .into(),
-        );
 
         if let Some(added) = &self.added {
             info_group.push(
@@ -356,6 +327,9 @@ impl SongExt for Song {
             SongProperty::Channels() => self.channels().map(|v| Cow::Owned(v.to_string())),
             SongProperty::Added() => self.added.map(|d| Cow::Owned(d.to_string())),
             SongProperty::LastModified() => Some(Cow::Owned(self.last_modified.to_string())),
+            // Favorite state lives in `ctx.favorites`; `Property` intercepts
+            // this variant before calling `format`.
+            SongProperty::Favorite(_) => None,
         }
     }
 
@@ -434,6 +408,10 @@ impl SongExt for Song {
                 .default
                 .as_ref()
                 .and_then(|format| self.as_line(format.as_ref(), tag_separator, strategy, ctx)),
+            PropertyKindOrText::Property(SongProperty::Favorite(symbol)) => {
+                let text = ctx.favorite_marker(&self.file, symbol);
+                Some(Line::styled(text, style))
+            }
             PropertyKindOrText::Property(property) => {
                 self.format(property, tag_separator, strategy).map_or_else(
                     || self.default_as_line(format, tag_separator, strategy, ctx),
