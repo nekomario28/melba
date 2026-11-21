@@ -1,0 +1,135 @@
+# melba-tui — rmpc-derived terminal frontend
+
+Issue: [#103](https://github.com/nekomario28/melba/issues/103).
+Upstream: `mierak/rmpc` @ `3f5bb1e5d47ad16caff0f43960a9319e0d209a58` (BSD-3-Clause).
+The file-by-file triage is the issue's inventory comment (R 61 / A 67 / X 182 /
+H 7 / N 1 of 318 tree files). This plan is the build contract for it; it does
+not re-decide the inventory, it sequences it.
+
+## Goal
+
+An optional, independent terminal frontend binary `melba-tui` that preserves
+rmpc's Ratatui presentation and interactions where sound, driven entirely by
+Melba: playback/queue via `melbad` (D-Bus/MPRIS), catalog/library via Melba's
+MusicKit integration. No MPD backend, no second media-service owner, no change
+to the egui app or `melbad` audio paths.
+
+## Crate boundary
+
+`crates/melba-tui/` is a standalone package with its own `[workspace]` table
+and `Cargo.lock`, mirroring `crates/melba` — the daemon workspace
+(`melbad`, `melba-cdm`, `melba-auth`) is untouched.
+
+```
+crates/melba-tui/
+  Cargo.toml           # package melba-tui, own workspace
+  LICENSE              # MIT text + "Portions ported from rmpc (BSD-3-Clause)"
+  licenses/rmpc-LICENSE  # verbatim upstream BSD-3 (the N file)
+  PROVENANCE.md        # per-file port ledger: upstream path@sha -> local path
+  src/
+    main.rs            # entry, terminal bootstrap, --fixture mode
+    model.rs           # Song, Status, State, Playlist, QueuePosition, ...
+    backend/mod.rs     # trait Backend + BackendClient { Fixture, Melbad(later) }
+    backend/fixture.rs # synthetic fixture backend (slice 2)
+    ctx.rs             # adapted Ctx: config, status, queue, channels, keys
+    config/            # ported rmpc config/theme/keys/tab system (R + A)
+    core/              # event_loop, work, scheduler, input, config_watcher
+    shared/            # events, keys, utils, terminal, image protocols
+    ui/                # mod (subset Panes), panes, modals, widgets, dirstack
+```
+
+### Backend boundary (the A adaptation)
+
+rmpc couples panes to `rmpc_mpd::client::Client` through `ctx.query()` /
+`ctx.command()` callbacks and the `MpdQueryResult` enum. melba-tui keeps those
+call shapes and replaces the target:
+
+- `trait Backend` — the synchronous client the client-request thread owns:
+  `status()`, `queue()`, `current_song()`, transport ops, and the data reads
+  panes need. `Fixture` implements it from synthetic data (slice 2); `Melbad`
+  implements it over D-Bus/MPRIS + `melbad`'s own IPC (slice 3).
+- `MpdQuery`/`MpdCommand`/`MpdQueryResult`/`MpdQuerySync` become
+  `BackendQuery`/`BackendCommand`/`QueryResult`/`BackendQuerySync` whose
+  callbacks take `&mut dyn Backend`.
+- `IdleEvent` (MPD server push) becomes `BackendEvent` — `Fixture` emits a
+  synthetic ticker; `Melbad` maps D-Bus property signals (slice 3).
+- `Song`/`Status`/`State` move to `model.rs` with the same field shapes panes
+  read (`metadata` map, `duration`, `file`→track id/uri, `state`, `volume`,
+  `elapsed`/`duration`, queue position) so ported render code stays near-verbatim.
+
+### Excluded on import (per inventory, restated so the port has one doc)
+
+MPD transport/auth/db/partition/mount/output/decoder/sticker code, `rmpc-mpd`,
+`rmpc-shared`, `rmpcd` + Lua, `yt-dlp`, remote IPC socket (`shared/ipc/*`),
+local lyrics engine (`shared/lrc/*` — Melba owns lyrics; the lyrics *pane* is
+kept, backed by Melba later), MPD CLI verbs, `assets/default.jpg`,
+`assets/preview.png` (image rights unverified — synthetic art only),
+`ui/image/ueberzug.rs`, cava config/pane, logs pane (H — upstream diagnostics
+pane tied to its own log plumbing; may return later).
+
+## Slices
+
+1. **(done in issue)** Inventory + triage + license gates.
+2. **`melba-tui` on synthetic fixtures.** No `melbad` dependency; the fixture
+   backend owns all state so panes render, keys work, modals pop, and the
+   terminal restores — all verifiable headless. Staged:
+   - 2.1 — crate + notices + ported leaf infra (shared utils, terminal,
+     scheduler, input, theme types) + model/backend/ctx/events/config;
+     compiles, unit-tested where upstream ships tests in the ported files.
+   - 2.2 — UI shell: header, progress bar, volume, queue, tabs, empty pane,
+     property, queue header, modals (confirm/info/input/select/keybinds +
+     menu), widgets, dirstack, tab screen, adapted `ui/mod`; `melba-tui
+     --fixture` runs an interactive demo; TestBackend snapshots pin the layout.
+   - 2.3 — remaining panes on fixtures: album art (synthetic image, all
+     protocols), browser (three-column), search, playlists, tag browser,
+     recently played, lyrics; album-art facade minus ueberzug.
+3. **`Melbad` backend.** D-Bus transport/queue/status, event → signal mapping,
+   connect/lost-connection/reconnect flows, `melbad`-not-running state,
+   honest verdict display. Does not own a second bus name or player.
+4. **MusicKit reads.** Search/library/playlist/lyrics where Melba's API
+   actually supports the operation — a shared read-only boundary, factored
+   out of the GUI only where warranted.
+5. **Audit + release.** packaging/licenses.py third graph + BSD/MIT-tabs
+   notices in the bundle, `about.toml` policy pass on the final dep graph,
+   synthetic-data screenshots, PTY/restore/resize/leak/resource evidence,
+   gates rerun; only then any packaging/release inclusion.
+
+## License and provenance mechanics (every code PR)
+
+- Every ported file keeps a header line naming its upstream path and the pin
+  SHA; `licenses/rmpc-LICENSE` is verbatim BSD-3-Clause (mierak, 2024).
+- `ui/widgets/tabs.rs` additionally carries its upstream MIT header
+  (Florian Dehau 2016–2022, Ratatui Developers 2023) — it is a fork of
+  Ratatui's Tabs.
+- `PROVENANCE.md` is the ledger; CI can diff it against `git ls-files` under
+  `crates/melba-tui/src` so an unledgered port cannot slip in.
+- New third-party crates get reviewed against `packaging/licenses/about.toml`
+  policy (BSD/MIT/Apache/Unicode family only — rmpc's own tree is MIT-heavy
+  anyway). No git dep, no new source outside crates.io without approval.
+- Nothing rmpc-derived is committed before these mechanics are in the same
+  changeset; release-artifact inclusion additionally waits on the third
+  `licenses.py` graph regenerating real bundles.
+
+## Slice-2 verification gates
+
+- `cargo build -p melba-tui` (its own lock), `cargo fmt --check`, `cargo
+  clippy` clean at the crate's lint level, `cargo test`.
+- Ported upstream unit tests still run where they exist in imported files
+  (trie, duration_format, geometry, key parsing, sort modes...).
+- Headless snapshot tests: render the fixture shell on ratatui `TestBackend`,
+  compare to committed expected buffers (synthetic data only).
+- PTY smoke: spawn `melba-tui --fixture`, drive a few keys, assert alternate
+  screen + exit restores the terminal; small-terminal render doesn't panic.
+- No network access in slice 2: fixture backend must not open sockets
+  (assert in test).
+- Existing daemon/GUI gates unaffected — `ci/check.sh` stays green.
+
+## Honest-scope notes
+
+- Slice 2 proves presentation + interaction only. `SHARED`/`BITPERFECT`
+  verdicts, real album art, lyrics content and queue mutations wait for
+  slices 3–4 and get labeled evidence then.
+- The queue pane is the largest single port (1.4k lines, deep MPD coupling):
+  MPD-only affordances (stickers, server playlist save/load, add-random,
+  DB-wide add) are adapted out now and re-added only where Melba supports an
+  equivalent.
