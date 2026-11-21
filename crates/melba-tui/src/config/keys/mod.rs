@@ -157,7 +157,6 @@ impl Default for KeyConfigFile {
             (s().cr(),                            Q::Play),
             (s().char('C'),                       Q::JumpToCurrent),
             (s().char('L'),                       Q::SelectAlbum()),
-            (s().char('X'),                       Q::Shuffle),
         ]);
 
         #[cfg(debug_assertions)]
@@ -214,7 +213,11 @@ impl TryFrom<KeyConfigFile> for KeyConfig {
                 queue: value
                     .queue
                     .into_iter()
-                    .map(|(k, v)| -> anyhow::Result<_> { Ok((k, v.try_into()?)) })
+                    .filter_map(|(k, v)| {
+                        v.convert()
+                            .map(|a: Option<QueueActions>| a.map(|a| (k, a)))
+                            .transpose()
+                    })
                     .collect::<anyhow::Result<_>>()?,
             })
         } else {
@@ -235,7 +238,11 @@ impl TryFrom<KeyConfigFile> for KeyConfig {
             let queue: HashMap<KeySequence, QueueActions> = value
                 .queue
                 .into_iter()
-                .map(|(k, v)| -> anyhow::Result<_> { Ok((k, v.try_into()?)) })
+                .filter_map(|(k, v)| {
+                    v.convert()
+                        .map(|a: Option<QueueActions>| a.map(|a| (k, a)))
+                        .transpose()
+                })
                 .collect::<anyhow::Result<_>>()?;
             #[cfg(debug_assertions)]
             let logs: HashMap<KeySequence, LogsActions> =

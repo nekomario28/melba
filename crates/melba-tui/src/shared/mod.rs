@@ -2,7 +2,6 @@
 // args, ipc, lrc, mpd_client_ext, mpd_query (re-created as crate::backend
 // types), ytdlp; added: env, paths, version, events reimplementation).
 pub mod album_art;
-pub mod args;
 pub mod clipboard;
 pub mod cmp;
 pub mod config_read;

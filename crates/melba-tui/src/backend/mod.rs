@@ -169,7 +169,6 @@ pub trait Backend {
     fn add_to_queue(&mut self, file: &str, position: Option<QueuePosition>) -> Result<()>;
     fn play_next(&mut self, file: &str) -> Result<()>;
     fn clear_queue(&mut self) -> Result<()>;
-    fn shuffle_queue(&mut self) -> Result<()>;
 
     /// Play a queue entry by position, tolerating a stale index the way
     /// upstream `play_position_safe` does (backend raced queue edits).

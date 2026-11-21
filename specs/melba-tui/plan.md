@@ -86,9 +86,12 @@ pane tied to its own log plumbing; may return later).
 3. **`Melbad` backend.** D-Bus transport/queue/status, event → signal mapping,
    connect/lost-connection/reconnect flows, `melbad`-not-running state,
    honest verdict display. Does not own a second bus name or player.
-4. **MusicKit reads.** Search/library/playlist/lyrics where Melba's API
-   actually supports the operation — a shared read-only boundary, factored
-   out of the GUI only where warranted.
+4. **Apple Music data.** Search/library/playlist/favorites/lyrics/artwork
+   where Melba's API actually supports the operation. The GUI is not
+   changed and nothing is factored out of it (directive 2026-11-21: the TUI
+   is independent of the GUI; only the backend is shared). melba-tui has its
+   own MusicKit client; what it shares with the GUI is `melbad` and the
+   on-disk session `melbad` owns (see "Slice 4 decisions").
 5. **Audit + release.** packaging/licenses.py third graph (registered and
    regenerating real bundles as of tranche 1; `about.toml` policy passes on
    the melba-tui graph as measured). The melba-tui bundle is generated and
@@ -111,9 +114,10 @@ Local commits, unpublished until the slice-2 gates below all pass.
 | 4b | 2.3 | landed `58324b1` | browser widget + `ui/browser`; Artists and Albums (library) via tag browser, Playlists (library: open, play, remove songs, delete), Search (one query, catalog or library scope, kind filter), Recently Played (Apple history, not stickers); one coherent invented fixture library |
 | 4c | 2.3 | landed `bd2432c` | Lyrics (Melba-side synced-lyrics type, no `shared/lrc`), album art + image facade (kitty/sixel/iterm2/block, no ueberzug) + Melba-side image worker |
 | 4d | 2.3 | landed `c5197bc` | Apple Music features rmpc lacks: Favorite column/property for song lists, Home pane mirroring the GUI home (Liked Songs, Made for You, Recently Played, Your Top Songs, Your Top Artists, Recommended for You), catalog artist page (top songs + albums) from Search, add-to-playlist duplicate check through the upstream `duplicates_strategy` |
-| S3a | 3 | landed | `Melbad` backend: playback/queue/status over `org.mpris.MediaPlayer2.melba`, connection states, quality/verdict property; tests against a fake service on a private bus |
-| S3b | 3 | landed | evidence against a real `melbad serve` from this tree on a private bus (private PipeWire with only a null sink, temp HOME/XDG, generated WAV files, `unshare -rn`; ignored test `melbad_e2e`); default backend becomes `melbad` |
-| — | 4 | after 3 | MusicKit read boundary |
+| S3a | 3 | landed `dc96130` | `Melbad` backend: playback/queue/status over `org.mpris.MediaPlayer2.melba`, connection states, quality/verdict property; tests against a fake service on a private bus |
+| S3b | 3 | landed `dc96130` | evidence against a real `melbad serve` from this tree on a private bus (private PipeWire with only a null sink, temp HOME/XDG, generated WAV files, `unshare -rn`; ignored test `melbad_e2e`); default backend becomes `melbad` |
+| S4a | 4 | in progress | remove operations Apple Music does not have instead of warning about them: queue Shuffle (`X`), `config`/`theme` CLI stubs, unused external-command parser `shared/args.rs` |
+| S4b | 4 | next | catalog lane + melba-tui's own MusicKit client; every Apple Music read/write in the `Backend` trait answered for real; `Unavailable` removed |
 | — | 5 | last | audit, notices, evidence, release inclusion |
 
 ### Apple Music capability matrix (directive 2026-11-21)
@@ -136,7 +140,7 @@ API field or enum name alone is not a capability (`crates/melba/AGENTS.md`).
 | Search | MPD find/search | remap to catalog + library search | `Search` |
 | Rating / like / stickers | numeric rating, like stickers | remap to one Favorite toggle (library add + love, as the GUI heart does) | `SetSaved`, `Contains`, `FavoritesPlaylist` |
 | Recently played | sticker play counts | remap to Apple history | `RecentlyPlayed` |
-| Lyrics | local .lrc | remap to Apple synced lyrics with LRCLIB fallback | `mk.lyrics`, `crates/melba/src/lyrics.rs` |
+| Lyrics | local .lrc | remap to Apple synced lyrics (TTML) | `mk.lyrics`; the LRCLIB code in `crates/melba/src/lyrics.rs` has no caller in the GUI, so it is not a Melba capability |
 | Album art | MPD readpicture/albumart | remap to Apple artwork URLs | `mk.artwork_bytes` |
 | Outputs, decoders, partitions, DB update/rescan, add-random, downloads, yt-dlp, external commands | modals/actions | remove | no Apple Music equivalent; external commands also a #103 security exclusion |
 | Related artists | (none) | do not add | worker answers an empty list |
@@ -215,6 +219,68 @@ never starts or stops `melbad`, and changes nothing in the daemon.
 - Quality: the GUI's `StreamQuality::label` text plus `sink · verdict`,
   shown only when a label exists; the daemon's verdict word is shown as-is,
   never upgraded.
+
+### Slice 4 decisions (2026-11-21)
+
+Directives: the GUI is not changed and the TUI does not depend on it; the
+backend (`melbad` and the session it owns) is shared. Operations Apple Music
+does not have are removed, never kept as an action that only warns.
+
+- Removal (S4a): queue Shuffle `X` (Apple Music has shuffle mode, kept, but
+  no reorder-the-queue operation), the `config`/`theme` CLI stubs, and the
+  unused external-command parser. Old rmpc configs naming a removed action
+  still load with one config warning, as in 4a.
+- Own client: `src/musickit/` is Melba-side code (no rmpc provenance) on
+  `ureq` 3, the daemon's HTTP client (`src/musickit.rs`), so the TUI stays
+  synchronous and adds no async runtime. Endpoints, hosts, headers and JSON
+  mapping follow what Melba already sends (`crates/melba/src/mk.rs`,
+  `daemon_worker.rs` `catalog_answer`, `recent`): catalog GETs on
+  `api.music.apple.com`, lyrics on `amp-api-edge`, `/v1/me` reads on
+  `api.music.apple.com`, `/v1/me` writes on `amp-api-edge`, `Origin:
+  https://music.apple.com`, storefront `MELBA_STORE` (default `jp`), proxy
+  from the environment. Favorite write = `mk.rs` `save`/`unsave` exactly:
+  library add per kind (a single song is also rated 1, with the rating
+  envelope); unsave clears the song rating, then deletes the library copy
+  found through the catalog `/library` relationship. Read = `contains`
+  (`inLibrary` or rating 1).
+- Session files are shared, ownership is not. The music-user-token
+  (`$XDG_CONFIG_HOME/melba/music-user-token`) is read-only to melba-tui: it is
+  never written, deleted (the GUI deletes it on a 401; the TUI does not),
+  logged or shown. Sign-in stays `melbad auth open`. The developer-token
+  cache (`$XDG_CACHE_HOME/melba/dev-token`) is a shared cache: reused while
+  its JWT `exp` is more than 5 minutes away, otherwise refetched from the
+  storefront page the way `mk.rs` does and replaced atomically; a 401 on a
+  catalog GET refetches once. No `MELBA_MUSIC_USER_TOKEN_CMD` (external
+  command, #103 exclusion).
+- Signed out or expired: catalog reads (search, artist page, catalog albums
+  and playlists, artwork) still work on the developer token; `/v1/me` reads,
+  writes and lyrics fail with one "sign in with `melbad auth open`" warning
+  per session (later ones at debug level), reset when a `/v1/me` call
+  succeeds. No empty lists that would read as "you have none".
+- Song identity is the daemon's: catalog songs are `stream:<id>` (library
+  songs use `playParams.reportingId`, then `catalogId`, as `mk::song`), so a
+  row goes to `MelbaEnqueue` unchanged. Library ids pick library endpoints
+  (`l.` album tracks, `r.` artist albums, `p.` playlists); others use the
+  catalog. Lists follow `next` (only `/v1/...` paths) up to 50 pages.
+- Endpoints the GUI does not call but Apple Music offers and the TUI
+  already has a surface for: library search (`/v1/me/library/search`) and a
+  library artist's albums (`/v1/me/library/artists/{id}/albums`). Kept only
+  if a live read confirms the web token is accepted; otherwise removed per
+  the directive.
+- Catalog lane: Apple Music requests take hundreds of milliseconds, and the
+  backend thread also carries transport. A second backend thread serves
+  queries and commands marked `Lane::Catalog` (pure Apple Music reads and
+  writes); queue mutations stay on the player lane even when they resolve
+  catalog items first, so daemon edits keep one order. The catalog-lane
+  backend refuses player operations (a routing bug, not a user state).
+  Fixture serves both lanes from shared state so every UI test exercises
+  the routing.
+- Artwork: `file://` from the daemon cover cache as before; `https` artwork
+  fetched without tokens, 8 MiB cap, `{w}x{h}` filled, as `mk.artwork_bytes`.
+- Evidence: unit tests on synthetic JSON (invented names) and a loopback
+  HTTP fake that records method, host, path, query, headers and body; a
+  live smoke against the real account is read-only (GETs), prints counts
+  only, and never runs a write.
 
 ## License and provenance mechanics (every code PR)
 

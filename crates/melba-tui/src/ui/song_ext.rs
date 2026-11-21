@@ -2,7 +2,7 @@
 // rmpc is BSD-3-Clause: (c) 2024 mierak and contributors; see licenses/LICENSE-rmpc.txt and PROVENANCE.md.
 // Adapted: `rmpc_mpd` -> `crate::model`, `mpd_query::PreviewGroup` -> `crate::backend::PreviewGroup`; sticker preview/as_line/matches paths resolve via `default` (no sticker backend).
 // Adapted: `File`/`Filename`/`Last Modified` rows removed from `to_preview` [Info] (MPD path concepts); `Added` kept (Apple library date added). `SongProperty::Favorite` renders the configured symbol from `ctx.favorites`.
-use std::{borrow::Cow, cmp::Ordering, collections::VecDeque};
+use std::{borrow::Cow, collections::VecDeque};
 
 use crate::model::Song;
 use itertools::Itertools;
@@ -15,86 +15,15 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::{
     backend::PreviewGroup,
-    config::{
-        sort_mode::{SortMode, SortOptions},
-        theme::{
-            SymbolsConfig, TagResolutionStrategy,
-            properties::{Property, PropertyKindOrText, SongProperty, Transform},
-        },
+    config::theme::{
+        SymbolsConfig, TagResolutionStrategy,
+        properties::{Property, PropertyKindOrText, SongProperty, Transform},
     },
     ctx::Ctx,
     shared::ext::{duration::DurationExt as _, span::SpanExt},
-    ui::dir_or_song::CmpByProp,
 };
 
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) struct SongCustomSort<'a, 'opts> {
-    song: &'a Song,
-    opts: &'opts SortOptions,
-}
-
-impl Ord for SongCustomSort<'_, '_> {
-    fn cmp(&self, other: &Self) -> Ordering {
-        match &self.opts.mode {
-            SortMode::Format(items) => {
-                let ignore_the = self.opts.ignore_leading_the;
-                let mut a_is_leading = true;
-                let mut b_is_leading = true;
-
-                for prop in items {
-                    let result = CmpByProp::song_cmp(
-                        self.song,
-                        other.song,
-                        prop,
-                        self.opts.fold_case,
-                        a_is_leading && ignore_the,
-                        b_is_leading && ignore_the,
-                    );
-
-                    // The property was not empty so we should no longer ignore
-                    // leading "the"
-                    if !result.first_empty {
-                        a_is_leading = false;
-                    }
-                    if !result.second_empty {
-                        b_is_leading = false;
-                    }
-
-                    if result.ordering != Ordering::Equal {
-                        return if self.opts.reverse {
-                            result.ordering.reverse()
-                        } else {
-                            result.ordering
-                        };
-                    }
-                }
-
-                Ordering::Equal
-            }
-            SortMode::ModifiedTime => {
-                let result = self.song.last_modified.cmp(&other.song.last_modified);
-                if self.opts.reverse {
-                    result.reverse()
-                } else {
-                    result
-                }
-            }
-        }
-    }
-}
-
-impl PartialOrd for SongCustomSort<'_, '_> {
-    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
 pub(crate) trait SongExt {
-    fn with_custom_sort<'song, 'opts>(
-        &'song self,
-        opts: &'opts SortOptions,
-    ) -> SongCustomSort<'song, 'opts>;
-
     fn to_preview(&self, key_style: Style, group_style: Style, ctx: &Ctx) -> Vec<PreviewGroup>;
 
     fn file_name(&self) -> Option<Cow<'_, str>>;
@@ -153,13 +82,6 @@ pub(crate) trait SongExt {
 }
 
 impl SongExt for Song {
-    fn with_custom_sort<'song, 'opts>(
-        &'song self,
-        opts: &'opts SortOptions,
-    ) -> SongCustomSort<'song, 'opts> {
-        SongCustomSort { song: self, opts }
-    }
-
     fn to_preview(&self, key_style: Style, group_style: Style, ctx: &Ctx) -> Vec<PreviewGroup> {
         let separator = Span::from(": ");
         let start_of_line_spacer = Span::from(" ");

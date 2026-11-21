@@ -317,52 +317,32 @@ pub enum QueueActions {
     DeleteAll,
     Play,
     JumpToCurrent,
-    Shuffle,
-    Unused,
     SelectAlbum,
-    SortByColumn(usize),
-    Sort { kind: Sort },
 }
 
-impl TryFrom<QueueActionsFile> for QueueActions {
-    type Error = anyhow::Error;
-
-    fn try_from(value: QueueActionsFile) -> Result<Self, Self::Error> {
-        match value {
-            QueueActionsFile::Delete => Ok(QueueActions::Delete),
-            QueueActionsFile::DeleteAll => Ok(QueueActions::DeleteAll),
-            QueueActionsFile::Play => Ok(QueueActions::Play),
-            QueueActionsFile::Save => Ok(QueueActions::Unused),
-            QueueActionsFile::AddToPlaylist => Ok(QueueActions::Unused),
-            QueueActionsFile::ShowInfo => Ok(QueueActions::Unused),
-            QueueActionsFile::JumpToCurrent => Ok(QueueActions::JumpToCurrent),
-            QueueActionsFile::SelectAlbum() => Ok(QueueActions::SelectAlbum),
-            QueueActionsFile::Shuffle => Ok(QueueActions::Shuffle),
-            QueueActionsFile::SortByColumn(idx) => {
-                let idx = idx.checked_sub(1);
-                let idx = idx.ok_or_else(|| {
-                    anyhow::anyhow!("Column index for SortByColumn must be 1 or higher")
-                })?;
-
-                Ok(QueueActions::SortByColumn(idx))
-            }
-            QueueActionsFile::Sort { kind } => {
-                let kind = match kind {
-                    SortFile::Modal(items) => {
-                        let items = items
-                            .into_iter()
-                            .map(|(label, item)| -> anyhow::Result<_> {
-                                Ok((label, item.try_into()?))
-                            })
-                            .try_collect()?;
-                        Sort::Modal(items)
-                    }
-                    SortFile::Tags(content) => Sort::Tags(content.try_into()?),
-                };
-
-                Ok(QueueActions::Sort { kind })
-            }
+impl QueueActionsFile {
+    /// Converts a file-side action to its runtime form. `Ok(None)` for
+    /// actions with no Apple Music equivalent; the dropped name is recorded
+    /// in `crate::config::warnings` for a load-time warning.
+    pub(crate) fn convert(self) -> anyhow::Result<Option<QueueActions>> {
+        fn removed<T>(name: &'static str) -> Option<T> {
+            crate::config::warnings::removed("action", name);
+            None
         }
+
+        Ok(Some(match self {
+            QueueActionsFile::Delete => QueueActions::Delete,
+            QueueActionsFile::DeleteAll => QueueActions::DeleteAll,
+            QueueActionsFile::Play => QueueActions::Play,
+            QueueActionsFile::Save => return Ok(removed("Save")),
+            QueueActionsFile::AddToPlaylist => return Ok(removed("AddToPlaylist")),
+            QueueActionsFile::ShowInfo => return Ok(removed("ShowInfo")),
+            QueueActionsFile::JumpToCurrent => QueueActions::JumpToCurrent,
+            QueueActionsFile::SelectAlbum() => QueueActions::SelectAlbum,
+            QueueActionsFile::Shuffle => return Ok(removed("Shuffle")),
+            QueueActionsFile::SortByColumn(_) => return Ok(removed("SortByColumn")),
+            QueueActionsFile::Sort { .. } => return Ok(removed("Sort")),
+        }))
     }
 }
 
@@ -372,21 +352,10 @@ impl ToDescription for QueueActions {
             QueueActions::Delete => "Remove song under cursor from the queue".into(),
             QueueActions::DeleteAll => "Clear current queue".into(),
             QueueActions::Play => "Play song under cursor".into(),
-            QueueActions::Unused => "unused".into(),
             QueueActions::JumpToCurrent => {
                 "Moves the cursor in Queue table to the currently playing song".into()
             }
             QueueActions::SelectAlbum => "Marks songs of album around selected song".into(),
-            QueueActions::Shuffle => "Shuffles the current queue".into(),
-            QueueActions::SortByColumn(idx) => {
-                format!("Sort the queue by the {idx}. column").into()
-            }
-            QueueActions::Sort { kind } => match kind {
-                Sort::Modal(opts) => format!("Open sort modal with {} options", opts.len()).into(),
-                Sort::Tags(opts) => {
-                    format!("Sort the queue by [{}]", opts.tags.iter().join(", ")).into()
-                }
-            },
         }
     }
 }
@@ -822,34 +791,10 @@ pub struct SortOptsFile {
     tags: Vec<SongPropertyFile>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SortOpts {
-    pub descending: bool,
-    pub tags: Vec<SongProperty>,
-}
-
-impl TryFrom<SortOptsFile> for SortOpts {
-    type Error = anyhow::Error;
-
-    fn try_from(value: SortOptsFile) -> Result<Self, Self::Error> {
-        let content = value.tags.into_iter().map(|prop| prop.into()).collect();
-        Ok(SortOpts {
-            descending: value.descending,
-            tags: content,
-        })
-    }
-}
-
 #[derive(Debug, serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq)]
 pub enum SortFile {
     Modal(#[serde(default)] Vec<(String, SortOptsFile)>),
     Tags(SortOptsFile),
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Sort {
-    Modal(Vec<(String, SortOpts)>),
-    Tags(SortOpts),
 }
 
 impl Default for CopyContentsKindFile {

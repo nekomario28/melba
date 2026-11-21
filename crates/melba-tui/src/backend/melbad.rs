@@ -1006,9 +1006,4 @@ impl Backend for Melbad {
         }
         Ok(())
     }
-
-    /// Reshuffling existing rows has no daemon verb.
-    fn shuffle_queue(&mut self) -> Result<()> {
-        Err(Unavailable("queue shuffle").into())
-    }
 }

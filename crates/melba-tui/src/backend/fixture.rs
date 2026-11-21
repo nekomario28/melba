@@ -1094,14 +1094,6 @@ impl Backend for Fixture {
         Ok(())
     }
 
-    fn shuffle_queue(&mut self) -> Result<()> {
-        // Deterministic fixture: rotate by one instead of real randomness.
-        self.queue.rotate_left(1);
-        self.emit(crate::model::BackendEvent::Playlist);
-        self.bump();
-        Ok(())
-    }
-
     fn playlist_songs(&mut self, playlist_id: &str) -> Result<Vec<Song>> {
         let uris = self
             .playlists

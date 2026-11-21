@@ -68,22 +68,40 @@ fn removed_config_names_load_with_warnings() {
                 "r": ToggleFavorite,
                 "x": Rate(kind: Modal(values: [], custom: true, like: true)),
             },
-            queue: {},
+            queue: {
+                "X": Shuffle,
+                "S": Save,
+                "T": SortByColumn(2),
+                "o": Sort(kind: Tags((descending: false, tags: [Artist]))),
+                "<CR>": Play,
+            },
         )"#,
     )
     .unwrap();
     let keys: KeyConfig = file.try_into().unwrap();
 
     let names: Vec<String> = warnings::take();
-    for name in ["Update", "AddRandom", "ToggleConsume", "Partition", "Rate"] {
+    for name in [
+        "Update",
+        "AddRandom",
+        "ToggleConsume",
+        "Partition",
+        "Rate",
+        "Shuffle",
+        "Save",
+        "SortByColumn",
+        "Sort",
+    ] {
         assert!(
             names.iter().any(|w| w.contains(name)),
             "expected a warning naming {name}, got {names:?}"
         );
     }
-    // `z`/`r` survive; the removed bindings are absent.
+    // `z`/`r` survive; the removed bindings are absent. Only <cr> remains
+    // of the three queue binds — Apple Music has no reorder-the-queue op.
     assert_eq!(keys.global.len(), 1);
     assert_eq!(keys.navigation.len(), 1);
+    assert_eq!(keys.queue.len(), 1);
 
     // Removed status property -> dropped with a warning.
     warnings::take();

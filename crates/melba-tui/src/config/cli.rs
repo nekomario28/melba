@@ -1,7 +1,7 @@
 // Derived from rmpc rmpc/src/config/cli.rs @ 3f5bb1e5d47ad16caff0f43960a9319e0d209a58.
 // rmpc is BSD-3-Clause: (c) 2024 mierak and contributors; see licenses/LICENSE-rmpc.txt and PROVENANCE.md.
-// Adapted: MPD remote-control verbs removed. The fixture slice keeps only
-// startup flags; live-backend verbs arrive with the melbad transport.
+// Adapted: MPD remote-control verbs and the `config`/`theme` printing
+// subcommands removed (no shipped files to print); `debug-config` stays.
 
 use std::path::PathBuf;
 
@@ -43,14 +43,6 @@ pub enum BackendKindArg {
 #[derive(Subcommand, Clone, Debug, PartialEq)]
 #[clap(rename_all = "lower")]
 pub enum Command {
-    /// Prints the default config. Can be used to bootstrap your config file.
-    Config {
-        #[clap(short, long, default_value_t = false)]
-        /// Print the config with default keybinds and theme values
-        defaults: bool,
-    },
-    /// Prints the default theme. Can be used to bootstrap your theme file.
-    Theme,
     /// Prints the rmpc-style keybind map this build understands.
     DebugConfig,
 }

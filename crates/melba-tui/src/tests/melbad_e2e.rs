@@ -1,6 +1,6 @@
 //! Melba-side test support (no upstream counterpart): end-to-end run of
 //! `backend::Melbad` against a real `melbad serve` on a private `dbus-daemon`,
-//! playing into a private PipeWire null sink. Ignored by default; run with:
+//! playing into a private `PipeWire` null sink. Ignored by default; run with:
 //!
 //! ```sh
 //! cargo build --bin melbad   # repo root; binary at target/debug/melbad
@@ -12,7 +12,7 @@
 //! (abstract sockets are per-namespace). Fails loudly when
 //! `MELBA_TUI_MELBAD` is unset or the daemon cannot start. melbad's
 //! environment is fully isolated (its own HOME/XDG dirs, private bus
-//! address, its own PipeWire + wireplumber with only a null sink and no
+//! address, its own `PipeWire` + `wireplumber` with only a null sink and no
 //! hardware monitors, `--device pipewire`); the real user's
 //! queue.json/config.json are hashed before and after.
 #![allow(clippy::unwrap_used)]

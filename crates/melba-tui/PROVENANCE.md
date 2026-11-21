@@ -48,7 +48,6 @@ ledger" section of `specs/melba-tui/plan.md`, not here.
 | `src/core/scheduler/time_provider.rs` | `rmpc/src/core/scheduler/time_provider.rs` | ported |
 | `src/ctx.rs` | `rmpc/src/ctx.rs` | MPD client -> `Backend`; stickers/partitions/lrc/ytdlp removed |
 | `src/main.rs` | `rmpc/src/main.rs` | MPD connect/IPC/remote/cli_config removed; interactive shell on `Backend` (fixture only) |
-| `src/shared/args.rs` | `rmpc/src/shared/args.rs` | ported |
 | `src/shared/clipboard.rs` | `rmpc/src/shared/clipboard.rs` | ported |
 | `src/shared/cmp.rs` | `rmpc/src/shared/cmp.rs` | ported |
 | `src/shared/config_read.rs` | `rmpc/src/shared/config_read.rs` | ported |

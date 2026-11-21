@@ -49,10 +49,6 @@ fn main() -> Result<()> {
             println!("{config:#?}");
             return Ok(());
         }
-        Some(Command::Config { .. } | Command::Theme) => {
-            // Bundled example config/theme are not shipped yet; keep the bail.
-            anyhow::bail!("config/theme printing is not available in melba-tui yet");
-        }
         None => {}
     }
 

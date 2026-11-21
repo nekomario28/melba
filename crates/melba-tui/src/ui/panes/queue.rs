@@ -5,7 +5,7 @@
 // Apple Music library playlists via `add_to_playlist_or_show_modal`; DeleteFromPlaylist
 // and ExternalCommand removed; range shuffle (marked subset) removed;
 // Adapted: id-based `play_id`/`delete_from_queue` map onto the Backend trait; marked-item moves use sequential `swap_in_queue`
-// Adapted: instead of MPD `move` with a position range; column sort sends `swap_in_queue` per swap instead of a command list.
+// Adapted: instead of MPD `move` with a position range, marked-item moves send `swap_in_queue` per step; queue sort removed (no Apple Music equivalent).
 // Adapted: `ToggleFavorite` optimistic via `ctx.favorites`; `SaveKind::{Modal,Playlist}` pass `duplicates_strategy` through to `add_to_playlist_or_show_modal`/`add_to_named_playlist`.
 use std::collections::HashSet;
 
@@ -15,11 +15,8 @@ use crate::{
     config::{
         keys::{
             CommonAction, QueueActions,
-            actions::{
-                AddKind, AutoplayKind, CopyContent, CopyContentsKind, SaveKind, Sort, SortOpts,
-            },
+            actions::{AddKind, AutoplayKind, CopyContent, CopyContentsKind, SaveKind},
         },
-        sort_mode::{SortMode, SortOptions},
         theme::{
             AlbumSeparator,
             properties::{Property, SongProperty},
@@ -49,7 +46,6 @@ use crate::{
                 create_copy_to_clipboard_modal, modal::MenuModal,
             },
         },
-        panes::queue_header::QueueHeaderPane,
         song_ext::SongExt as _,
         widgets::virtualized_table::VirtualizedTable,
     },
@@ -285,47 +281,6 @@ impl QueuePane {
             .build();
 
         modal!(ctx, modal);
-    }
-
-    fn sort(opts: SortOpts, ctx: &Ctx) -> Result<()> {
-        let opts = SortOptions {
-            mode: SortMode::Format(opts.tags),
-            group_by_type: false,
-            reverse: opts.descending,
-            ignore_leading_the: false,
-            fold_case: true,
-        };
-
-        let mut evald = ctx
-            .queue
-            .iter()
-            .map(|song| (song.id, song))
-            .sorted_by(|a, b| {
-                a.1.with_custom_sort(&opts)
-                    .cmp(&b.1.with_custom_sort(&opts))
-            })
-            .collect_vec();
-
-        if ctx
-            .queue
-            .iter()
-            .map(|song| (song.id, song))
-            .zip(evald.iter())
-            .all(|(a, b)| a.0 == b.0)
-        {
-            evald.reverse();
-        }
-
-        let swaps = QueueHeaderPane::calculate_swaps(evald.as_slice(), ctx)?;
-
-        ctx.command(move |_, client| {
-            for swap in swaps {
-                client.swap_in_queue(swap.0, swap.1)?;
-            }
-            Ok(())
-        });
-
-        Ok(())
     }
 }
 
@@ -824,59 +779,6 @@ impl Pane for QueuePane {
                         }
                     }
                 }
-
-                QueueActions::Shuffle if !self.queue.marked().is_empty() => {
-                    // Marked-subset shuffle has no Melba backend path.
-                    crate::status_warn!("Shuffling part of the queue is not supported");
-                }
-                QueueActions::Shuffle => {
-                    ctx.command(move |_, client| {
-                        client.shuffle_queue()?;
-                        Ok(())
-                    });
-                    status_info!("Shuffled the queue");
-                }
-                QueueActions::SortByColumn(idx) => {
-                    QueueHeaderPane::sort_by_column(self.column_formats.as_slice(), *idx, ctx)?;
-                    ctx.render()?;
-                }
-                QueueActions::Sort {
-                    kind: Sort::Modal(opts),
-                } => {
-                    let modal = MenuModal::new(ctx)
-                        .select_section(ctx, |mut sect| {
-                            for opt in opts {
-                                sect.add_item(opt.0.clone(), opt.0.clone());
-
-                                let opts = opts.clone();
-                                sect.action(move |ctx, value| {
-                                    let Some((_, opts)) = opts.iter().find(|opt| opt.0 == value)
-                                    else {
-                                        // shouldn't happen since the options
-                                        // are generated from
-                                        // the same list, but just in case
-                                        status_error!("Invalid option selected");
-                                        return Ok(());
-                                    };
-
-                                    Self::sort(opts.clone(), ctx)
-                                });
-                            }
-
-                            Some(sect)
-                        })
-                        .list_section(ctx, |section| Some(section.item("Cancel", |_ctx| Ok(()))))
-                        .build();
-
-                    modal!(ctx, modal);
-                }
-                QueueActions::Sort {
-                    kind: Sort::Tags(opts),
-                } => {
-                    Self::sort(opts.clone(), ctx)?;
-                    ctx.render()?;
-                }
-                QueueActions::Unused => {}
             }
         } else if let Some(action) = event.claim_common().map(|v| v.to_owned()) {
             match action {
