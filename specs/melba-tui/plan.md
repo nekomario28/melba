@@ -91,7 +91,9 @@ pane tied to its own log plumbing; may return later).
    out of the GUI only where warranted.
 5. **Audit + release.** packaging/licenses.py third graph (registered and
    regenerating real bundles as of tranche 1; `about.toml` policy passes on
-   the melba-tui graph as measured) + BSD/MIT-tabs notices in the bundle,
+   the melba-tui graph as measured). The melba-tui bundle is generated and
+   policy-checked in CI via `--graphs melba-tui` but is not part of the
+   release inputs until this slice + BSD/MIT-tabs notices in the bundle,
    synthetic-data screenshots, PTY/restore/resize/leak/resource evidence,
    gates rerun; only then any packaging/release inclusion.
 

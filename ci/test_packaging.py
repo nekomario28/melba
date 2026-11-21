@@ -241,6 +241,100 @@ if args[0] == "build":
         self.assertTrue(any("crates/melba/Cargo.toml" in args for args in tests), commands)
 
 
+class LicensesTests(unittest.TestCase):
+    """`licenses.py --graphs` keeps the shipped graphs and the in-development
+    melba-tui graph separate, so release inputs never require the TUI crate."""
+
+    GRAPHS = {
+        "melbad": ["Cargo.toml", "Cargo.lock", "LICENSE-MIT", "LICENSE-APACHE",
+                   "crates/melba-cdm/third_party/cdm-api/LICENSE"],
+        "melba": ["crates/melba/Cargo.toml", "crates/melba/LICENSE",
+                  "crates/melba/assets/fonts/Inter-LICENSE.txt",
+                  "crates/melba/assets/fonts/NotoEmoji-LICENSE.txt",
+                  "crates/melba/assets/icons/LICENSE.txt"],
+        "melba-tui": ["crates/melba-tui/Cargo.toml", "crates/melba-tui/LICENSE",
+                      "crates/melba-tui/licenses/LICENSE-rmpc.txt"],
+    }
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix="melba-licenses-")
+        self.addCleanup(self.tmp.cleanup)
+        self.work = Path(self.tmp.name)
+        self.fakebin = self.work / "bin"
+        self.fakebin.mkdir()
+        self.checkout = self.work / "checkout"
+        self.env = {
+            **os.environ,
+            "PATH": f"{self.fakebin}:/usr/bin:/bin",
+        }
+        notice_tool_stub(self.work, self.fakebin, self.env)
+
+    def licenses_checkout(self, *graphs):
+        (self.checkout / "packaging").mkdir(parents=True)
+        shutil.copyfile(ROOT / "packaging/licenses.py",
+                        self.checkout / "packaging/licenses.py")
+        shutil.copytree(ROOT / "packaging/licenses",
+                        self.checkout / "packaging/licenses")
+        for name in ["Cargo.toml", "Cargo.lock"]:
+            shutil.copyfile(ROOT / name, self.checkout / name)
+        for graph in graphs:
+            for name in self.GRAPHS[graph]:
+                if (self.checkout / name).exists():
+                    continue
+                dest = self.checkout / name
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(ROOT / name, dest)
+        return self.checkout
+
+    def licenses(self, checkout, *args):
+        return subprocess.run(
+            ["python3", "packaging/licenses.py", *args],
+            cwd=checkout, env=self.env, text=True, capture_output=True,
+        )
+
+    def test_default_covers_exactly_the_shipped_graphs(self):
+        # The shipped fixture has no crates/melba-tui and must not need one.
+        checkout = self.licenses_checkout("melbad", "melba")
+        out = self.work / "notices"
+        result = self.licenses(checkout, str(out))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(
+            sorted(path.name for path in out.iterdir()),
+            ["melba-THIRD-PARTY.txt", "melbad-THIRD-PARTY.txt", "receipt.json"],
+        )
+        receipt = json.loads((out / "receipt.json").read_text())
+        self.assertEqual(receipt["graphs"], ["melbad", "melba"])
+
+    def test_graphs_melba_tui_covers_only_the_tui_bundle(self):
+        checkout = self.licenses_checkout("melba-tui")
+        out = self.work / "notices-tui"
+        result = self.licenses(checkout, str(out), "--graphs", "melba-tui")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(
+            sorted(path.name for path in out.iterdir()),
+            ["melba-tui-THIRD-PARTY.txt", "receipt.json"],
+        )
+        self.assertIn("melba-tui", result.stdout)
+
+    def test_check_rejects_a_different_graph_set(self):
+        checkout = self.licenses_checkout("melbad", "melba", "melba-tui")
+        out = self.work / "notices"
+        result = self.licenses(checkout, str(out))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        checked = self.licenses(checkout, str(out), "--check", "--graphs", "melba-tui")
+        self.assertNotEqual(checked.returncode, 0, checked.stdout + checked.stderr)
+        self.assertIn("graphs", checked.stderr)
+        checked = self.licenses(checkout, str(out), "--check")
+        self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
+
+    def test_unknown_graph_is_rejected(self):
+        checkout = self.licenses_checkout("melbad", "melba")
+        result = self.licenses(checkout, str(self.work / "notices"),
+                               "--graphs", "melba-gtk")
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("unknown license graphs", result.stderr)
+
+
 class InstallerTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(prefix="melba-install-")

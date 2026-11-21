@@ -17,11 +17,17 @@ cargo fetch --locked --manifest-path crates/melba/Cargo.toml
 cargo fetch --locked --manifest-path crates/melba-tui/Cargo.toml
 ./ci/licenses.sh
 python3 packaging/licenses.py --check target/third-party
+python3 packaging/licenses.py --check --graphs melba-tui target/third-party-tui
 ```
 
 The output directory contains a plain-text notice bundle for each binary and a
-receipt binding both bundles to the source manifests, lockfiles and licensing
-inputs. Collection is offline and locked; only the explicit fetch steps use the
+receipt binding those bundles to the source manifests, lockfiles and licensing
+inputs. `target/third-party` covers the shipped `melbad` and `melba` graphs and
+is the only release input. `ci/licenses.sh` also generates
+`target/third-party-tui` for the `melba-tui` graph, which is policy-checked in
+CI but not part of the release inputs until the TUI ships. Pass
+`--graphs NAME[,NAME...]` to `licenses.py` to generate or check a different
+set; `--check` must name the same graphs used to generate. Collection is offline and locked; only the explicit fetch steps use the
 network. The installer places these documents under
 `<Cargo installation root>/share/licenses/melba/`; the Arch package uses
 `/usr/share/licenses/melba-git/`. Both routes check freshness and integrity before
