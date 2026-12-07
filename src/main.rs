@@ -129,7 +129,7 @@ enum ConfigOp {
         /// Omit to print the current value.
         value: Option<String>,
     },
-    /// Get or set which stream to ask for (auto | aac | lossless).
+    /// Get or set which stream to ask for (auto | aac | lossless | hi-res).
     AudioQuality {
         /// Omit to print the current value.
         value: Option<String>,
@@ -1146,8 +1146,14 @@ fn main() {
                             std::process::exit(2);
                         }
                     };
+                    let canonical = match quality {
+                        melbad::config::AudioQuality::Auto => "auto",
+                        melbad::config::AudioQuality::Aac => "aac",
+                        melbad::config::AudioQuality::Lossless => "lossless",
+                        melbad::config::AudioQuality::HiRes => "hi-res",
+                    };
                     match melbad::config::set_audio_quality(quality) {
-                        Ok(()) => println!("audio_quality = {value}"),
+                        Ok(()) => println!("audio_quality = {canonical}"),
                         Err(e) => {
                             eprintln!("config audio-quality: {e}");
                             std::process::exit(2);

@@ -36,6 +36,7 @@ pub enum AudioQuality {
     Aac,
     Lossless,
     /// The highest-bitrate ALAC rendition the master offers.
+    #[serde(rename = "hi-res", alias = "hi_res")]
     HiRes,
     /// Anything else, including the default. `serde(other)` has to be the last
     /// variant and keeps a value this build does not know from failing the file.
@@ -375,12 +376,28 @@ mod tests {
             (AudioQuality::Auto, "auto"),
         ] {
             set_audio_quality(quality).unwrap();
+            let saved: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(dir.join("melba/config.json")).unwrap())
+                    .unwrap();
+            if quality == AudioQuality::Auto {
+                // `auto` removes the key rather than writing a value that means default
+                assert!(saved.get("audio_quality").is_none(), "{saved}");
+            } else {
+                assert_eq!(saved["audio_quality"], word, "{saved}");
+            }
             assert_eq!(audio_quality(), quality, "{word}");
         }
-        // `auto` removes the key rather than writing a value that means default
-        let saved: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(dir.join("melba/config.json")).unwrap()).unwrap();
-        assert!(saved.get("audio_quality").is_none(), "{saved}");
+        // Legacy snake_case written by earlier daemon builds still reads as HiRes.
+        std::fs::write(
+            dir.join("melba/config.json"),
+            r#"{"audio_quality":"hi_res"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            audio_quality(),
+            AudioQuality::HiRes,
+            "legacy hi_res spelling must still read as HiRes"
+        );
         std::fs::write(
             dir.join("melba/config.json"),
             r#"{"audio_quality":"hires"}"#,

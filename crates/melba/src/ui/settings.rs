@@ -53,7 +53,7 @@ impl StreamQuality {
         match value.and_then(|v| v["audio_quality"].as_str()) {
             Some("aac") => Self::Aac,
             Some("lossless") => Self::Lossless,
-            Some("hi-res") => Self::HiRes,
+            Some("hi-res" | "hi_res") => Self::HiRes,
             _ => Self::Auto,
         }
     }
@@ -1370,6 +1370,10 @@ mod stream_quality_tests {
         assert_eq!(saved["audio_quality"], "hi-res");
         assert_eq!(read_stream_quality(&file), StreamQuality::HiRes);
         assert_eq!(StreamQuality::HiRes.key(), Some("hi-res"));
+        assert_eq!(
+            StreamQuality::from_config(Some(&serde_json::json!({"audio_quality": "hi_res"}))),
+            StreamQuality::HiRes
+        );
 
         // A value this build does not know reads as Auto rather than breaking.
         assert_eq!(
