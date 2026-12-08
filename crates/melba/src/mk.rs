@@ -1218,6 +1218,101 @@ pub fn artist(d: &Value) -> Artist {
     }
 }
 
+/// The catalog object a library item points at. Library albums (`l.*`)
+/// and artists (`r.*`) only resolve under /me/library; every catalog
+/// endpoint (album and artist pages, save state) wants the catalog id.
+/// Present when the library request asked for `include=catalog`.
+fn library_catalog(d: &Value) -> Option<&Value> {
+    let catalog = &d["relationships"]["catalog"]["data"][0];
+    catalog["id"]
+        .as_str()
+        .filter(|id| !id.is_empty())
+        .map(|_| catalog)
+}
+
+/// Whether a library item's name is its catalog entry's name. Several
+/// library entries can share one catalog id (an artist credit such as
+/// "A & B" links to A); the one named like the catalog entry stands for it.
+pub fn library_name_is_catalog(d: &Value) -> bool {
+    library_catalog(d).is_some_and(|catalog| {
+        str_of(&d["attributes"], "name").to_lowercase()
+            == str_of(&catalog["attributes"], "name").to_lowercase()
+    })
+}
+
+/// Library items mapped through `map`, one per URI: a later entry replaces
+/// an earlier one with the same URI only when it is named like the catalog
+/// entry. Rows keyed by URI (menus, save state) need each URI once.
+pub fn unique_library_items<T>(
+    data: &[Value],
+    map: impl Fn(&Value) -> T,
+    uri: impl Fn(&T) -> &str,
+) -> Vec<T> {
+    let mut items: Vec<T> = Vec::new();
+    for d in data {
+        let item = map(d);
+        match items.iter().position(|seen| uri(seen) == uri(&item)) {
+            Some(index) if library_name_is_catalog(d) => items[index] = item,
+            Some(_) => {}
+            None => items.push(item),
+        }
+    }
+    items
+}
+
+/// A /me/library/albums item → model album keyed by its catalog id. The
+/// title and artist stay as the library has them (what the user saved,
+/// which Apple's catalog may have renamed or localized); the catalog
+/// supplies the id and, when the library has none, the cover.
+pub fn library_album(d: &Value) -> Album {
+    if let Some(catalog) = library_catalog(d) {
+        let mut out = album(catalog);
+        let attrs = &d["attributes"];
+        let name = str_of(attrs, "name");
+        if !name.is_empty() {
+            out.name = name;
+        }
+        let artist = str_of(attrs, "artistName");
+        if !artist.is_empty() {
+            match out.artists.as_mut_slice() {
+                [only] => only.name = artist,
+                _ => out.artists = artist_refs(d),
+            }
+        }
+        let images = artwork(attrs);
+        if !images.is_empty() {
+            out.images = images;
+        }
+        return out;
+    }
+    let mut out = album(d);
+    if let Some(id) = d["attributes"]["playParams"]["catalogId"]
+        .as_str()
+        .filter(|id| !id.is_empty())
+    {
+        out.uri = format!("melba:album:{id}");
+        out.id = id.to_string();
+    }
+    out
+}
+
+/// A /me/library/artists item → model artist keyed by its catalog id.
+/// Library artists carry only a name, which is kept: a credit like
+/// "88rising & BIBI" links to the catalog's "88rising", and a renamed or
+/// localized catalog name would not match what the user saved. The id
+/// and photo come from the catalog.
+pub fn library_artist(d: &Value) -> Artist {
+    let Some(catalog) = library_catalog(d) else {
+        return artist(d);
+    };
+    let mut out = artist(catalog);
+    let name = str_of(&d["attributes"], "name");
+    if !name.is_empty() {
+        out.name = name;
+    }
+    out
+}
+
 pub fn playlist(d: &Value) -> Playlist {
     let attrs = &d["attributes"];
     let id = str_of(d, "id");
@@ -1502,6 +1597,76 @@ mod ttml_tests {
         // Missing files are fine too — sign-out must not fail on them.
         MusicKit::drop_stored_token(&path);
         let _ = std::fs::remove_dir(&dir);
+    }
+
+    #[test]
+    fn library_items_resolve_to_catalog_ids() {
+        let album = serde_json::json!({
+            "id": "l.abc",
+            "attributes": {"name": "Lib", "playParams": {"catalogId": "111"}},
+            "relationships": {"catalog": {"data": [{
+                "id": "222",
+                "attributes": {
+                    "name": "Cat",
+                    "artistName": "Band",
+                    "artwork": {"url": "https://x/{w}x{h}.jpg", "width": 600, "height": 600}
+                }
+            }]}}
+        });
+        let mapped = super::library_album(&album);
+        assert_eq!(mapped.id, "222");
+        assert_eq!(mapped.uri, "melba:album:222");
+        assert_eq!(mapped.name, "Lib");
+        assert!(!mapped.images.is_empty());
+
+        // No catalog relationship: fall back to playParams.catalogId.
+        let bare = serde_json::json!({
+            "id": "l.abc",
+            "attributes": {"name": "Lib", "playParams": {"catalogId": "111"}}
+        });
+        assert_eq!(super::library_album(&bare).uri, "melba:album:111");
+
+        let artist = serde_json::json!({
+            "id": "r.xyz",
+            "attributes": {"name": "Lib Artist"},
+            "relationships": {"catalog": {"data": [{
+                "id": "333",
+                "attributes": {
+                    "name": "Artist",
+                    "artwork": {"url": "https://x/{w}x{h}.jpg", "width": 600, "height": 600}
+                }
+            }]}}
+        });
+        let mapped = super::library_artist(&artist);
+        assert_eq!(mapped.uri, "melba:artist:333");
+        assert_eq!(mapped.name, "Lib Artist");
+        assert!(!mapped.images.is_empty());
+        let bare = serde_json::json!({"id": "r.xyz", "attributes": {"name": "Lib Artist"}});
+        assert_eq!(super::library_artist(&bare).uri, "melba:artist:r.xyz");
+    }
+
+    #[test]
+    fn library_items_sharing_a_catalog_id_appear_once() {
+        let entry = |id: &str, name: &str| {
+            serde_json::json!({
+                "id": id,
+                "attributes": {"name": name},
+                "relationships": {"catalog": {"data": [{
+                    "id": "333",
+                    "attributes": {"name": "J Balvin"}
+                }]}}
+            })
+        };
+        let data = [
+            entry("r.1", "J Balvin & Bad Bunny"),
+            entry("r.2", "J Balvin"),
+            entry("r.3", "J Balvin, Dua Lipa & Bad Bunny"),
+        ];
+        let artists =
+            super::unique_library_items(&data, super::library_artist, |artist| artist.uri.as_str());
+        assert_eq!(artists.len(), 1);
+        assert_eq!(artists[0].name, "J Balvin");
+        assert_eq!(artists[0].uri, "melba:artist:333");
     }
 
     #[test]

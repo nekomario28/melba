@@ -2220,23 +2220,22 @@ async fn catalog_answer(mk: &MusicKit, request: ApiRequest) -> Option<ApiRespons
             let result = mk
                 .me_get(
                     "/library/albums",
-                    &[("limit", "100"), ("offset", &offset.to_string())],
+                    &[
+                        ("limit", "100"),
+                        ("offset", &offset.to_string()),
+                        ("include", "catalog"),
+                    ],
                 )
                 .await
                 .map(|v| Page {
-                    items: v["data"]
-                        .as_array()
-                        .map(|data| {
-                            data.iter()
-                                .map(|d| SavedAlbum {
-                                    added_at: d["attributes"]["dateAdded"]
-                                        .as_str()
-                                        .map(str::to_string),
-                                    album: crate::mk::album(d),
-                                })
-                                .collect()
-                        })
-                        .unwrap_or_default(),
+                    items: crate::mk::unique_library_items(
+                        v["data"].as_array().map(Vec::as_slice).unwrap_or_default(),
+                        |d| SavedAlbum {
+                            added_at: d["attributes"]["dateAdded"].as_str().map(str::to_string),
+                            album: crate::mk::library_album(d),
+                        },
+                        |saved| saved.album.uri.as_str(),
+                    ),
                     total: v["meta"]["total"].as_u64().unwrap_or(0) as u32,
                     limit: 100,
                     offset,
@@ -2246,17 +2245,40 @@ async fn catalog_answer(mk: &MusicKit, request: ApiRequest) -> Option<ApiRespons
             Some(ApiResponse::SavedAlbums { offset, result })
         }
         ApiRequest::FollowedArtists { after } => {
+            // Apple pages the library by offset; the cursor carries it.
+            let offset: u32 = after.as_deref().and_then(|a| a.parse().ok()).unwrap_or(0);
             let result = mk
-                .me_get("/library/artists", &[("limit", "100")])
+                .me_get(
+                    "/library/artists",
+                    &[
+                        ("limit", "100"),
+                        ("offset", &offset.to_string()),
+                        ("include", "catalog"),
+                    ],
+                )
                 .await
-                .map(|v| CursorPage {
-                    items: v["data"]
-                        .as_array()
-                        .map(|data| data.iter().map(crate::mk::artist).collect())
-                        .unwrap_or_default(),
-                    total: v["meta"]["total"].as_u64().map(|n| n as u32),
-                    next: v["next"].as_str().map(str::to_string),
-                    cursors: None,
+                .map(|v| {
+                    let data = v["data"].as_array().map(Vec::as_slice).unwrap_or_default();
+                    let items = crate::mk::unique_library_items(
+                        data,
+                        crate::mk::library_artist,
+                        |artist| artist.uri.as_str(),
+                    );
+                    let next = v["next"].as_str().map(str::to_string);
+                    // Apple's own next page starts a full page on, even
+                    // when entries above were folded together.
+                    let cursors = next.as_ref().filter(|_| !data.is_empty()).map(|_| {
+                        crate::api::models::Cursors {
+                            after: Some((offset + 100).to_string()),
+                            before: None,
+                        }
+                    });
+                    CursorPage {
+                        items,
+                        total: v["meta"]["total"].as_u64().map(|n| n as u32),
+                        next,
+                        cursors,
+                    }
                 })
                 .map_err(err);
             Some(ApiResponse::FollowedArtists { after, result })
