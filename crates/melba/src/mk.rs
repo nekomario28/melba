@@ -896,12 +896,15 @@ impl MusicKit {
 
 // ---- TTML (line-synced lyrics) ----------------------------------------------
 
-/// `mm:ss.mmm` / `h:mm:ss.mmm` → ms.
+/// `ss.mmm` / `mm:ss.mmm` / `h:mm:ss.mmm` → ms. Apple writes every time
+/// under a minute as bare seconds (`begin="9.285"`).
 fn ttml_ms(t: &str) -> Option<u32> {
     let t = t.trim();
+    let t = t.strip_suffix('s').unwrap_or(t);
     let (hms, frac) = t.split_once('.').unwrap_or((t, ""));
     let parts: Vec<&str> = hms.split(':').collect();
     let (h, m, s): (u32, u32, u32) = match parts.as_slice() {
+        [s] => (0, 0, s.parse().ok()?),
         [m, s] => (0, m.parse().ok()?, s.parse().ok()?),
         [h, m, s] => (h.parse().ok()?, m.parse().ok()?, s.parse().ok()?),
         _ => return None,
@@ -911,7 +914,12 @@ fn ttml_ms(t: &str) -> Option<u32> {
         1..=3 => frac.parse::<u32>().ok()? * 10u32.pow(3 - frac.len() as u32),
         _ => frac[..3].parse().ok()?,
     };
-    Some(((h * 60 + m) * 60 + s) * 1000 + ms)
+    h.checked_mul(60)?
+        .checked_add(m)?
+        .checked_mul(60)?
+        .checked_add(s)?
+        .checked_mul(1000)?
+        .checked_add(ms)
 }
 
 fn ttml_attr<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
@@ -1471,11 +1479,28 @@ mod ttml_tests {
     }
 
     #[test]
+    fn ttml_lines_under_a_minute_keep_the_lyrics_synced() {
+        let ttml = r#"<tt xmlns="http://www.w3.org/2003/ns/ttml" itunes:timing="Line">
+            <body><div>
+            <p begin="9.285" end="11.308">First line</p>
+            <p begin="11.308" end="1:02.330">Second line</p>
+            <p begin="1:02.330" end="1:05.000">Third line</p>
+            </div></body></tt>"#;
+        let l = ttml_to_lyrics(ttml);
+        assert!(l.synced);
+        let times: Vec<_> = l.lines.iter().map(|line| line.at_ms).collect();
+        assert_eq!(times, [Some(9285), Some(11308), Some(62330)]);
+    }
+
+    #[test]
     fn ttml_ms_parses_both_shapes() {
         assert_eq!(super::ttml_ms("01:23.456"), Some(83456));
         assert_eq!(super::ttml_ms("1:02:03.5"), Some(3723500));
         assert_eq!(super::ttml_ms("00:00"), Some(0));
         assert_eq!(super::ttml_ms("bad"), None);
+        assert_eq!(super::ttml_ms("6.460"), Some(6460));
+        assert_eq!(super::ttml_ms("75.5s"), Some(75500));
+        assert_eq!(super::ttml_ms("99999999.0"), None);
     }
 
     #[test]
