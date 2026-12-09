@@ -106,6 +106,27 @@ class ReleaseInstallTag(unittest.TestCase):
         self.assertIn("rust-toolchain.toml", setup_action)
         self.assertIn("dtolnay/rust-toolchain@", setup_action)
         self.assertIn("steps.pins.outputs.toolchain", setup_action)
+        # Verify the action's version extractors resolve real semvers.
+        extracted_toolchain = subprocess.run(
+            ["bash", "-c", "sed -n 's/^channel = \"\\([^\"]*\\)\"/\\1/p' rust-toolchain.toml | head -1"],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.strip()
+        self.assertEqual(extracted_toolchain, channel.group(1))
+        extracted_about = subprocess.run(
+            [
+                "bash",
+                "-c",
+                "sed -n 's/.*cargo install cargo-about --version \\([0-9][0-9.]*\\).*/\\1/p' packaging/install-deps.sh | head -1",
+            ],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.strip()
+        self.assertRegex(extracted_about, r"^\d+\.\d+\.\d+$")
         for path in sorted((ROOT / ".github" / "workflows").glob("*.yml")):
             workflow = path.read_text()
             self.assertNotIn(
