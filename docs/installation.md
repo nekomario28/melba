@@ -53,23 +53,22 @@ Use it when an update regresses something: the binaries and the wrapper from the
 previous release are still on the Releases page, so going back is a reinstall,
 not a rebuild. `melba --version` reports what is installed.
 
-## Distro compatibility of the published v0.4.2 release
+## Distro compatibility of the published v0.4.3 release
 
 The signed portable archive needs **glibc 2.35** or newer; measured on the
 published x86_64 archives, `melba` requires at most `GLIBC_2.35` and `melbad`
-at most `GLIBC_2.34`. CI builds the candidates in the Ubuntu 22.04 baseline and
-then runs the **actual** unsigned candidates in real containers, and runs the
-signed Release installer in five of them (without real desktop/audio or Apple
-sign-in):
+at most `GLIBC_2.34`. CI builds the candidates in the Ubuntu 22.04 baseline,
+runs the **actual** unsigned candidates in four representative Linux containers,
+and runs the signed Release installer in five containers (without real
+desktop/audio or Apple sign-in):
 
 | Distro | glibc | Candidate executes | Signed installer |
 | --- | --- | --- | --- |
-| Debian 12 (bookworm) | 2.36 | Yes | Yes |
+| Debian 12 (bookworm) | 2.36 | — | Yes |
 | Debian 13 (trixie) | 2.41 | Yes | — |
 | Ubuntu 22.04 LTS | 2.35 | Yes | Yes |
-| Ubuntu 24.04 LTS | 2.39 | Yes | Yes |
-| Ubuntu 26.04 LTS | 2.43 | Yes | — |
-| Fedora 43 | 2.42 | Yes | Yes |
+| Ubuntu 24.04 LTS | 2.39 | — | Yes |
+| Fedora 43 | 2.42 | — | Yes |
 | Fedora 44 | 2.43 | Yes | — |
 | Current Arch/CachyOS | 2.43+ | Yes | Yes |
 
