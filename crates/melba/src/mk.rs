@@ -20,6 +20,91 @@ use serde_json::Value;
 use crate::api::models::{
     Album, Artist, ArtistRef, ExternalIds, Image, Owner, Page, Playlist, Track, TrackCount,
 };
+use crate::api::{ApiError, ApiSource};
+
+#[derive(Debug, thiserror::Error)]
+pub enum MkError {
+    #[error("no music-user-token — sign in from Settings or `melbad auth open`")]
+    NotSignedIn,
+    #[error("{path}: Apple Music sign-in expired")]
+    SignInExpired { path: String },
+    #[error("{path}: HTTP {status} {body}")]
+    Http {
+        path: String,
+        status: u16,
+        title: Option<String>,
+        body: String,
+    },
+    #[error("{path}: json: {message}")]
+    Decode { path: String, message: String },
+    #[error("{0}")]
+    Transport(String),
+}
+
+impl MkError {
+    pub fn http(path: impl Into<String>, status: u16, body: &str) -> Self {
+        Self::Http {
+            path: path.into(),
+            status,
+            title: apple_error_title(body),
+            body: truncate_utf8(body, 200).to_string(),
+        }
+    }
+
+    pub fn is_status(&self, code: u16) -> bool {
+        matches!(self, Self::Http { status, .. } if *status == code)
+    }
+}
+
+impl From<MkError> for ApiError {
+    fn from(error: MkError) -> Self {
+        match error {
+            MkError::NotSignedIn => Self::NotSignedIn,
+            MkError::SignInExpired { .. } => Self::SignInExpired {
+                api_source: ApiSource::Personal,
+            },
+            MkError::Http { status: 429, .. } => Self::RateLimited,
+            MkError::Http {
+                path,
+                status,
+                title,
+                body,
+            } => {
+                log::debug!("MusicKit: {path}: HTTP {status} {body}");
+                let message = match title {
+                    Some(title) => format!("Apple Music: {title} (HTTP {status})"),
+                    None => format!("Apple Music returned HTTP {status}"),
+                };
+                Self::Status { status, message }
+            }
+            MkError::Decode { path, message } => Self::Decode(format!("{path}: json: {message}")),
+            MkError::Transport(message) => Self::Network(message),
+        }
+    }
+}
+
+fn truncate_utf8(s: &str, max_bytes: usize) -> &str {
+    if s.len() <= max_bytes {
+        s
+    } else {
+        &s[..s.floor_char_boundary(max_bytes)]
+    }
+}
+
+fn apple_error_title(body: &str) -> Option<String> {
+    if let Ok(v) = serde_json::from_str::<Value>(body)
+        && let Some(title) = v["errors"][0]["title"]
+            .as_str()
+            .filter(|title| !title.is_empty())
+    {
+        return Some(title.to_string());
+    }
+    body.split_once("\"title\":\"")
+        .and_then(|(_, rest)| rest.split_once('"'))
+        .map(|(title, _)| title)
+        .filter(|title| !title.is_empty())
+        .map(str::to_string)
+}
 
 const API: &str = "https://api.music.apple.com/v1/catalog";
 const AMP_API: &str = "https://amp-api-edge.music.apple.com/v1/catalog";
@@ -142,7 +227,7 @@ impl MusicKit {
             .filter(|s| !s.is_empty())
     }
 
-    async fn dev_token(&self) -> Result<String, String> {
+    async fn dev_token(&self) -> Result<String, MkError> {
         if let Some(t) = self.dev.lock().ok().and_then(|d| d.clone()) {
             return Ok(t);
         }
@@ -179,26 +264,27 @@ impl MusicKit {
 
     /// music.apple.com's storefront HTML links an app bundle embedding
     /// several JWTs; the catalog-valid one has iss == "AMPWebPlay".
-    async fn dev_token_fetch(&self) -> Result<String, String> {
+    async fn dev_token_fetch(&self) -> Result<String, MkError> {
         let html = self
             .http
             .get(TOKEN_PAGE)
             .send()
             .await
-            .map_err(|e| format!("token page: {e}"))?
+            .map_err(|e| MkError::Transport(format!("token page: {e}")))?
             .text()
             .await
-            .map_err(|e| format!("token body: {e}"))?;
-        let js_path = extract_js_path(&html).ok_or("no /assets/index~*.js on storefront")?;
+            .map_err(|e| MkError::Transport(format!("token body: {e}")))?;
+        let js_path = extract_js_path(&html)
+            .ok_or_else(|| MkError::Transport("no /assets/index~*.js on storefront".into()))?;
         let js = self
             .http
             .get(format!("https://music.apple.com{js_path}"))
             .send()
             .await
-            .map_err(|e| format!("js bundle: {e}"))?
+            .map_err(|e| MkError::Transport(format!("js bundle: {e}")))?
             .text()
             .await
-            .map_err(|e| format!("js body: {e}"))?;
+            .map_err(|e| MkError::Transport(format!("js body: {e}")))?;
         let mut first_jwt = None;
         for m in js.match_indices("eyJ") {
             let cand: String = js[m.0..]
@@ -219,12 +305,12 @@ impl MusicKit {
                 }
             }
         }
-        first_jwt.ok_or("no developer token found in app bundle".into())
+        first_jwt.ok_or_else(|| MkError::Transport("no developer token found in app bundle".into()))
     }
 
     /// Catalog GET against api.music.apple.com. Retries once on 401 with a
     /// refetched developer token.
-    pub async fn get(&self, path: &str, query: &[(&str, &str)]) -> Result<Value, String> {
+    pub async fn get(&self, path: &str, query: &[(&str, &str)]) -> Result<Value, MkError> {
         let mut retried = false;
         loop {
             let dt = self.dev_token().await?;
@@ -245,31 +331,32 @@ impl MusicKit {
                     // A transport failure is the only thing that means the
                     // service was not reached; an HTTP status does not.
                     self.reach.store(2, Ordering::Relaxed);
-                    return Err(error.to_string());
+                    return Err(MkError::Transport(error.to_string()));
                 }
             };
             let status = res.status();
-            let body = res.text().await.map_err(|e| e.to_string())?;
+            let body = res
+                .text()
+                .await
+                .map_err(|e| MkError::Transport(e.to_string()))?;
             if status.as_u16() == 401 && !retried {
                 retried = true;
                 self.invalidate_dev();
                 continue;
             }
             if !status.is_success() {
-                return Err(format!(
-                    "{path}: HTTP {} {}",
-                    status.as_u16(),
-                    &body[..body.len().min(200)]
-                ));
+                return Err(MkError::http(path, status.as_u16(), &body));
             }
-            return serde_json::from_str(&body).map_err(|e| format!("{path}: json: {e}"));
+            return serde_json::from_str(&body).map_err(|e| MkError::Decode {
+                path: path.to_string(),
+                message: e.to_string(),
+            });
         }
     }
 
     /// /v1/me/* — the library endpoints; needs the music-user-token.
-    pub async fn me_get(&self, path: &str, query: &[(&str, &str)]) -> Result<Value, String> {
-        let ut = Self::user_token()
-            .ok_or("no music-user-token — sign in from Settings or `melbad auth open`")?;
+    pub async fn me_get(&self, path: &str, query: &[(&str, &str)]) -> Result<Value, MkError> {
+        let ut = Self::user_token().ok_or(MkError::NotSignedIn)?;
         let dt = self.dev_token().await?;
         let req = self
             .http
@@ -277,20 +364,28 @@ impl MusicKit {
             .header("Authorization", format!("Bearer {dt}"))
             .header("Music-User-Token", ut)
             .header("Origin", ORIGIN);
-        let res = req.query(query).send().await.map_err(|e| e.to_string())?;
+        let res = req
+            .query(query)
+            .send()
+            .await
+            .map_err(|e| MkError::Transport(e.to_string()))?;
         let status = res.status();
-        let body = res.text().await.map_err(|e| e.to_string())?;
+        let body = res
+            .text()
+            .await
+            .map_err(|e| MkError::Transport(e.to_string()))?;
         if !status.is_success() {
             if Self::reject_expired(status) {
-                return Err(format!("{path}: Apple Music sign-in expired"));
+                return Err(MkError::SignInExpired {
+                    path: path.to_string(),
+                });
             }
-            return Err(format!(
-                "{path}: HTTP {} {}",
-                status.as_u16(),
-                &body[..body.len().min(200)]
-            ));
+            return Err(MkError::http(path, status.as_u16(), &body));
         }
-        serde_json::from_str(&body).map_err(|e| format!("{path}: json: {e}"))
+        serde_json::from_str(&body).map_err(|e| MkError::Decode {
+            path: path.to_string(),
+            message: e.to_string(),
+        })
     }
 
     /// Removes the stored user token at `path` (sign-out, expiry).
@@ -319,7 +414,7 @@ impl MusicKit {
         method: reqwest::Method,
         path: &str,
         query: &[(String, String)],
-    ) -> Result<(), String> {
+    ) -> Result<(), MkError> {
         self.me_send(method, path, query, None).await.map(|_| ())
     }
 
@@ -331,9 +426,8 @@ impl MusicKit {
         path: &str,
         query: &[(String, String)],
         body: Option<&Value>,
-    ) -> Result<Value, String> {
-        let ut = Self::user_token()
-            .ok_or("no music-user-token — sign in from Settings or `melbad auth open`")?;
+    ) -> Result<Value, MkError> {
+        let ut = Self::user_token().ok_or(MkError::NotSignedIn)?;
         let dt = self.dev_token().await?;
         let mut req = self
             .http
@@ -353,7 +447,7 @@ impl MusicKit {
             }
             Err(error) => {
                 self.reach.store(2, Ordering::Relaxed);
-                return Err(error.to_string());
+                return Err(MkError::Transport(error.to_string()));
             }
         };
         let status = res.status();
@@ -362,13 +456,11 @@ impl MusicKit {
             return Ok(serde_json::from_str(&text).unwrap_or(Value::Null));
         }
         if Self::reject_expired(status) {
-            return Err(format!("{path}: Apple Music sign-in expired"));
+            return Err(MkError::SignInExpired {
+                path: path.to_string(),
+            });
         }
-        Err(format!(
-            "{path}: HTTP {} {}",
-            status.as_u16(),
-            &text[..text.len().min(200)]
-        ))
+        Err(MkError::http(path, status.as_u16(), &text))
     }
 
     /// Per-uri library membership flags, batched into one catalog request
@@ -383,7 +475,7 @@ impl MusicKit {
     /// therefore means "in the library **or** rated", and the rating read is
     /// best-effort: an account or storefront that refuses it must not take
     /// the library answer down with it.
-    pub async fn contains(&self, uris: &[String]) -> Result<Vec<bool>, String> {
+    pub async fn contains(&self, uris: &[String]) -> Result<Vec<bool>, MkError> {
         let mut flags = vec![false; uris.len()];
         for kind in ["songs", "albums", "artists", "playlists"] {
             let idx: Vec<usize> = uris
@@ -506,7 +598,7 @@ impl MusicKit {
     /// an account with no such playlist, or one that keeps it past the first
     /// page of the library list simply yields `None`, and the caller keeps its
     /// library-backed view.
-    pub async fn favorites_playlist(&self) -> Result<Option<String>, String> {
+    pub async fn favorites_playlist(&self) -> Result<Option<String>, MkError> {
         let listed = self
             .me_get("/library/playlists", &[("limit", "50")])
             .await?;
@@ -531,7 +623,7 @@ impl MusicKit {
 
     /// Whether every song a playlist lists carries a like. `None` when the
     /// playlist is too short to tell.
-    async fn playlist_is_entirely_rated(&self, id: &str) -> Result<bool, String> {
+    async fn playlist_is_entirely_rated(&self, id: &str) -> Result<bool, MkError> {
         let listed = self
             .me_get(
                 &format!("/library/playlists/{id}/tracks"),
@@ -554,7 +646,7 @@ impl MusicKit {
 
     /// Record or clear the like/dislike rating for a song, so the account's
     /// own "Favorite Songs" list agrees with the heart this app drew.
-    async fn set_rating(&self, id: &str, value: Option<i64>) -> Result<(), String> {
+    async fn set_rating(&self, id: &str, value: Option<i64>) -> Result<(), MkError> {
         match value {
             Some(value) => {
                 let body = rating_body(value);
@@ -581,7 +673,7 @@ impl MusicKit {
     /// Save catalog uris to the user library — one POST per kind. Songs are
     /// also rated (value 1) so the account's "Favorite Songs" list shows the
     /// same heart this app drew; adding to the library alone leaves them out.
-    pub async fn save(&self, uris: &[String]) -> Result<(), String> {
+    pub async fn save(&self, uris: &[String]) -> Result<(), MkError> {
         for kind in ["songs", "albums", "artists", "playlists"] {
             let ids: Vec<String> = uris
                 .iter()
@@ -618,7 +710,7 @@ impl MusicKit {
     /// The rating is cleared first and independently: a song loved from the
     /// Apple Music app has no library copy at all, so clearing only the
     /// library membership would leave the heart on after the next read.
-    pub async fn unsave(&self, uris: &[String]) -> Result<(), String> {
+    pub async fn unsave(&self, uris: &[String]) -> Result<(), MkError> {
         for uri in uris {
             let Some((kind, id)) = apple_ref(uri) else {
                 continue;
@@ -649,7 +741,7 @@ impl MusicKit {
     /// Closest Apple analog of Spotify's top-tracks: the play-history tail.
     /// heavy-rotation only yields playlists/stations; recents are the only
     /// personal song signal /v1/me exposes.
-    pub async fn top_tracks(&self, offset: u32) -> Result<Page<Track>, String> {
+    pub async fn top_tracks(&self, offset: u32) -> Result<Page<Track>, MkError> {
         let off = offset.to_string();
         let v = self
             .me_get(
@@ -674,7 +766,7 @@ impl MusicKit {
 
     /// Personalized artist stations carry `ra.<artist-id>` ids — the numeric
     /// suffix is the catalog artist id (verified: ra.573943518 → LiSA).
-    pub async fn top_artists(&self) -> Result<Vec<Artist>, String> {
+    pub async fn top_artists(&self) -> Result<Vec<Artist>, MkError> {
         let v = self.me_get("/recommendations", &[]).await?;
         let ids: Vec<String> = v["data"]
             .as_array()
@@ -707,7 +799,7 @@ impl MusicKit {
     /// Seed fields are ignored: Apple Music recommendations are
     /// server-side personalized. Expand the first recommended playlist or
     /// album into tracks so the shelf shows songs, not a dead list.
-    pub async fn recommendations(&self) -> Result<Vec<Track>, String> {
+    pub async fn recommendations(&self) -> Result<Vec<Track>, MkError> {
         let v = self.me_get("/recommendations", &[]).await?;
         let groups = v["data"].as_array().cloned().unwrap_or_default();
         let mut pick = None;
@@ -742,7 +834,11 @@ impl MusicKit {
 
     /// Create a library playlist. Verified live: POST answers 201 with the
     /// library-playlists resource (id p.*).
-    pub async fn playlist_create(&self, name: &str, description: &str) -> Result<Playlist, String> {
+    pub async fn playlist_create(
+        &self,
+        name: &str,
+        description: &str,
+    ) -> Result<Playlist, MkError> {
         let body = serde_json::json!({
             "attributes": { "name": name, "description": description },
         });
@@ -759,7 +855,7 @@ impl MusicKit {
 
     /// Add catalog songs to a library playlist — POST {id}/tracks with
     /// {data:[{id, type:"songs"}]} (verified 204).
-    pub async fn playlist_add(&self, playlist_id: &str, uris: &[String]) -> Result<(), String> {
+    pub async fn playlist_add(&self, playlist_id: &str, uris: &[String]) -> Result<(), MkError> {
         let data: Vec<Value> = uris
             .iter()
             .filter_map(|u| apple_ref(u))
@@ -784,7 +880,7 @@ impl MusicKit {
     /// itself (not /tracks): DELETE {pid}?ids[library-songs]={i.*}&mode=all
     /// (verified 204 — the shape took live probing to find). Track uris hold
     /// catalog ids; each must resolve to its library-song i.* id first.
-    pub async fn playlist_remove(&self, playlist_id: &str, uris: &[String]) -> Result<(), String> {
+    pub async fn playlist_remove(&self, playlist_id: &str, uris: &[String]) -> Result<(), MkError> {
         let mut lib_ids = Vec::new();
         for uri in uris {
             let Some(("songs", id)) = apple_ref(uri) else {
@@ -819,7 +915,7 @@ impl MusicKit {
         &self,
         playlist_id: &str,
         uris: &[String],
-    ) -> Result<Vec<String>, String> {
+    ) -> Result<Vec<String>, MkError> {
         let v = self
             .me_get(
                 &format!("/library/playlists/{playlist_id}/tracks"),
@@ -852,7 +948,7 @@ impl MusicKit {
 
     /// Delete a library playlist — DELETE {id} verified 204 on
     /// amp-api-edge (the public host 401s for web-origin tokens).
-    pub async fn playlist_delete(&self, playlist_id: &str) -> Result<(), String> {
+    pub async fn playlist_delete(&self, playlist_id: &str) -> Result<(), MkError> {
         self.me_write(
             reqwest::Method::DELETE,
             &format!("/library/playlists/{playlist_id}"),
@@ -864,27 +960,39 @@ impl MusicKit {
     /// Line-synced lyrics. api.music.apple.com denies this endpoint for
     /// public developer tokens (error 40012); amp-api-edge — the host the
     /// web player itself calls — serves it.
-    pub async fn lyrics(&self, id: &str) -> Result<Option<crate::lyrics::Lyrics>, String> {
+    pub async fn lyrics(&self, id: &str) -> Result<Option<crate::lyrics::Lyrics>, MkError> {
         let Some(ut) = Self::user_token() else {
-            return Err("sign in for lyrics".into());
+            return Err(MkError::NotSignedIn);
         };
         let dt = self.dev_token().await?;
+        let path = format!("/songs/{id}/lyrics");
         let res = self
             .http
-            .get(format!("{AMP_API}/{}/songs/{id}/lyrics", self.storefront))
+            .get(format!("{AMP_API}/{}{path}", self.storefront))
             .header("Authorization", format!("Bearer {dt}"))
             .header("Music-User-Token", ut)
             .header("Origin", ORIGIN)
             .send()
             .await
-            .map_err(|e| e.to_string())?;
-        if res.status().as_u16() == 404 {
+            .map_err(|e| MkError::Transport(e.to_string()))?;
+        let status = res.status();
+        if status.as_u16() == 404 {
             return Ok(None);
         }
-        if Self::reject_expired(res.status()) {
-            return Err("lyrics: Apple Music sign-in expired".into());
+        if Self::reject_expired(status) {
+            return Err(MkError::SignInExpired { path });
         }
-        let v: Value = res.json().await.map_err(|e| e.to_string())?;
+        let body = res
+            .text()
+            .await
+            .map_err(|e| MkError::Transport(e.to_string()))?;
+        if !status.is_success() {
+            return Err(MkError::http(path, status.as_u16(), &body));
+        }
+        let v: Value = serde_json::from_str(&body).map_err(|e| MkError::Decode {
+            path,
+            message: e.to_string(),
+        })?;
         let ttml = v["data"]
             .as_array()
             .and_then(|d| d[0]["attributes"]["ttml"].as_str())
@@ -912,7 +1020,7 @@ fn ttml_ms(t: &str) -> Option<u32> {
     let ms: u32 = match frac.len() {
         0 => 0,
         1..=3 => frac.parse::<u32>().ok()? * 10u32.pow(3 - frac.len() as u32),
-        _ => frac[..3].parse().ok()?,
+        _ => frac.get(..3)?.parse().ok()?,
     };
     h.checked_mul(60)?
         .checked_add(m)?
@@ -1596,6 +1704,25 @@ mod ttml_tests {
         assert_eq!(super::ttml_ms("6.460"), Some(6460));
         assert_eq!(super::ttml_ms("75.5s"), Some(75500));
         assert_eq!(super::ttml_ms("99999999.0"), None);
+        assert_eq!(super::ttml_ms("1.aあいう"), None);
+        assert_eq!(super::ttml_ms("1.あいう"), None);
+    }
+
+    #[test]
+    fn mk_error_truncates_utf8_and_extracts_title_from_json() {
+        let long_jp = format!(
+            "{{\"padding\":\"{}\",\"errors\":[{{\"title\": \"Resource Not Found\"}}]}}",
+            "あ".repeat(100)
+        );
+        let err = super::MkError::http("/albums/l.x", 404, &long_jp);
+        assert!(err.is_status(404));
+        let api = crate::api::ApiError::from(err);
+        assert_eq!(api.status(), Some(404));
+        assert!(!api.is_network());
+        assert_eq!(
+            api.to_string(),
+            "Apple Music: Resource Not Found (HTTP 404)"
+        );
     }
 
     #[test]
