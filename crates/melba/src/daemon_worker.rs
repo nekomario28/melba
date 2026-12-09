@@ -1942,24 +1942,67 @@ async fn catalog_answer(mk: &MusicKit, request: ApiRequest) -> Option<ApiRespons
             Some(ApiResponse::ArtistTopTracks { id, result })
         }
         ApiRequest::ArtistAlbums { id, groups, offset } => {
-            let result = mk
-                .get(&format!("/artists/{id}"), &[("views", "full-albums")])
-                .await
-                .map(|v| {
-                    let albums: Vec<crate::api::models::Album> =
-                        v["data"][0]["views"]["full-albums"]["data"]
-                            .as_array()
-                            .map(|data| data.iter().map(crate::mk::album).collect())
-                            .unwrap_or_default();
-                    Page {
-                        total: albums.len() as u32,
-                        limit: albums.len() as u32,
-                        offset,
-                        items: albums,
-                        next: None,
-                    }
-                })
-                .map_err(err);
+            let views = discography_views(&groups);
+            let result = match views.as_slice() {
+                // One view pages through Apple's offsets with Load more.
+                [(view, group)] => {
+                    artist_view_page(mk, &id, view, group, offset)
+                        .await
+                        .map(|(items, more)| Page {
+                            total: offset + items.len() as u32 + u32::from(more),
+                            limit: VIEW_PAGE,
+                            offset,
+                            items,
+                            next: more.then(String::new),
+                        })
+                }
+                // Several views are fetched together and merged at once.
+                _ if offset == 0 => {
+                    let id = id.as_str();
+                    let fetch = |index: usize| {
+                        let view = views.get(index).copied();
+                        async move {
+                            match view {
+                                Some((view, group)) => {
+                                    match artist_view_head(mk, id, view, group).await {
+                                        Ok(albums) => Ok(albums),
+                                        Err(e) if optional_view(view) => {
+                                            log::warn!("artist {id} {view}: {e}");
+                                            Ok(Vec::new())
+                                        }
+                                        Err(e) => Err(e),
+                                    }
+                                }
+                                None => Ok(Vec::new()),
+                            }
+                        }
+                    };
+                    let (a, b, c, d, e) =
+                        tokio::join!(fetch(0), fetch(1), fetch(2), fetch(3), fetch(4));
+                    [a, b, c, d, e]
+                        .into_iter()
+                        .collect::<Result<Vec<_>, String>>()
+                        .map(|lists| {
+                            let items = merge_discography(lists);
+                            Page {
+                                total: items.len() as u32,
+                                limit: items.len() as u32,
+                                offset,
+                                items,
+                                next: None,
+                            }
+                        })
+                }
+                // A merged list arrives whole; a later offset adds nothing.
+                _ => Ok(Page {
+                    total: offset,
+                    limit: 0,
+                    offset,
+                    items: Vec::new(),
+                    next: None,
+                }),
+            }
+            .map_err(err);
             Some(ApiResponse::ArtistAlbums {
                 id,
                 groups,
@@ -2408,6 +2451,113 @@ async fn catalog_answer(mk: &MusicKit, request: ApiRequest) -> Option<ApiRespons
         }),
         _ => None,
     }
+}
+
+/// Apple artist views for a discography filter's `groups`, each with the
+/// album group its albums belong to.
+fn discography_views(groups: &str) -> Vec<(&'static str, &'static str)> {
+    let mut views = Vec::new();
+    for group in groups.split(',').map(str::trim) {
+        match group {
+            "album" => {
+                views.push(("full-albums", "album"));
+                views.push(("live-albums", "album"));
+            }
+            "single" => views.push(("singles", "single")),
+            "compilation" => views.push(("compilation-albums", "compilation")),
+            "appears_on" => views.push(("appears-on-albums", "appears_on")),
+            _ => {}
+        }
+    }
+    views
+}
+
+/// Views a filter can do without: when one fails, the rest still show.
+fn optional_view(view: &str) -> bool {
+    matches!(view, "live-albums" | "compilation-albums")
+}
+
+/// The most an artist view returns per request (Apple rejects 101).
+const VIEW_PAGE: u32 = 100;
+
+/// One page of an artist view, newest first as Apple orders them, and
+/// whether Apple has more after it. `/artists/{id}?views=` stops at 10 per
+/// view; the view endpoint pages.
+async fn artist_view_page(
+    mk: &MusicKit,
+    id: &str,
+    view: &str,
+    group: &str,
+    offset: u32,
+) -> Result<(Vec<crate::api::models::Album>, bool), String> {
+    let offset = offset.to_string();
+    let limit = VIEW_PAGE.to_string();
+    let v = match mk
+        .get(
+            &format!("/artists/{id}/view/{view}"),
+            &[("limit", &limit), ("offset", &offset)],
+        )
+        .await
+    {
+        Ok(v) => v,
+        // An artist with nothing in a view (no live albums, say) gets a
+        // 404 "No related resources" rather than an empty list.
+        Err(e) if e.contains(": HTTP 404 ") => return Ok((Vec::new(), false)),
+        Err(e) => return Err(e),
+    };
+    let data = v["data"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let albums: Vec<_> = data
+        .iter()
+        .map(|d| {
+            let mut album = crate::mk::album(d);
+            album.album_type = Some(
+                if group == "appears_on" {
+                    "album"
+                } else {
+                    group
+                }
+                .into(),
+            );
+            album.album_group = Some(group.into());
+            album
+        })
+        .collect();
+    let more = v["next"].as_str().is_some() && !albums.is_empty();
+    Ok((albums, more))
+}
+
+/// The first pages of one view, for a filter that mixes several views.
+/// A few pages cover nearly every artist; a filter of one view pages on
+/// with Load more instead.
+async fn artist_view_head(
+    mk: &MusicKit,
+    id: &str,
+    view: &str,
+    group: &str,
+) -> Result<Vec<crate::api::models::Album>, String> {
+    const PAGES: u32 = 3;
+    let mut albums = Vec::new();
+    for page in 0..PAGES {
+        let (items, more) = artist_view_page(mk, id, view, group, page * VIEW_PAGE).await?;
+        albums.extend(items);
+        if !more {
+            break;
+        }
+    }
+    Ok(albums)
+}
+
+/// Albums from several views as one list: each album once, newest first.
+/// ISO dates sort as strings; undated albums go last.
+fn merge_discography(views: Vec<Vec<crate::api::models::Album>>) -> Vec<crate::api::models::Album> {
+    let mut seen = std::collections::HashSet::new();
+    let mut albums: Vec<_> = views
+        .into_iter()
+        .flatten()
+        .filter(|album| seen.insert(album.id.clone()))
+        .collect();
+    albums.sort_by(|a, b| b.release_date.cmp(&a.release_date));
+    albums
 }
 
 /// The name, avatar and subscription state of the signed-in Apple account,
@@ -3531,6 +3681,43 @@ mod tests {
             received.try_recv().is_err(),
             "empty-URI loads must be ignored instead of emitting daemon errors"
         );
+    }
+
+    #[test]
+    fn discography_views_follow_the_filter() {
+        let views = super::discography_views("album,single,compilation");
+        assert!(views.contains(&("singles", "single")));
+        assert!(views.contains(&("full-albums", "album")));
+        assert!(views.contains(&("compilation-albums", "compilation")));
+        assert!(views.len() <= 5, "the merge joins at most five views");
+        assert_eq!(
+            super::discography_views("single"),
+            vec![("singles", "single")]
+        );
+        assert_eq!(
+            super::discography_views("appears_on"),
+            vec![("appears-on-albums", "appears_on")]
+        );
+    }
+
+    #[test]
+    fn merged_discography_is_newest_first_without_repeats() {
+        use crate::api::models::Album;
+        let album = |id: &str, date: Option<&str>| Album {
+            id: id.into(),
+            release_date: date.map(str::to_string),
+            ..Album::default()
+        };
+        let merged = super::merge_discography(vec![
+            vec![album("a", Some("2024-09-06")), album("u", None)],
+            vec![
+                album("s", Some("2026-11-06")),
+                album("a", Some("2024-09-06")),
+            ],
+            vec![album("c", Some("2025-04-09"))],
+        ]);
+        let ids: Vec<&str> = merged.iter().map(|album| album.id.as_str()).collect();
+        assert_eq!(ids, ["s", "c", "a", "u"]);
     }
 }
 
