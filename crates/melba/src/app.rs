@@ -2644,7 +2644,13 @@ impl App {
                         for artist in &page.items {
                             self.saved.insert(artist.uri.clone(), true);
                         }
-                        list.items.extend(page.items);
+                        // Library entries on different pages can link to the
+                        // same catalog artist; the shelf keys rows by URI.
+                        for artist in page.items {
+                            if !list.items.iter().any(|seen| seen.uri == artist.uri) {
+                                list.items.push(artist);
+                            }
+                        }
                         let next = page.cursors.and_then(|cursors| cursors.after);
                         list.complete = next.is_none() || received == 0;
                         list.after = next;
