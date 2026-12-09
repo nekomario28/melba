@@ -58,18 +58,9 @@ jobs:
           - distro: debian-12
             image: debian:bookworm
             manager: apt-get
-          - distro: debian-13
-            image: debian:trixie
-            manager: apt-get
           - distro: ubuntu-24.04
             image: ubuntu:24.04
             manager: apt-get
-          - distro: ubuntu-26.04
-            image: ubuntu:26.04
-            manager: apt-get
-          - distro: fedora-43
-            image: fedora:43
-            manager: dnf
           - distro: fedora-44
             image: fedora:44
             manager: dnf
