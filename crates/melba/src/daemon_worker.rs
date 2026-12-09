@@ -26,10 +26,10 @@ use tokio::sync::mpsc::UnboundedReceiver;
 
 use std::sync::Arc;
 
-use crate::api::ApiError;
 use crate::api::models::{
     ArtistRef, AudioOutputs, CursorPage, Device, Image, PlayableItem, PlaybackState, Track, User,
 };
+use crate::api::{ApiError, ApiSource};
 use crate::backend::{ApiRequest, ApiResponse, AuthStatus, Command, Event, LocalPlayback};
 use crate::mk::MusicKit;
 use crate::player::{LoadSpec, LocalState, LocalTrack, Playback, PlayerCommand, RepeatMode};
@@ -1786,12 +1786,48 @@ fn page_of<T>(
     })
 }
 
+/// Classifies a MusicKit error string. Only a transport failure means the
+/// service was not reached; an HTTP status (404 for an id the storefront
+/// does not carry, say) must not show up as "you're offline".
+fn mk_error(e: String) -> ApiError {
+    // `MusicKit::get` and `me_get` write "{path}: HTTP {code} {body}".
+    let status = e.find(": HTTP ").and_then(|at| {
+        let rest = &e[at + 7..];
+        let code = rest.get(..3)?.parse::<u16>().ok()?;
+        Some((code, rest.get(3..).unwrap_or_default().trim()))
+    });
+    match status {
+        Some((429, _)) => ApiError::RateLimited,
+        Some((status, body)) => {
+            log::debug!("MusicKit: {e}");
+            // Apple's error body names the problem ("Resource Not Found");
+            // the raw path and JSON are kept out of the interface.
+            let title = body
+                .split_once("\"title\":\"")
+                .and_then(|(_, rest)| rest.split_once('"'))
+                .map(|(title, _)| title)
+                .filter(|title| !title.is_empty());
+            let message = match title {
+                Some(title) => format!("Apple Music: {title} (HTTP {status})"),
+                None => format!("Apple Music returned HTTP {status}"),
+            };
+            ApiError::Status { status, message }
+        }
+        None if e.ends_with(": Apple Music sign-in expired") => ApiError::SignInExpired {
+            api_source: ApiSource::Personal,
+        },
+        None if e.contains(": json: ") => ApiError::Decode(e),
+        None if e.starts_with("no music-user-token") => ApiError::NotSignedIn,
+        None => ApiError::Network(e),
+    }
+}
+
 /// MusicKit-backed answers for catalog requests. `None` = unhandled; the
 /// app keeps its optimistic answer rather than an error toast.
 async fn catalog_answer(mk: &MusicKit, request: ApiRequest) -> Option<ApiResponse> {
     use crate::api::models::{Page, PlaylistItem, SavedAlbum, SavedTrack, SearchResults};
 
-    let err = |e: String| ApiError::Network(e);
+    let err = mk_error;
     let for_queue = matches!(request, ApiRequest::AlbumQueueTracks { .. });
     match request {
         ApiRequest::Search { query, serial } => {
@@ -2928,6 +2964,38 @@ mod tests {
         profile_user, sign_in_command,
     };
     use crate::api::models::Image;
+
+    #[test]
+    fn mk_errors_keep_http_statuses_apart_from_offline() {
+        use super::mk_error;
+        use crate::api::ApiError;
+        let e = mk_error(
+            "/albums/l.x: HTTP 404 {\"errors\":[{\"id\":\"X\",\"title\":\"Resource Not Found\"}]}"
+                .into(),
+        );
+        assert_eq!(e.status(), Some(404));
+        assert!(!e.is_network());
+        assert_eq!(e.to_string(), "Apple Music: Resource Not Found (HTTP 404)");
+        let bare = mk_error("/artists/1/view/singles: HTTP 500 ".into());
+        assert_eq!(bare.to_string(), "Apple Music returned HTTP 500");
+        assert!(matches!(
+            mk_error("/x: HTTP 429 slow".into()),
+            ApiError::RateLimited
+        ));
+        assert!(matches!(
+            mk_error("/library/albums: Apple Music sign-in expired".into()),
+            ApiError::SignInExpired { .. }
+        ));
+        assert!(matches!(
+            mk_error("/x: json: eof".into()),
+            ApiError::Decode(_)
+        ));
+        assert!(matches!(
+            mk_error("no music-user-token — sign in".into()),
+            ApiError::NotSignedIn
+        ));
+        assert!(mk_error("error sending request for url (https://x)".into()).is_network());
+    }
 
     /// A queue row the player could name but not cover used to draw the
     /// placeholder, because the reported art URL was parsed and then dropped.
