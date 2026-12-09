@@ -179,10 +179,10 @@ requests a different flow. A request to edit locally is not authorization to
 push, create a PR, merge, tag or publish a release.
 
 Keep commits focused and preserve contributor credit when squash-merging.
-Do not add assistant-attribution trailers. Never create merge commits to bypass
-the linear history. Use fast-forward-only pulls and rebase unpublished commits
-if needed. Rewriting published history requires explicit approval and an exact
-force-with-lease guard; keep a local recovery ref.
+Never create merge commits to bypass the linear history. Use fast-forward-only
+pulls and rebase unpublished commits if needed. Rewriting published history
+requires explicit approval and an exact force-with-lease guard; keep a local
+recovery ref.
 
 ## Disk use
 

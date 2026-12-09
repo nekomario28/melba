@@ -2615,9 +2615,19 @@ impl App {
             ApiResponse::SavedAlbums { offset, .. }
                 if self.library.albums.next_offset != Some(offset) => {}
             ApiResponse::SavedAlbums { offset, result } => match result {
-                Ok(page) => {
+                Ok(mut page) => {
                     for item in &page.items {
                         self.saved.insert(item.album.uri.clone(), true);
+                    }
+                    if offset > 0 {
+                        page.items.retain(|item| {
+                            !self
+                                .library
+                                .albums
+                                .items
+                                .iter()
+                                .any(|seen| seen.album.uri == item.album.uri)
+                        });
                     }
                     self.library.albums.absorb(offset, page);
                 }

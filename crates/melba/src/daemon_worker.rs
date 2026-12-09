@@ -26,12 +26,12 @@ use tokio::sync::mpsc::UnboundedReceiver;
 
 use std::sync::Arc;
 
+use crate::api::ApiError;
 use crate::api::models::{
     ArtistRef, AudioOutputs, CursorPage, Device, Image, PlayableItem, PlaybackState, Track, User,
 };
-use crate::api::{ApiError, ApiSource};
 use crate::backend::{ApiRequest, ApiResponse, AuthStatus, Command, Event, LocalPlayback};
-use crate::mk::MusicKit;
+use crate::mk::{MkError, MusicKit};
 use crate::player::{LoadSpec, LocalState, LocalTrack, Playback, PlayerCommand, RepeatMode};
 
 const BUS: &str = "org.mpris.MediaPlayer2.melba";
@@ -1340,7 +1340,7 @@ impl DaemonWorker {
                 .or_else(|| request.uri.strip_prefix("spotify:track:"))
                 .unwrap_or(&request.uri)
                 .to_string();
-            let result = mk.lyrics(&id).await;
+            let result = mk.lyrics(&id).await.map_err(|e| e.to_string());
             let _ = events.send(Event::Lyrics {
                 uri: request.uri,
                 result,
@@ -1786,48 +1786,12 @@ fn page_of<T>(
     })
 }
 
-/// Classifies a MusicKit error string. Only a transport failure means the
-/// service was not reached; an HTTP status (404 for an id the storefront
-/// does not carry, say) must not show up as "you're offline".
-fn mk_error(e: String) -> ApiError {
-    // `MusicKit::get` and `me_get` write "{path}: HTTP {code} {body}".
-    let status = e.find(": HTTP ").and_then(|at| {
-        let rest = &e[at + 7..];
-        let code = rest.get(..3)?.parse::<u16>().ok()?;
-        Some((code, rest.get(3..).unwrap_or_default().trim()))
-    });
-    match status {
-        Some((429, _)) => ApiError::RateLimited,
-        Some((status, body)) => {
-            log::debug!("MusicKit: {e}");
-            // Apple's error body names the problem ("Resource Not Found");
-            // the raw path and JSON are kept out of the interface.
-            let title = body
-                .split_once("\"title\":\"")
-                .and_then(|(_, rest)| rest.split_once('"'))
-                .map(|(title, _)| title)
-                .filter(|title| !title.is_empty());
-            let message = match title {
-                Some(title) => format!("Apple Music: {title} (HTTP {status})"),
-                None => format!("Apple Music returned HTTP {status}"),
-            };
-            ApiError::Status { status, message }
-        }
-        None if e.ends_with(": Apple Music sign-in expired") => ApiError::SignInExpired {
-            api_source: ApiSource::Personal,
-        },
-        None if e.contains(": json: ") => ApiError::Decode(e),
-        None if e.starts_with("no music-user-token") => ApiError::NotSignedIn,
-        None => ApiError::Network(e),
-    }
-}
-
 /// MusicKit-backed answers for catalog requests. `None` = unhandled; the
 /// app keeps its optimistic answer rather than an error toast.
 async fn catalog_answer(mk: &MusicKit, request: ApiRequest) -> Option<ApiResponse> {
     use crate::api::models::{Page, PlaylistItem, SavedAlbum, SavedTrack, SearchResults};
 
-    let err = mk_error;
+    let err = ApiError::from;
     let for_queue = matches!(request, ApiRequest::AlbumQueueTracks { .. });
     match request {
         ApiRequest::Search { query, serial } => {
@@ -1891,13 +1855,16 @@ async fn catalog_answer(mk: &MusicKit, request: ApiRequest) -> Option<ApiRespons
             let result = mk
                 .get(&format!("/songs/{id}"), &[])
                 .await
+                .map_err(err)
                 .and_then(|v| {
                     v["data"][0]
                         .as_object()
                         .map(|_| crate::mk::song(&v["data"][0]))
-                        .ok_or_else(|| format!("song {id} not found"))
-                })
-                .map_err(err);
+                        .ok_or_else(|| ApiError::Status {
+                            status: 404,
+                            message: format!("song {id} not found"),
+                        })
+                });
             Some(ApiResponse::Track { id, result })
         }
         ApiRequest::Album { id } => {
@@ -2017,7 +1984,7 @@ async fn catalog_answer(mk: &MusicKit, request: ApiRequest) -> Option<ApiRespons
                         tokio::join!(fetch(0), fetch(1), fetch(2), fetch(3), fetch(4));
                     [a, b, c, d, e]
                         .into_iter()
-                        .collect::<Result<Vec<_>, String>>()
+                        .collect::<Result<Vec<_>, MkError>>()
                         .map(|lists| {
                             let items = merge_discography(lists);
                             Page {
@@ -2142,11 +2109,13 @@ async fn catalog_answer(mk: &MusicKit, request: ApiRequest) -> Option<ApiRespons
                         &format!("/library/playlists/{id}/tracks"),
                         &[("limit", "4"), ("offset", "0")],
                     )
-                    .await?
+                    .await
+                    .map_err(err)?
                 } else {
                     let full = mk
                         .get(&format!("/playlists/{id}"), &[("extend", "audioVariants")])
-                        .await?;
+                        .await
+                        .map_err(err)?;
                     let mut sliced = full.clone();
                     let tracks = full["data"][0]["relationships"]["tracks"]["data"]
                         .as_array()
@@ -2171,12 +2140,13 @@ async fn catalog_answer(mk: &MusicKit, request: ApiRequest) -> Option<ApiRespons
                     }
                 }
                 if covers.is_empty() {
-                    return Err("no cover art in this playlist's tracks".to_string());
+                    return Err(ApiError::Decode(
+                        "no cover art in this playlist's tracks".to_string(),
+                    ));
                 }
                 Ok(covers)
             }
-            .await
-            .map_err(err);
+            .await;
             Some(ApiResponse::PlaylistMosaic { id, result })
         }
         ApiRequest::MyPlaylists { offset, generation } => {
@@ -2346,9 +2316,11 @@ async fn catalog_answer(mk: &MusicKit, request: ApiRequest) -> Option<ApiRespons
                     let next = v["next"].as_str().map(str::to_string);
                     // Apple's own next page starts a full page on, even
                     // when entries above were folded together.
-                    let cursors = next.as_ref().filter(|_| !data.is_empty()).map(|_| {
+                    let cursors = next.as_deref().filter(|_| !data.is_empty()).map(|url| {
+                        let next_offset =
+                            next_offset_from_url(url).unwrap_or_else(|| offset.saturating_add(100));
                         crate::api::models::Cursors {
-                            after: Some((offset + 100).to_string()),
+                            after: Some(next_offset.to_string()),
                             before: None,
                         }
                     });
@@ -2525,7 +2497,7 @@ async fn artist_view_page(
     view: &str,
     group: &str,
     offset: u32,
-) -> Result<(Vec<crate::api::models::Album>, bool), String> {
+) -> Result<(Vec<crate::api::models::Album>, bool), MkError> {
     let offset = offset.to_string();
     let limit = VIEW_PAGE.to_string();
     let v = match mk
@@ -2538,7 +2510,7 @@ async fn artist_view_page(
         Ok(v) => v,
         // An artist with nothing in a view (no live albums, say) gets a
         // 404 "No related resources" rather than an empty list.
-        Err(e) if e.contains(": HTTP 404 ") => return Ok((Vec::new(), false)),
+        Err(e) if e.is_status(404) => return Ok((Vec::new(), false)),
         Err(e) => return Err(e),
     };
     let data = v["data"].as_array().map(Vec::as_slice).unwrap_or_default();
@@ -2570,7 +2542,7 @@ async fn artist_view_head(
     id: &str,
     view: &str,
     group: &str,
-) -> Result<Vec<crate::api::models::Album>, String> {
+) -> Result<Vec<crate::api::models::Album>, MkError> {
     const PAGES: u32 = 3;
     let mut albums = Vec::new();
     for page in 0..PAGES {
@@ -2776,6 +2748,14 @@ fn profile_user(v: &serde_json::Value) -> Option<User> {
     })
 }
 
+fn next_offset_from_url(url: &str) -> Option<u32> {
+    let query = url.split_once('?')?.1;
+    query.split('&').find_map(|pair| {
+        let (k, v) = pair.split_once('=')?;
+        (k == "offset").then(|| v.parse().ok()).flatten()
+    })
+}
+
 /// /v1/me/recent/played/tracks → the Recents row.
 async fn recent(
     mk: &MusicKit,
@@ -2787,7 +2767,7 @@ async fn recent(
             &[("limit", &limit.min(25).to_string())],
         )
         .await
-        .map_err(ApiError::Network)?;
+        .map_err(ApiError::from)?;
     Ok(CursorPage {
         items: v["data"]
             .as_array()
@@ -2967,34 +2947,63 @@ mod tests {
 
     #[test]
     fn mk_errors_keep_http_statuses_apart_from_offline() {
-        use super::mk_error;
         use crate::api::ApiError;
-        let e = mk_error(
-            "/albums/l.x: HTTP 404 {\"errors\":[{\"id\":\"X\",\"title\":\"Resource Not Found\"}]}"
-                .into(),
-        );
+        use crate::mk::MkError;
+        let e = ApiError::from(MkError::http(
+            "/albums/l.x",
+            404,
+            "{\"errors\":[{\"id\":\"X\",\"title\":\"Resource Not Found\"}]}",
+        ));
         assert_eq!(e.status(), Some(404));
         assert!(!e.is_network());
         assert_eq!(e.to_string(), "Apple Music: Resource Not Found (HTTP 404)");
-        let bare = mk_error("/artists/1/view/singles: HTTP 500 ".into());
+        let bare = ApiError::from(MkError::http("/artists/1/view/singles", 500, ""));
         assert_eq!(bare.to_string(), "Apple Music returned HTTP 500");
         assert!(matches!(
-            mk_error("/x: HTTP 429 slow".into()),
+            ApiError::from(MkError::http("/x", 429, "slow")),
             ApiError::RateLimited
         ));
         assert!(matches!(
-            mk_error("/library/albums: Apple Music sign-in expired".into()),
+            ApiError::from(MkError::SignInExpired {
+                path: "/library/albums".into(),
+            }),
             ApiError::SignInExpired { .. }
         ));
         assert!(matches!(
-            mk_error("/x: json: eof".into()),
+            ApiError::from(MkError::Decode {
+                path: "/x".into(),
+                message: "eof".into(),
+            }),
             ApiError::Decode(_)
         ));
         assert!(matches!(
-            mk_error("no music-user-token — sign in".into()),
+            ApiError::from(MkError::NotSignedIn),
             ApiError::NotSignedIn
         ));
-        assert!(mk_error("error sending request for url (https://x)".into()).is_network());
+        assert!(
+            ApiError::from(MkError::Transport(
+                "error sending request for url (https://x)".into(),
+            ))
+            .is_network()
+        );
+    }
+
+    #[test]
+    fn next_offset_from_url_parses_query_param() {
+        assert_eq!(
+            super::next_offset_from_url("/v1/me/library/artists?offset=100"),
+            Some(100)
+        );
+        assert_eq!(
+            super::next_offset_from_url(
+                "/v1/me/library/artists?include=catalog&offset=50&limit=50"
+            ),
+            Some(50)
+        );
+        assert_eq!(
+            super::next_offset_from_url("/v1/me/library/artists?limit=100"),
+            None
+        );
     }
 
     /// A queue row the player could name but not cover used to draw the

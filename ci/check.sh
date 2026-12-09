@@ -41,10 +41,14 @@ skip() { say "$1" "SKIP($2)"; skips=$((skips+1)); }
 python3 -m unittest discover -s ci -p 'test_*.py' && pass "ci.python" || fail "ci.python"
 
 # 1. build + tests
-cargo test --quiet 2>/dev/null && pass "cargo.test" || fail "cargo.test"
-# Exercise the models Home and the player bar consume, not just daemon units.
-cargo test --locked --quiet --manifest-path crates/melba/Cargo.toml --test music_data \
-  && pass "gui.music-data" || fail "gui.music-data"
+if [ "${MELBA_SKIP_CARGO_TEST:-0}" != "1" ]; then
+  cargo test --locked --quiet 2>/dev/null && pass "cargo.test" || fail "cargo.test"
+  # Exercise the models Home and the player bar consume, not just daemon units.
+  cargo test --locked --quiet --manifest-path crates/melba/Cargo.toml --test music_data \
+    && pass "gui.music-data" || fail "gui.music-data"
+else
+  skip "cargo.test" "already run by caller"
+fi
 
 # 2. importer -> schema contract (all fixtures)
 if [ -f "$SCHEMA" ]; then

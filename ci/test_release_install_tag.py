@@ -65,8 +65,13 @@ class ReleaseInstallTag(unittest.TestCase):
         two `with:` keys, the workflow failed to start with zero jobs, and the
         required check simply never appeared.
         """
-        for name in ("ci.yml", "portable-baseline.yml", "arm64-build.yml"):
-            lines = (ROOT / ".github" / "workflows" / name).read_text().splitlines()
+        yaml_files = [
+            *sorted((ROOT / ".github" / "workflows").glob("*.yml")),
+            *sorted((ROOT / ".github" / "actions").glob("*/action.yml")),
+        ]
+        self.assertTrue(yaml_files)
+        for path in yaml_files:
+            lines = path.read_text().splitlines()
             seen: list[int] = []
             for line in lines:
                 indent = len(line) - len(line.lstrip())
@@ -74,7 +79,7 @@ class ReleaseInstallTag(unittest.TestCase):
                     # a new list item is a new mapping; the same indent is fine there
                     seen = []
                 if line.strip() == "with:":
-                    assert indent not in seen, f"{name}: two `with:` blocks at one level"
+                    assert indent not in seen, f"{path.name}: two `with:` blocks at one level"
                     seen = [i for i in seen if i < indent]
                     seen.append(indent)
 
@@ -97,14 +102,38 @@ class ReleaseInstallTag(unittest.TestCase):
         pinned = (ROOT / "rust-toolchain.toml").read_text()
         channel = re.search(r'channel\s*=\s*"([0-9.]+)"', pinned)
         assert channel, "rust-toolchain.toml must name an exact version"
-        version = channel.group(1)
-        for name in ("ci.yml", "portable-baseline.yml", "arm64-build.yml"):
-            workflow = (ROOT / ".github" / "workflows" / name).read_text()
-            for block in workflow.split("dtolnay/rust-toolchain@")[1:]:
-                head = block.split("\n      - ")[0][:600]
-                assert f'toolchain: "{version}"' in head, (
-                    f"{name} installs a floating toolchain; pin {version}"
-                )
+        setup_action = (ROOT / ".github" / "actions" / "setup-rust" / "action.yml").read_text()
+        self.assertIn("rust-toolchain.toml", setup_action)
+        self.assertIn("dtolnay/rust-toolchain@", setup_action)
+        self.assertIn("steps.pins.outputs.toolchain", setup_action)
+        # Verify the action's version extractors resolve real semvers.
+        extracted_toolchain = subprocess.run(
+            ["bash", "-c", "sed -n 's/^channel = \"\\([^\"]*\\)\"/\\1/p' rust-toolchain.toml | head -1"],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.strip()
+        self.assertEqual(extracted_toolchain, channel.group(1))
+        extracted_about = subprocess.run(
+            [
+                "bash",
+                "-c",
+                "sed -n 's/.*cargo install cargo-about --version \\([0-9][0-9.]*\\).*/\\1/p' packaging/install-deps.sh | head -1",
+            ],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.strip()
+        self.assertRegex(extracted_about, r"^\d+\.\d+\.\d+$")
+        for path in sorted((ROOT / ".github" / "workflows").glob("*.yml")):
+            workflow = path.read_text()
+            self.assertNotIn(
+                "dtolnay/rust-toolchain@",
+                workflow,
+                f"{path.name} should use ./.github/actions/setup-rust instead of duplicating toolchain setup",
+            )
 
 
 if __name__ == "__main__":
@@ -182,6 +211,12 @@ class ReleaseChannelPublishing(unittest.TestCase):
             self.assertEqual(out.returncode, 2, (bad, out.stdout, out.stderr))
 
     def test_prepare_signed_release_delegates_version_check_for_alpha(self):
+        syntax = subprocess.run(
+            ["bash", "-n", str(ROOT / "ci" / "prepare_signed_release.sh")],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(syntax.returncode, 0, syntax.stderr)
         env = {k: v for k, v in __import__("os").environ.items() if k != "MELBA_SIGNING_KEY_PEM"}
         out = subprocess.run(
             ["bash", str(ROOT / "ci" / "prepare_signed_release.sh"), "/tmp/does-not-exist", "0.4.0-alpha.1"],

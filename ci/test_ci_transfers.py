@@ -172,6 +172,13 @@ class AptTransfers(unittest.TestCase):
             [],
             "these jobs install packages before arming the apt timeouts",
         )
+        deps_script = (ROOT / "ci" / "install-build-deps.sh").read_text(encoding="utf-8")
+        self.assertIn(SCRIPT, deps_script)
+        self.assertLess(
+            deps_script.index(SCRIPT),
+            deps_script.index("apt-get install"),
+            "ci/install-build-deps.sh must arm apt timeouts before installing",
+        )
 
 
 if __name__ == "__main__":
