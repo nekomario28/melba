@@ -2738,10 +2738,12 @@ impl App {
                 }
                 match result {
                     Ok(()) => {
+                        let mut track_changed = false;
                         for uri in &current_uris {
                             self.set_saved_state(uri.clone(), saved);
                             match util::uri_kind(uri) {
                                 Some("track") => {
+                                    track_changed = true;
                                     if self.liked_songs.intent(uri).is_some() {
                                         self.liked_songs.confirm(uri, saved, true);
                                     } else if !saved {
@@ -2754,6 +2756,39 @@ impl App {
                                 Some("album") => self.library.albums.reset(),
                                 Some("artist") => self.library.artists.reset(),
                                 _ => {}
+                            }
+                        }
+                        if track_changed && let Some(fav_id) = self.favorites_playlist.clone() {
+                            if !saved && let Some(page) = self.playlist_pages.get_mut(&fav_id) {
+                                let before = page.items.items.len();
+                                page.items.retain(|item| {
+                                    item.playable().is_none_or(|playable| {
+                                        !current_uris.iter().any(|u| u == playable.uri())
+                                    })
+                                });
+                                let removed = (before - page.items.items.len()) as u32;
+                                page.items.total =
+                                    page.items.total.map(|t| t.saturating_sub(removed));
+                                if let Loadable::Loaded(playlist) = &mut page.playlist
+                                    && let Some(count) =
+                                        playlist.items_count.as_mut().or(playlist.tracks.as_mut())
+                                {
+                                    count.total = count.total.saturating_sub(removed);
+                                }
+                            }
+                            if matches!(self.page(), Page::Playlist(current) if *current == fav_id)
+                            {
+                                if saved {
+                                    self.load_playlist_items_at(&fav_id, 0);
+                                }
+                                if let Some(page) = self.playlist_pages.get(&fav_id) {
+                                    self.backend.api(ApiRequest::Playlist {
+                                        id: fav_id,
+                                        generation: page.generation,
+                                    });
+                                }
+                            } else {
+                                self.playlist_pages.remove(&fav_id);
                             }
                         }
                         let message = match (
@@ -23652,5 +23687,71 @@ mod tests {
         let cached = app.track_cache.get(id).expect("cached");
         assert_eq!(cached.artists[0].id.as_deref(), Some("ar-kotoha"));
         assert_eq!(cached.album.as_ref().unwrap().id, "al-snow");
+    }
+
+    #[test]
+    fn liking_or_unliking_a_song_syncs_the_favorites_playlist_page() {
+        let mut app = headless_app();
+        app.auth = AuthStatus::Connected {
+            username: "u1".into(),
+        };
+        app.handle_api(ApiResponse::Me(Ok(User {
+            id: "u1".into(),
+            ..User::default()
+        })));
+        app.favorites_playlist = Some("p.fav".into());
+        app.open(Page::Playlist("p.fav".into()));
+        let generation = app.playlist_pages["p.fav"].generation;
+        app.handle_api(ApiResponse::Playlist {
+            id: "p.fav".into(),
+            generation,
+            result: Ok(Playlist {
+                id: "p.fav".into(),
+                name: "お気に入りの曲".into(),
+                uri: "melba:playlist:p.fav".into(),
+                tracks: Some(crate::api::models::TrackCount { total: 2 }),
+                ..Playlist::default()
+            }),
+        });
+        let row = |id: &str| crate::api::models::PlaylistItem {
+            item: Some(PlayableItem::Track(Track {
+                id: Some(id.into()),
+                uri: format!("melba:track:{id}"),
+                name: id.into(),
+                ..Track::default()
+            })),
+            ..Default::default()
+        };
+        app.handle_api(ApiResponse::PlaylistItems {
+            id: "p.fav".into(),
+            offset: 0,
+            generation,
+            result: Ok(ApiPage {
+                items: vec![row("t1"), row("t2")],
+                total: 2,
+                limit: 100,
+                offset: 0,
+                next: None,
+            }),
+        });
+        let _ = app.backend.take_sent_api();
+
+        // Unliking while viewing Favorites removes the row immediately.
+        app.handle_api(ApiResponse::SavedChanged {
+            uris: vec!["melba:track:t1".into()],
+            saved: false,
+            result: Ok(()),
+        });
+        assert_eq!(app.playlist_pages["p.fav"].items.items.len(), 1);
+        assert_eq!(app.playlist_pages["p.fav"].items.total, Some(1));
+
+        // Liking while on another page invalidates the stale Favorites cache.
+        app.open(Page::Home);
+        app.handle_api(ApiResponse::SavedChanged {
+            uris: vec!["melba:track:t3".into()],
+            saved: true,
+            result: Ok(()),
+        });
+        assert!(!app.playlist_pages.contains_key("p.fav"));
     }
 }
