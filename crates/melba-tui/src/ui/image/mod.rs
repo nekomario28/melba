@@ -53,11 +53,20 @@ pub fn clear_area(
     bg_color: Option<crossterm::style::Color>,
     area: Rect,
 ) -> Result<()> {
-    let colors = Colors {
-        background: bg_color,
-        foreground: None,
-    };
-    queue!(w, SetColors(colors))?;
+    // Always reset SGR first when no explicit background color is configured:
+    // `SetColors(Colors { background: None, .. })` is a no-op in crossterm,
+    // which otherwise leaves Ratatui's last highlight/white background active
+    // and paints solid white bands above/below Sixel artwork.
+    match bg_color {
+        Some(bg) => queue!(
+            w,
+            SetColors(Colors {
+                background: Some(bg),
+                foreground: None,
+            })
+        )?,
+        None => queue!(w, ResetColor)?,
+    }
     queue!(w, SavePosition)?;
     let capacity: usize = 2usize * area.width as usize * area.height as usize;
     let mut buf = Vec::with_capacity(capacity);

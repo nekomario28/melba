@@ -911,6 +911,19 @@ where
         let modal = MenuModal::new(ctx)
             .list_section(ctx, |mut section| {
                 if !current_items.is_empty() {
+                    let next_items = current_items.clone();
+                    section.add_item("Play next", move |ctx| {
+                        ctx.command(move |_, client| {
+                            client.enqueue_multiple(
+                                next_items,
+                                None,
+                                Some(crate::model::QueuePosition::RelativeAdd(0)),
+                                false,
+                            )?;
+                            Ok(())
+                        });
+                        Ok(())
+                    });
                     let cloned_items = current_items.clone();
                     section.add_item("Add to queue", move |ctx| {
                         ctx.command(move |_, client| {

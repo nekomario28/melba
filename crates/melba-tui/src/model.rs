@@ -288,6 +288,9 @@ pub struct Status {
     pub songid: Option<u32>,
     pub nextsong: Option<u32>,
     pub nextsongid: Option<u32>,
+    /// Upcoming playback order from `melbad` (`melba:nextIndices`), including
+    /// active shuffle order and "Play next" insertions.
+    pub next_indices: Vec<usize>,
     pub elapsed: Duration,
     pub duration: Duration,
     pub bitrate: Option<u32>,

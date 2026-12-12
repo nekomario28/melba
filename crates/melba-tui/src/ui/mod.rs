@@ -249,12 +249,18 @@ impl<'ui> Ui<'ui> {
             return Ok(());
         }
 
+        let mut header_action = None;
         self.layout.for_each_pane(
             self.area,
-            &mut |pane, _, _, _, _| {
+            &mut |pane, pane_area, _, _, _| {
                 match self.panes.get_mut(&pane.pane, ctx)? {
                     Panes::TabContent => {
                         active_tab_call!(self, ctx, handle_mouse_event(event, ctx))?;
+                    }
+                    Panes::Property(prop_pane) => {
+                        if header_action.is_none() {
+                            header_action = prop_pane.click_action(pane_area, event);
+                        }
                     }
                     mut pane_instance => {
                         pane_call!(pane_instance, handle_mouse_event(event, ctx))?;
@@ -264,6 +270,56 @@ impl<'ui> Ui<'ui> {
             },
             ctx,
         )?;
+
+        if let Some(action) = header_action {
+            use crate::ui::panes::property::HeaderClickAction;
+            match action {
+                HeaderClickAction::PrevTrack if ctx.status.state != State::Stop => {
+                    let rewind_to_start = ctx.config.rewind_to_start_sec;
+                    let elapsed_sec = ctx.effective_elapsed().as_secs();
+                    ctx.command(move |_, client| {
+                        match rewind_to_start {
+                            Some(value) if elapsed_sec >= value => {
+                                client.seek_current(ValueChange::Set(0))?;
+                            }
+                            _ => {
+                                client.prev()?;
+                            }
+                        }
+                        Ok(())
+                    });
+                }
+                HeaderClickAction::TogglePause => {
+                    ctx.command(move |_, client| {
+                        client.toggle_pause()?;
+                        Ok(())
+                    });
+                }
+                HeaderClickAction::NextTrack if ctx.status.state != State::Stop => {
+                    ctx.command(move |_, client| {
+                        client.next()?;
+                        Ok(())
+                    });
+                }
+                HeaderClickAction::CycleRepeat => {
+                    let next = ctx.status.repeat.cycle();
+                    ctx.status.repeat = next;
+                    ctx.command(move |_, client| {
+                        client.set_repeat(next)?;
+                        Ok(())
+                    });
+                }
+                HeaderClickAction::ToggleShuffle => {
+                    let next = !ctx.status.random;
+                    ctx.status.random = next;
+                    ctx.command(move |_, client| {
+                        client.random(next)?;
+                        Ok(())
+                    });
+                }
+                HeaderClickAction::PrevTrack | HeaderClickAction::NextTrack => {}
+            }
+        }
 
         ctx.render()?;
 

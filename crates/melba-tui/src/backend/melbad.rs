@@ -407,6 +407,7 @@ impl Melbad {
             || prev.titles != next.titles
             || prev.artists != next.artists
             || prev.art_urls != next.art_urls
+            || prev.next_indices != next.next_indices
         {
             self.push_event(BackendEvent::Playlist);
         }
@@ -630,6 +631,7 @@ impl Backend for Melbad {
             songid: current.map(|i| i as u32),
             nextsong: next.map(|i| i as u32),
             nextsongid: next.map(|i| i as u32),
+            next_indices: snap.next_indices.clone(),
             elapsed: Duration::from_micros(snap.position_us.max(0) as u64),
             duration: Duration::from_micros(snap.length_us.max(0) as u64),
             audio: (!snap.codec.is_empty())

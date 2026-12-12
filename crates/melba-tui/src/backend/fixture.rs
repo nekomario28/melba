@@ -726,6 +726,10 @@ impl Backend for FixtureState {
                 .current
                 .and_then(|i| self.queue.get(i + 1))
                 .map(|s| s.id),
+            next_indices: self
+                .current
+                .map(|i| ((i + 1)..self.queue.len()).collect())
+                .unwrap_or_default(),
             elapsed: self.elapsed(),
             duration,
             bitrate: Some(256),

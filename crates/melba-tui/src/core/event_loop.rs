@@ -335,11 +335,16 @@ fn main_task<B: RatatuiBackend + std::io::Write>(
                             } = *update;
                             let current_song_id = ctx.current_song().map(|s| s.id);
                             let previous_state = ctx.status.state;
+                            let previous_next_indices = ctx.status.next_indices.clone();
+                            let previous_random = ctx.status.random;
                             let current_updating_db = ctx.status.updating_db;
                             let reported_elapsed = status.elapsed;
                             ctx.status = status;
                             ctx.reconcile_seek(reported_elapsed);
                             let mut song_changed = false;
+                            let queue_order_changed = ctx.status.next_indices
+                                != previous_next_indices
+                                || ctx.status.random != previous_random;
 
                             let mut start_render_loop = || {
                                 _update_db_loop_guard = Some(ctx.scheduler.repeated(
@@ -421,6 +426,11 @@ fn main_task<B: RatatuiBackend + std::io::Write>(
                                 && let Err(err) = ui.on_event(UiEvent::SongChanged, &mut ctx)
                             {
                                 status_error!(error:? = err; "UI failed to handle idle event, error: '{}'", err.to_status());
+                            }
+                            if queue_order_changed
+                                && let Err(err) = ui.on_event(UiEvent::QueueChanged, &mut ctx)
+                            {
+                                status_error!(error:? = err; "UI failed to handle queue order update, error: '{}'", err.to_status());
                             }
 
                             ctx.last_status_update = Instant::now();

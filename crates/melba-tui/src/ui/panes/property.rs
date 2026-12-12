@@ -10,9 +10,12 @@ use ratatui::{
 
 use super::Pane;
 use crate::{
-    config::theme::properties::{Property, PropertyKind},
+    config::theme::properties::{Property, PropertyKind, PropertyKindOrText, StatusProperty},
     ctx::Ctx,
-    shared::keys::ActionEvent,
+    shared::{
+        keys::ActionEvent,
+        mouse_event::{MouseEvent, MouseEventKind},
+    },
     ui::widgets::scrolling_line::ScrollingLine,
 };
 
@@ -21,6 +24,17 @@ pub struct PropertyPane<'content> {
     content: &'content Vec<Property<PropertyKind>>,
     align: Alignment,
     scroll_speed: u64,
+}
+
+/// Interactive action triggered by clicking a header `PropertyPane`
+/// (transport controls `⏮`/`⏸`/`▶`/`⏭` and playback modes `↻`/`⇄`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HeaderClickAction {
+    PrevTrack,
+    TogglePause,
+    NextTrack,
+    CycleRepeat,
+    ToggleShuffle,
 }
 
 impl<'content> PropertyPane<'content> {
@@ -35,6 +49,41 @@ impl<'content> PropertyPane<'content> {
             align,
             scroll_speed,
         }
+    }
+
+    /// Detect clicks on interactive header transport/mode controls without
+    /// mutating `Ctx` inside a `for_each_pane` borrow.
+    pub fn click_action(&self, area: Rect, event: MouseEvent) -> Option<HeaderClickAction> {
+        if !area.contains(event.into())
+            || !matches!(
+                event.kind,
+                MouseEventKind::LeftClick | MouseEventKind::DoubleClick
+            )
+        {
+            return None;
+        }
+
+        for prop in self.content {
+            match &prop.kind {
+                PropertyKindOrText::Property(PropertyKind::Status(StatusProperty::Repeat {
+                    ..
+                })) => return Some(HeaderClickAction::CycleRepeat),
+                PropertyKindOrText::Property(PropertyKind::Status(StatusProperty::Random {
+                    ..
+                })) => return Some(HeaderClickAction::ToggleShuffle),
+                PropertyKindOrText::Property(PropertyKind::Status(StatusProperty::State {
+                    ..
+                })) => return Some(HeaderClickAction::TogglePause),
+                PropertyKindOrText::Text(t) if t.trim() == "⏮" => {
+                    return Some(HeaderClickAction::PrevTrack);
+                }
+                PropertyKindOrText::Text(t) if t.trim() == "⏭" => {
+                    return Some(HeaderClickAction::NextTrack);
+                }
+                _ => {}
+            }
+        }
+        None
     }
 }
 

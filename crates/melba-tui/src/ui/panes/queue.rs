@@ -82,11 +82,50 @@ enum Areas {
 }
 
 impl QueuePane {
+    /// Order queue rows to reflect `melbad`'s real upcoming playback order
+    /// (`melba:nextIndices`) when Shuffle is active: already-played/other rows
+    /// first, then the current song, followed by every upcoming track in exact
+    /// playback order. When Shuffle is off, preserves raw queue order verbatim.
+    fn ordered_queue(ctx: &Ctx) -> Vec<Song> {
+        if !ctx.status.random || ctx.status.next_indices.is_empty() || ctx.queue.is_empty() {
+            return ctx.queue.clone();
+        }
+        let len = ctx.queue.len();
+        let mut placed = vec![false; len];
+        let current_idx = ctx.status.song.filter(|&i| i < len);
+        if let Some(i) = current_idx {
+            placed[i] = true;
+        }
+        let mut upcoming = Vec::with_capacity(ctx.status.next_indices.len());
+        for &idx in &ctx.status.next_indices {
+            if idx < len && !placed[idx] {
+                placed[idx] = true;
+                upcoming.push(ctx.queue[idx].clone());
+            }
+        }
+        let mut out = Vec::with_capacity(len);
+        for (idx, song) in ctx.queue.iter().enumerate() {
+            if !placed[idx] {
+                out.push(song.clone());
+            }
+        }
+        if let Some(i) = current_idx {
+            out.push(ctx.queue[i].clone());
+        }
+        out.extend(upcoming);
+        out
+    }
+
+    fn current_display_index(&self, ctx: &Ctx) -> Option<usize> {
+        let id = ctx.status.songid?;
+        self.queue.items.iter().position(|song| song.id == id)
+    }
+
     pub fn new(ctx: &Ctx) -> Self {
         let (column_widths, column_formats) = Self::init(ctx);
 
         let mut s = Self {
-            queue: Dir::new(ctx.queue.clone()),
+            queue: Dir::new(Self::ordered_queue(ctx)),
             column_widths,
             column_formats,
             areas: enum_map! {
@@ -191,6 +230,7 @@ impl QueuePane {
             .map(|(_, song)| song.file.clone())
             .collect();
 
+        let current_song_idx = ctx.status.song;
         let modal = MenuModal::new(ctx)
             .list_section(ctx, |mut section| {
                 section.add_item("Play", move |ctx| {
@@ -202,6 +242,20 @@ impl QueuePane {
                     }
                     Ok(())
                 });
+                if let Some(id) = selected_song_id
+                    && let Some(cur) = current_song_idx
+                    && id as usize != cur
+                {
+                    let from = id as usize;
+                    let to = if from < cur { cur } else { cur + 1 };
+                    section.add_item("Play next", move |ctx| {
+                        ctx.command(move |_, client| {
+                            client.move_in_queue(from, to)?;
+                            Ok(())
+                        });
+                        Ok(())
+                    });
+                }
                 section.add_item("Show info", move |ctx| {
                     if let Some(song) = selected_song {
                         modal!(
@@ -467,8 +521,8 @@ impl Pane for QueuePane {
         );
 
         if self.should_center_cursor_on_current {
-            let to_select = ctx
-                .current_song_index()
+            let to_select = self
+                .current_display_index(ctx)
                 .or(self.queue.selected_idx())
                 .or(Some(0));
             self.queue.select_idx_opt(to_select, usize::MAX);
@@ -477,7 +531,7 @@ impl Pane for QueuePane {
             let to_select = self
                 .queue
                 .selected_idx()
-                .or(ctx.current_song_index())
+                .or_else(|| self.current_display_index(ctx))
                 .or(Some(0));
             self.queue.select_idx_opt(to_select, usize::MAX);
         }
@@ -495,7 +549,7 @@ impl Pane for QueuePane {
         let to_select = self
             .queue
             .selected_idx()
-            .or(ctx.current_song_index())
+            .or_else(|| self.current_display_index(ctx))
             .or(Some(0));
         self.queue.select_idx_opt(to_select, ctx.config.scrolloff);
         ctx.render()?;
@@ -506,16 +560,16 @@ impl Pane for QueuePane {
         match event {
             UiEvent::Database => {
                 self.queue.filter_active = false;
-                self.queue.items.clone_from(&ctx.queue);
+                self.queue.items = Self::ordered_queue(ctx);
                 self.queue.unmark_all();
                 self.recalculate_album_indices();
             }
             UiEvent::QueueChanged => {
-                self.queue.items.clone_from(&ctx.queue);
+                self.queue.items = Self::ordered_queue(ctx);
                 self.recalculate_album_indices();
             }
             UiEvent::SongChanged => {
-                if let Some(idx) = ctx.current_song_index()
+                if let Some(idx) = self.current_display_index(ctx)
                     && ctx.config.select_current_song_on_change
                 {
                     match (is_visible, ctx.config.center_current_song_on_change) {

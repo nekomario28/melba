@@ -806,6 +806,22 @@ impl SearchPane {
         let modal = MenuModal::new(ctx)
             .list_section(ctx, move |mut section| {
                 if !self.songs_dir.items.is_empty() {
+                    let (_, selected_enqueue) = self.enqueue(false);
+                    if !selected_enqueue.is_empty() {
+                        let next_enqueue = selected_enqueue.clone();
+                        section.add_item("Play next", move |ctx| {
+                            ctx.command(move |_, client| {
+                                client.enqueue_multiple(
+                                    next_enqueue,
+                                    None,
+                                    Some(crate::model::QueuePosition::RelativeAdd(0)),
+                                    false,
+                                )?;
+                                Ok(())
+                            });
+                            Ok(())
+                        });
+                    }
                     let (_, enqueue) = self.enqueue(true);
                     if !enqueue.is_empty() {
                         let enqueue_clone = enqueue.clone();
