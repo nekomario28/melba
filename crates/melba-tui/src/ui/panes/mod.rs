@@ -447,7 +447,7 @@ impl Property<PropertyKind> {
                     style,
                 ))),
                 StatusProperty::Elapsed => Some(Either::Left(Span::styled(
-                    status.elapsed.to_string(),
+                    ctx.effective_elapsed().to_string(),
                     style,
                 ))),
                 StatusProperty::Volume => Some(Either::Left(Span::styled(
@@ -517,7 +517,7 @@ impl Property<PropertyKind> {
                                 .filter_map(|s| s.duration)
                                 .sum();
                             if current_song.duration.is_some() {
-                                total_remaining.saturating_sub(ctx.status.elapsed)
+                                total_remaining.saturating_sub(ctx.effective_elapsed())
                             } else {
                                 total_remaining
                             }

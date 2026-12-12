@@ -18,7 +18,7 @@ pub mod song_ext;
 pub mod tab_screen;
 pub mod widgets;
 
-use std::collections::HashMap;
+use std::{collections::HashMap, time::Duration};
 
 use anyhow::{Context as _, Result, anyhow};
 use itertools::Itertools as _;
@@ -391,6 +391,10 @@ impl<'ui> Ui<'ui> {
                 GlobalAction::SeekForward
                     if matches!(ctx.status.state, State::Play | State::Pause) =>
                 {
+                    let target = ctx
+                        .effective_elapsed()
+                        .saturating_add(Duration::from_secs(5));
+                    ctx.seek_optimistic(target);
                     ctx.command(move |_, client| {
                         client.seek_current(ValueChange::Increase(5))?;
                         Ok(())
@@ -399,6 +403,10 @@ impl<'ui> Ui<'ui> {
                 GlobalAction::SeekBack
                     if matches!(ctx.status.state, State::Play | State::Pause) =>
                 {
+                    let target = ctx
+                        .effective_elapsed()
+                        .saturating_sub(Duration::from_secs(5));
+                    ctx.seek_optimistic(target);
                     ctx.command(move |_, client| {
                         client.seek_current(ValueChange::Decrease(5))?;
                         Ok(())
@@ -407,6 +415,7 @@ impl<'ui> Ui<'ui> {
                 GlobalAction::SeekToStart
                     if matches!(ctx.status.state, State::Play | State::Pause) =>
                 {
+                    ctx.seek_optimistic(Duration::ZERO);
                     ctx.command(move |_, client| {
                         client.seek_current(ValueChange::Set(0))?;
                         Ok(())

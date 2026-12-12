@@ -34,6 +34,10 @@ const RATINGS_BATCH: usize = 50;
 /// Lists follow `next` links at most this far (matches the daemon's cap).
 pub(crate) const MAX_PAGES: usize = 50;
 
+/// `/v1/catalog/{sf}/songs?ids=...` accepts up to 300 ids; 100 keeps URLs
+/// compact and responses fast for queue hydration.
+const SONGS_BATCH: usize = 100;
+
 /// Endpoint bases. Every one is replaceable so tests run against a loopback
 /// HTTP fake; production values come from [`Hosts::apple`].
 #[derive(Debug, Clone)]
@@ -528,6 +532,25 @@ impl MusicKit {
 
     fn me_write(&self, method: &str, path: &str, query: &[(String, String)]) -> MResult<()> {
         self.me_send(method, path, query, None).map(|_| ())
+    }
+
+    // ---- catalog song batch lookup -----------------------------------------
+
+    /// Fetch full catalog metadata (title, artist, album, duration, artwork,
+    /// audioTraits) for a batch of numeric Apple Music song ids.
+    pub(crate) fn songs_by_ids(&self, ids: &[String]) -> MResult<Vec<crate::model::Song>> {
+        let mut out = Vec::new();
+        for chunk in ids.chunks(SONGS_BATCH) {
+            let joined = chunk.join(",");
+            let v = self.get(
+                "/songs",
+                &[("ids", joined.as_str()), ("extend", "audioVariants")],
+            )?;
+            if let Some(arr) = v["data"].as_array() {
+                out.extend(map::songs(arr));
+            }
+        }
+        Ok(out)
     }
 
     // ---- library membership / favorites -----------------------------------

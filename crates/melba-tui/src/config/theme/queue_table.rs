@@ -120,7 +120,7 @@ impl Default for QueueTableColumnsFile {
                 prop: PropertyFile {
                     kind: PropertyKindFileOrText::Property(SongPropertyFile::Artist),
                     default: Some(Box::new(PropertyFile {
-                        kind: PropertyKindFileOrText::Text("Unknown".to_string()),
+                        kind: PropertyKindFileOrText::Text(String::new()),
                         style: None,
                         default: None,
                     })),
@@ -141,7 +141,7 @@ impl Default for QueueTableColumnsFile {
                 prop: PropertyFile {
                     kind: PropertyKindFileOrText::Property(SongPropertyFile::Title),
                     default: Some(Box::new(PropertyFile {
-                        kind: PropertyKindFileOrText::Text("Unknown".to_string()),
+                        kind: PropertyKindFileOrText::Text(String::new()),
                         style: None,
                         default: None,
                     })),
@@ -162,7 +162,7 @@ impl Default for QueueTableColumnsFile {
                 prop: PropertyFile {
                     kind: PropertyKindFileOrText::Property(SongPropertyFile::Album),
                     default: Some(Box::new(PropertyFile {
-                        kind: PropertyKindFileOrText::Text("Unknown Album".to_string()),
+                        kind: PropertyKindFileOrText::Text(String::new()),
                         style: Some(StyleFile {
                             fg: Some("white".to_string()),
                             bg: None,

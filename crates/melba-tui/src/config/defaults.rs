@@ -233,7 +233,7 @@ pub fn components() -> HashMap<String, PaneOrSplitFile> {
                             modifiers: Some(Modifiers::Bold),
                         }),
                         default: Some(Box::new(PropertyFile {
-                            kind: PropertyKindFileOrText::Text("Unknown".to_string()),
+                            kind: PropertyKindFileOrText::Text(String::new()),
                             style: Some(StyleFile {
                                 fg: Some("yellow".to_string()),
                                 bg: None,
@@ -253,7 +253,7 @@ pub fn components() -> HashMap<String, PaneOrSplitFile> {
                         )),
                         style: None,
                         default: Some(Box::new(PropertyFile {
-                            kind: PropertyKindFileOrText::Text("Unknown Album".to_string()),
+                            kind: PropertyKindFileOrText::Text(String::new()),
                             style: None,
                             default: None,
                         })),

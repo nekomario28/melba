@@ -179,7 +179,7 @@ impl Default for ConfigFile {
             insert_timeout_ms: 1000,
             volume_step: 5,
             scrolloff: 0,
-            status_update_interval_ms: Some(1000),
+            status_update_interval_ms: Some(250),
             backend_write_timeout_ms: 5_000,
             backend_read_timeout_ms: 10_000,
             backend_idle_read_timeout_ms: None,

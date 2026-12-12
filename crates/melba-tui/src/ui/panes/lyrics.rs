@@ -61,8 +61,7 @@ impl LyricsPane {
     /// Millisecond position used to pick the current line, with the
     /// user-configured `lyrics_offset_ms` applied (upstream `LrcOffset`).
     fn position_ms(ctx: &Ctx) -> u32 {
-        ctx.status
-            .elapsed
+        ctx.effective_elapsed()
             .as_millis()
             .try_into()
             .unwrap_or(u32::MAX)

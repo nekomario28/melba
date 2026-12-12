@@ -181,7 +181,7 @@ impl Default for HeaderConfigFile {
                                 SongPropertyFile::Artist,
                             )),
                             default: Some(Box::new(PropertyFile {
-                                kind: PropertyKindFileOrText::Text("Unknown".to_string()),
+                                kind: PropertyKindFileOrText::Text(String::new()),
                                 style: Some(StyleFile {
                                     fg: Some("yellow".to_string()),
                                     bg: None,
@@ -205,7 +205,7 @@ impl Default for HeaderConfigFile {
                                 SongPropertyFile::Album,
                             )),
                             default: Some(Box::new(PropertyFile {
-                                kind: PropertyKindFileOrText::Text("Unknown Album".to_string()),
+                                kind: PropertyKindFileOrText::Text(String::new()),
                                 style: None,
                                 default: None,
                             })),

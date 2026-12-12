@@ -155,6 +155,12 @@ pub trait Backend {
         let _ = artist_id;
         Ok(Vec::new())
     }
+    /// Batch-hydrate full Apple Music metadata (title, artist, album, duration,
+    /// artwork) for queued `stream:<id>` / `preview:<id>` URIs.
+    fn hydrate_songs(&mut self, uris: &[String]) -> Result<HashMap<String, Song>> {
+        let _ = uris;
+        Ok(HashMap::new())
+    }
 
     /// Which of `uris` are already present in the playlist
     /// (`CheckPlaylistDuplicates`); order of the input is preserved.
@@ -353,6 +359,8 @@ pub enum QueryResult {
         generation: u64,
         entries: Vec<(String, bool)>,
     },
+    /// Batch-hydrated Apple Music track metadata keyed by URI (`stream:<id>`).
+    HydratedSongs(HashMap<String, Song>),
     /// `playlist_duplicates` answer consumed by the Ask-strategy confirm
     /// modal (see `menu::add_to_playlist_checked`).
     DuplicateCheck(Box<DuplicateCheck>),
@@ -609,6 +617,7 @@ pub const GLOBAL_STATUS_UPDATE: &str = "global_status_update";
 pub const FAVORITES_UPDATE: &str = "favorites_update";
 pub const GLOBAL_VOLUME_UPDATE: &str = "global_volume_update";
 pub const GLOBAL_QUEUE_UPDATE: &str = "global_queue_update";
+pub const GLOBAL_QUEUE_HYDRATE: &str = "global_queue_hydrate";
 
 /// Upstream `run_status_update` scheduler callback: enqueues the global
 /// status query on the backend thread.

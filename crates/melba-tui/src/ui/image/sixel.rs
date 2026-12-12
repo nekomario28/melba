@@ -114,7 +114,7 @@ impl Backend for Sixel {
         write!(buf, "\x1bP0;1;7q\"1;1;{};{}", image.width(), image.height())?;
 
         let image = image.to_rgba8();
-        let quantized = NeuQuant::new(10, 256, image.as_raw());
+        let quantized = NeuQuant::new(3, 256, image.as_raw());
         for (i, [r, g, b]) in quantized.color_map_rgb().u16_triples().enumerate() {
             write!(buf, "#{i};2;{r};{g};{b}")?;
         }

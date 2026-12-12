@@ -38,7 +38,7 @@ const INTROSPECT_IFACE: &str = "org.freedesktop.DBus.Introspectable";
 /// Method calls bound so a hung service cannot stall the backend thread.
 const CALL_TIMEOUT: Duration = Duration::from_millis(500);
 /// At most one `GetAll` per interval except right after a command.
-const POLL_INTERVAL: Duration = Duration::from_millis(500);
+const POLL_INTERVAL: Duration = Duration::from_millis(200);
 /// A dead bus connection is retried no faster than this.
 const CONNECT_RETRY: Duration = Duration::from_secs(5);
 /// Position drift that makes the daemon's word win over local extrapolation.
@@ -97,8 +97,45 @@ struct Snapshot {
     verdict: String,
 }
 
+/// Clean daemon queue titles of the form `"Artist – Title"` (U+2013) or
+/// `"Artist - Title"` when the daemon left the artist empty or duplicated it
+/// into the title string.
+fn split_artist_title(
+    raw_artist: Option<&str>,
+    raw_title: Option<&str>,
+) -> (Option<String>, Option<String>) {
+    let artist = raw_artist.map(str::trim).filter(|s| !s.is_empty());
+    let title = raw_title.map(str::trim).filter(|s| !s.is_empty());
+    match (artist, title) {
+        (None, Some(t)) => {
+            for sep in [" \u{2013} ", " - "] {
+                if let Some((a, rest)) = t.split_once(sep) {
+                    let a = a.trim();
+                    let rest = rest.trim();
+                    if !a.is_empty() && !rest.is_empty() {
+                        return (Some(a.to_owned()), Some(rest.to_owned()));
+                    }
+                }
+            }
+            (None, Some(t.to_owned()))
+        }
+        (Some(a), Some(t)) => {
+            for sep in [" \u{2013} ", " - "] {
+                if let Some(rest) = t.strip_prefix(a).and_then(|s| s.strip_prefix(sep)) {
+                    let rest = rest.trim();
+                    if !rest.is_empty() {
+                        return (Some(a.to_owned()), Some(rest.to_owned()));
+                    }
+                }
+            }
+            (Some(a.to_owned()), Some(t.to_owned()))
+        }
+        (a, t) => (a.map(str::to_owned), t.map(str::to_owned)),
+    }
+}
+
 impl Snapshot {
-    fn queue_songs(&self) -> Vec<Song> {
+    fn queue_songs(&self, catalog: &Catalog) -> Vec<Song> {
         let duration = Duration::from_micros(self.length_us.max(0) as u64);
         self.queue
             .iter()
@@ -109,13 +146,15 @@ impl Snapshot {
                     file: track_uri(uri),
                     ..Song::default()
                 };
-                if let Some(title) = self.titles.get(i).filter(|t| !t.is_empty()) {
-                    song.metadata
-                        .insert("title".to_owned(), title.clone().into());
+                let (artist, title) = split_artist_title(
+                    self.artists.get(i).map(String::as_str),
+                    self.titles.get(i).map(String::as_str),
+                );
+                if let Some(title) = title {
+                    song.metadata.insert("title".to_owned(), title.into());
                 }
-                if let Some(artist) = self.artists.get(i).filter(|a| !a.is_empty()) {
-                    song.metadata
-                        .insert("artist".to_owned(), artist.clone().into());
+                if let Some(artist) = artist {
+                    song.metadata.insert("artist".to_owned(), artist.into());
                 }
                 if let Some(art) = self.art_urls.get(i).filter(|a| !a.is_empty()) {
                     song.metadata
@@ -130,6 +169,7 @@ impl Snapshot {
                         song.duration = Some(duration);
                     }
                 }
+                catalog.apply_cache(&mut song);
                 song
             })
             .collect()
@@ -608,20 +648,23 @@ impl Backend for Melbad {
             .as_ref()
             .filter(|s| !s.queue.is_empty() && s.idx < s.queue.len())
             .map(|snap| {
-                let mut song = snap.queue_songs().swap_remove(snap.idx);
+                let mut song = snap.queue_songs(&self.catalog).swap_remove(snap.idx);
                 // `xesam:url` already equals the normalized row (`track_uri`).
-                if !snap.title.is_empty() {
-                    song.metadata
-                        .insert("title".to_owned(), snap.title.clone().into());
+                let (artist, title) = split_artist_title(
+                    snap.artists_meta.first().map(String::as_str),
+                    (!snap.title.is_empty()).then_some(snap.title.as_str()),
+                );
+                if let Some(title) = title {
+                    song.metadata.insert("title".to_owned(), title.into());
                 }
-                if let Some(artist) = snap.artists_meta.first().filter(|a| !a.is_empty()) {
-                    song.metadata
-                        .insert("artist".to_owned(), artist.clone().into());
+                if let Some(artist) = artist {
+                    song.metadata.insert("artist".to_owned(), artist.into());
                 }
                 if !snap.art_url.is_empty() {
                     song.metadata
                         .insert("art_url".to_owned(), snap.art_url.clone().into());
                 }
+                self.catalog.apply_cache(&mut song);
                 song
             }))
     }
@@ -636,7 +679,7 @@ impl Backend for Melbad {
         Ok(Some(
             self.snapshot
                 .as_ref()
-                .map(Snapshot::queue_songs)
+                .map(|s| s.queue_songs(&self.catalog))
                 .unwrap_or_default(),
         ))
     }
@@ -703,24 +746,58 @@ impl Backend for Melbad {
     }
 
     /// Absolute seeks name the current trackid (`SetPosition` ignores a stale
-    /// one); relative seeks go through `Seek` in microseconds.
+    /// one); relative seeks go through `Seek` in microseconds. Reuses the
+    /// cached snapshot's trackid to avoid an extra D-Bus `GetAll` round-trip
+    /// before seeking, and updates the cached position optimistically.
     fn seek_current(&mut self, value: ValueChange) -> Result<()> {
         match value {
             ValueChange::Set(seconds) => {
-                let trackid = self.require_snapshot()?.trackid.clone();
+                let trackid = if let Some(tid) = self
+                    .snapshot
+                    .as_ref()
+                    .map(|s| s.trackid.clone())
+                    .filter(|t| !t.is_empty())
+                {
+                    tid
+                } else {
+                    self.require_snapshot()?.trackid.clone()
+                };
                 if !trackid.is_empty() {
-                    self.call::<(), _>(
-                        "SetPosition",
-                        (dbus::Path::from(trackid), i64::from(seconds) * 1_000_000),
-                    )?;
+                    let target_us = i64::from(seconds) * 1_000_000;
+                    self.call::<(), _>("SetPosition", (dbus::Path::from(trackid), target_us))?;
+                    if let Some(snap) = self.snapshot.as_mut() {
+                        snap.position_us = target_us;
+                        self.snapshot_at = Instant::now();
+                    }
+                    self.push_event(BackendEvent::Player);
                 }
                 Ok(())
             }
             ValueChange::Increase(seconds) => {
-                self.call::<(), _>("Seek", (i64::from(seconds) * 1_000_000,))
+                let delta_us = i64::from(seconds) * 1_000_000;
+                self.call::<(), _>("Seek", (delta_us,))?;
+                if let Some(snap) = self.snapshot.as_mut() {
+                    let max_us = snap.length_us.max(0);
+                    let next_us = snap.position_us.saturating_add(delta_us);
+                    snap.position_us = if max_us > 0 {
+                        next_us.min(max_us)
+                    } else {
+                        next_us
+                    };
+                    self.snapshot_at = Instant::now();
+                }
+                self.push_event(BackendEvent::Player);
+                Ok(())
             }
             ValueChange::Decrease(seconds) => {
-                self.call::<(), _>("Seek", (-i64::from(seconds) * 1_000_000,))
+                let delta_us = i64::from(seconds) * 1_000_000;
+                self.call::<(), _>("Seek", (-delta_us,))?;
+                if let Some(snap) = self.snapshot.as_mut() {
+                    snap.position_us = snap.position_us.saturating_sub(delta_us).max(0);
+                    self.snapshot_at = Instant::now();
+                }
+                self.push_event(BackendEvent::Player);
+                Ok(())
             }
         }
     }
@@ -855,6 +932,13 @@ impl Backend for Melbad {
 
     fn similar_artists(&mut self, artist_id: &str) -> Result<Vec<ArtistSummary>> {
         self.catalog.similar_artists(artist_id)
+    }
+
+    fn hydrate_songs(
+        &mut self,
+        uris: &[String],
+    ) -> Result<std::collections::HashMap<String, Song>> {
+        self.catalog.hydrate_songs(uris)
     }
 
     fn playlist_duplicates(&mut self, playlist_id: &str, uris: &[String]) -> Result<Vec<String>> {

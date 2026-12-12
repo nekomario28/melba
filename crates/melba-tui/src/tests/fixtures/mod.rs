@@ -81,6 +81,7 @@ pub fn ctx(
         current_song: None,
         favorites: std::cell::RefCell::new(std::collections::HashMap::new()),
         favorites_generation: Cell::new(0),
+        pending_seek: Cell::new(None),
     }
 }
 

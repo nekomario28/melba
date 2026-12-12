@@ -2,7 +2,10 @@
 // `Backend` surface, shared by `Melbad` (player lane — catalog methods call
 // it directly) and `CatalogLane` (the backend serving `Lane::Catalog`,
 // which refuses player operations). Thin glue over `MusicKit` + `map`.
-use std::sync::Arc;
+use std::{
+    collections::{HashMap, HashSet},
+    sync::{Arc, Mutex},
+};
 
 use anyhow::{Result, bail};
 
@@ -18,11 +21,82 @@ use crate::{
 #[derive(Clone)]
 pub(crate) struct Catalog {
     pub(crate) mk: Arc<MusicKit>,
+    /// Shared in-memory cache of hydrated Apple Music song metadata keyed by
+    /// canonical URI (`stream:<catalog-id>`), shared between the player lane
+    /// (`Melbad`) and `CatalogLane`.
+    song_cache: Arc<Mutex<HashMap<String, Song>>>,
 }
 
 impl Catalog {
     pub(crate) fn new(mk: Arc<MusicKit>) -> Self {
-        Self { mk }
+        Self {
+            mk,
+            song_cache: Arc::new(Mutex::new(HashMap::new())),
+        }
+    }
+
+    pub(crate) fn cache_songs(&self, songs: &[Song]) {
+        if let Ok(mut cache) = self.song_cache.lock() {
+            for s in songs {
+                if !s.file.is_empty() {
+                    cache.insert(s.file.clone(), s.clone());
+                }
+            }
+        }
+    }
+
+    /// Overlay any cached Apple Music metadata onto a daemon queue row
+    /// (preserving the row's `id`, `file`, and any already-known daemon fields
+    /// such as a local `file://` cover cache URL).
+    pub(crate) fn apply_cache(&self, song: &mut Song) {
+        let cached = self
+            .song_cache
+            .lock()
+            .ok()
+            .and_then(|c| c.get(&song.file).cloned());
+        if let Some(meta) = cached {
+            merge_song_metadata(song, &meta);
+        }
+    }
+
+    /// Batch-hydrate full Apple Music metadata (title, artist, album, duration,
+    /// artwork) for any `stream:<numeric>` / `preview:<numeric>` URIs not yet
+    /// present in the shared cache.
+    pub(crate) fn hydrate_songs(&self, uris: &[String]) -> Result<HashMap<String, Song>> {
+        let mut out = HashMap::new();
+        let mut missing_ids = Vec::new();
+        let mut seen_ids = HashSet::new();
+        {
+            let cache = self.song_cache.lock().ok();
+            for uri in uris {
+                let Some(id) = catalog_song_id(uri) else {
+                    continue;
+                };
+                let canonical = format!("stream:{id}");
+                if let Some(found) = cache.as_ref().and_then(|c| c.get(&canonical).cloned()) {
+                    out.insert(uri.clone(), found);
+                } else if seen_ids.insert(id.to_owned()) {
+                    missing_ids.push(id.to_owned());
+                }
+            }
+        }
+        if !missing_ids.is_empty() {
+            let fetched = self.mk.songs_by_ids(&missing_ids)?;
+            self.cache_songs(&fetched);
+            let by_file: HashMap<String, Song> =
+                fetched.into_iter().map(|s| (s.file.clone(), s)).collect();
+            for uri in uris {
+                if out.contains_key(uri) {
+                    continue;
+                }
+                if let Some(id) = catalog_song_id(uri)
+                    && let Some(found) = by_file.get(&format!("stream:{id}"))
+                {
+                    out.insert(uri.clone(), found.clone());
+                }
+            }
+        }
+        Ok(out)
     }
 
     pub(crate) fn is_favorite(&self, uris: &[String]) -> Result<Vec<bool>> {
@@ -47,11 +121,11 @@ impl Catalog {
     }
 
     pub(crate) fn playlist_songs(&self, playlist_id: &str) -> Result<Vec<Song>> {
-        if playlist_id.starts_with("p.") {
-            Ok(map::songs(&self.mk.me_get_all(
+        let songs = if playlist_id.starts_with("p.") {
+            map::songs(&self.mk.me_get_all(
                 &format!("/library/playlists/{playlist_id}/tracks"),
                 &[("limit", "100")],
-            )?))
+            )?)
         } else {
             let mut v = self.mk.get(
                 &format!("/playlists/{playlist_id}"),
@@ -73,8 +147,10 @@ impl Catalog {
                 };
                 v = self.mk.get_abs(next)?;
             }
-            Ok(map::songs(&tracks))
-        }
+            map::songs(&tracks)
+        };
+        self.cache_songs(&songs);
+        Ok(songs)
     }
 
     pub(crate) fn library_artists(&self) -> Result<Vec<ArtistSummary>> {
@@ -132,36 +208,39 @@ impl Catalog {
     /// `l.` album ids read their library tracks; catalog albums embed
     /// theirs (`extend=audioVariants`) and follow `relationships.tracks.next`.
     pub(crate) fn album_songs(&self, album_id: &str) -> Result<Vec<Song>> {
-        if album_id.starts_with("l.") {
-            return Ok(map::songs(&self.mk.me_get_all(
+        let songs = if album_id.starts_with("l.") {
+            map::songs(&self.mk.me_get_all(
                 &format!("/library/albums/{album_id}/tracks"),
                 &[("limit", "100")],
-            )?));
-        }
-        let v = self.mk.get(
-            &format!("/albums/{album_id}"),
-            &[("extend", "audioVariants")],
-        )?;
-        let mut tracks = v["data"][0]["relationships"]["tracks"]["data"]
-            .as_array()
-            .cloned()
-            .unwrap_or_default();
-        let mut next = v["data"][0]["relationships"]["tracks"]["next"]
-            .as_str()
-            .filter(|s| s.starts_with("/v1/"))
-            .map(str::to_string);
-        for _ in 1..crate::musickit::MAX_PAGES {
-            let Some(path) = next.take() else {
-                break;
-            };
-            let page = self.mk.get_abs(&path)?;
-            tracks.extend(page["data"].as_array().cloned().unwrap_or_default());
-            next = page["next"]
+            )?)
+        } else {
+            let v = self.mk.get(
+                &format!("/albums/{album_id}"),
+                &[("extend", "audioVariants")],
+            )?;
+            let mut tracks = v["data"][0]["relationships"]["tracks"]["data"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
+            let mut next = v["data"][0]["relationships"]["tracks"]["next"]
                 .as_str()
                 .filter(|s| s.starts_with("/v1/"))
                 .map(str::to_string);
-        }
-        Ok(map::songs(&tracks))
+            for _ in 1..crate::musickit::MAX_PAGES {
+                let Some(path) = next.take() else {
+                    break;
+                };
+                let page = self.mk.get_abs(&path)?;
+                tracks.extend(page["data"].as_array().cloned().unwrap_or_default());
+                next = page["next"]
+                    .as_str()
+                    .filter(|s| s.starts_with("/v1/"))
+                    .map(str::to_string);
+            }
+            map::songs(&tracks)
+        };
+        self.cache_songs(&songs);
+        Ok(songs)
     }
 
     pub(crate) fn search(
@@ -624,6 +703,9 @@ impl Backend for CatalogLane {
     fn similar_artists(&mut self, artist_id: &str) -> Result<Vec<ArtistSummary>> {
         self.catalog.similar_artists(artist_id)
     }
+    fn hydrate_songs(&mut self, uris: &[String]) -> Result<HashMap<String, Song>> {
+        self.catalog.hydrate_songs(uris)
+    }
 
     fn delete_from_queue(&mut self, _: Vec<u32>) -> Result<()> {
         player_op()
@@ -668,5 +750,47 @@ impl Backend for CatalogLane {
 
     fn catalog_lane(&mut self) -> Option<Box<dyn Backend + Send>> {
         None
+    }
+}
+
+/// Extract a numeric Apple Music catalog song id from `stream:<id>` or
+/// `preview:<id>`. Library ids (`i.*`) and local file URIs return `None`.
+pub(crate) fn catalog_song_id(uri: &str) -> Option<&str> {
+    let id = uri
+        .strip_prefix("stream:")
+        .or_else(|| uri.strip_prefix("preview:"))?;
+    (!id.is_empty() && id.bytes().all(|b| b.is_ascii_digit())).then_some(id)
+}
+
+/// Merge richer Apple Music catalog metadata onto a queue/current `Song`,
+/// keeping its queue `id`, `file`, and any local `file://` artwork already set.
+pub(crate) fn merge_song_metadata(dst: &mut Song, src: &Song) {
+    if dst.duration.is_none()
+        && let Some(d) = src.duration
+    {
+        dst.duration = Some(d);
+    }
+    for (key, val) in &src.metadata {
+        match key.as_str() {
+            // Catalog title/artist/album supersede daemon queue placeholders
+            // (which often concatenate "Artist – Title" or omit album/artist).
+            "title" | "artist" | "album" => {
+                dst.metadata.insert(key.clone(), val.clone());
+            }
+            "art_url" => {
+                let keep_local = dst
+                    .metadata
+                    .get("art_url")
+                    .is_some_and(|v| v.first().starts_with("file://"));
+                if !keep_local {
+                    dst.metadata.insert(key.clone(), val.clone());
+                }
+            }
+            _ => {
+                dst.metadata
+                    .entry(key.clone())
+                    .or_insert_with(|| val.clone());
+            }
+        }
     }
 }

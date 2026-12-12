@@ -125,13 +125,11 @@ impl Terminal {
         let mut all_backends = vec![B::Kitty, B::Iterm2, B::Sixel];
 
         match self.emulator {
-            // Konsole supports kitty but its implementation is incomplete and
-            // cannot work with rmpc because the unicode placeholders support is
-            // missing. Sixel and Iterm2 are also supported by Konsole but they
-            // have other issues like the screen not clearing up properly.
-            // This means that we cannot reliably support any of the preferred
-            // image backends and have to rely on the fallback ones.
-            Emulator::Konsole => all_backends.clear(),
+            // Modern Konsole supports Sixel (advertised via DA1 `;4c`) and
+            // iTerm2 inline images, whereas its Kitty implementation lacks
+            // Unicode placeholders (`U=1`). Prefer verified Sixel over iTerm2
+            // (and both over Block).
+            Emulator::Konsole => all_backends = vec![B::Sixel, B::Iterm2],
             // These mostly support just Iterm2. Since Iterm2 does not have (to
             // my knowledge) a proper way to reliably test for support we have
             // to explicitly list terminals that are supposed to use Iterm2.

@@ -17,8 +17,8 @@ use ratatui::{Terminal, layout::Rect, prelude::Backend as RatatuiBackend};
 use crate::{
     AppEvent,
     backend::{
-        FAVORITES_UPDATE, GLOBAL_QUEUE_UPDATE, GLOBAL_STATUS_UPDATE, GLOBAL_VOLUME_UPDATE,
-        QueryResult, run_status_update,
+        FAVORITES_UPDATE, GLOBAL_QUEUE_HYDRATE, GLOBAL_QUEUE_UPDATE, GLOBAL_STATUS_UPDATE,
+        GLOBAL_VOLUME_UPDATE, QueryResult, run_status_update,
     },
     config::Config,
     ctx::Ctx,
@@ -63,6 +63,10 @@ fn main_task<B: RatatuiBackend + std::io::Write>(
     let mut connected = true;
     ui.before_show(area, &mut ctx)
         .expect("Initial render init to succeed");
+    if !ctx.queue.is_empty() {
+        ctx.request_queue_hydration();
+        ctx.request_favorite_states(ctx.queue.iter().map(|s| s.file.clone()).collect());
+    }
     let mut _update_loop_guard = None;
     let mut _update_db_loop_guard = None;
     let mut events_to_ignore: EnumMap<BackendEvent, usize> = EnumMap::default();
@@ -332,7 +336,9 @@ fn main_task<B: RatatuiBackend + std::io::Write>(
                             let current_song_id = ctx.current_song().map(|s| s.id);
                             let previous_state = ctx.status.state;
                             let current_updating_db = ctx.status.updating_db;
+                            let reported_elapsed = status.elapsed;
                             ctx.status = status;
+                            ctx.reconcile_seek(reported_elapsed);
                             let mut song_changed = false;
 
                             let mut start_render_loop = || {
@@ -393,6 +399,7 @@ fn main_task<B: RatatuiBackend + std::io::Write>(
                                 }
                                 State::Stop => {
                                     song_changed = true;
+                                    ctx.clear_pending_seek();
                                     ctx.song_played = None;
                                     _update_loop_guard = None;
                                 }
@@ -406,6 +413,7 @@ fn main_task<B: RatatuiBackend + std::io::Write>(
 
                             if is_new_song {
                                 song_changed = true;
+                                ctx.clear_pending_seek();
                                 ctx.song_played = Some(Duration::ZERO);
                             }
 
@@ -437,10 +445,19 @@ fn main_task<B: RatatuiBackend + std::io::Write>(
                                 queue.iter().map(|s| s.file.clone()).collect(),
                             );
                             ctx.set_queue(queue);
+                            ctx.request_queue_hydration();
                             render_wanted = true;
                             log::debug!(len = ctx.queue.len(); "Queue updated");
                             if let Err(err) = ui.on_event(UiEvent::QueueChanged, &mut ctx) {
                                 status_error!(error:? = err; "Ui failed to handle queue changed event, error: '{}'", err.to_status());
+                            }
+                        }
+                        (GLOBAL_QUEUE_HYDRATE, None, QueryResult::HydratedSongs(hydrated)) => {
+                            if ctx.merge_hydrated_songs(&hydrated) {
+                                render_wanted = true;
+                                if let Err(err) = ui.on_event(UiEvent::QueueChanged, &mut ctx) {
+                                    status_error!(error:? = err; "Ui failed to handle hydrated queue event, error: '{}'", err.to_status());
+                                }
                             }
                         }
                         (id, target, data) => {

@@ -514,3 +514,62 @@ fn artist_albums_merges_discography_views_and_similar_artists() {
     assert_eq!(similar[0].id, "200");
     assert_eq!(similar[0].name, "Peer One");
 }
+
+#[test]
+fn hydrate_songs_batch_fetches_and_caches_queue_metadata() {
+    let fake = Fake::start();
+    let dir = tempdir("hydrate-songs");
+    std::fs::write(dir.join("dev-token"), fake_jwt(now() + 3600)).unwrap();
+    let body = json!({
+        "data": [song_json("1001"), song_json("1002")]
+    })
+    .to_string();
+    fake.on("GET", "/v1/catalog/jp/songs", 200, &body);
+    let mk = std::sync::Arc::new(kit(&fake.base, &dir));
+    let catalog = crate::backend::Catalog::new(mk);
+    let uris = vec![
+        "stream:1001".to_owned(),
+        "stream:1002".to_owned(),
+        "file:///tmp/local.flac".to_owned(),
+    ];
+    let hydrated = catalog.hydrate_songs(&uris).unwrap();
+    assert_eq!(hydrated.len(), 2);
+    assert_eq!(
+        hydrated["stream:1001"].metadata["album"].first(),
+        "Invented Album"
+    );
+    assert_eq!(
+        hydrated["stream:1001"].duration,
+        Some(std::time::Duration::from_secs(123))
+    );
+    assert_eq!(fake.hits("GET", "/v1/catalog/jp/songs").len(), 1);
+
+    // Second hydration hits the in-memory cache with zero network requests.
+    let again = catalog.hydrate_songs(&uris).unwrap();
+    assert_eq!(again.len(), 2);
+    assert_eq!(fake.hits("GET", "/v1/catalog/jp/songs").len(), 1);
+}
+
+#[test]
+fn optimistic_seek_holds_target_against_stale_snapshots() {
+    use crate::tests::browse_panes::{CtxKit, kit as pane_kit};
+    let CtxKit { mut ctx, .. } = pane_kit(crate::backend::Fixture::default());
+    ctx.status.state = crate::model::State::Play;
+    ctx.status.duration = std::time::Duration::from_secs(240);
+    ctx.status.elapsed = std::time::Duration::from_secs(10);
+
+    ctx.seek_optimistic(std::time::Duration::from_secs(120));
+    let eff = ctx.effective_elapsed();
+    assert!(eff >= std::time::Duration::from_secs(120));
+
+    // Stale pre-seek daemon report (11s) must not snap the bar backwards.
+    ctx.status.elapsed = std::time::Duration::from_secs(11);
+    ctx.reconcile_seek(std::time::Duration::from_secs(11));
+    assert!(ctx.status.elapsed >= std::time::Duration::from_secs(120));
+
+    // Confirming report (121s) clears the hold and accepts the daemon's value.
+    ctx.status.elapsed = std::time::Duration::from_secs(121);
+    ctx.reconcile_seek(std::time::Duration::from_secs(121));
+    assert_eq!(ctx.status.elapsed, std::time::Duration::from_secs(121));
+    assert!(ctx.pending_seek.get().is_none());
+}

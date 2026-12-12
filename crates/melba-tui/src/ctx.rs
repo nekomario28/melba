@@ -18,7 +18,7 @@ use crossbeam::channel::{SendError, Sender};
 
 use crate::{
     AppEvent, BackendCommand, BackendQuery, QueryResult, WorkRequest,
-    backend::{Backend, FAVORITES_UPDATE},
+    backend::{Backend, FAVORITES_UPDATE, GLOBAL_QUEUE_HYDRATE, Lane, catalog},
     config::{
         Config,
         tabs::{PaneType, TabName},
@@ -28,6 +28,12 @@ use crate::{
     shared::{events::ClientRequest, keys::KeyResolver, ring_vec::RingVec, version::Version},
     ui::{StatusMessage, input::InputManager},
 };
+
+/// How long an optimistic seek position is held while waiting for `melbad` to
+/// confirm the new playback position (matches `crates/melba/src/app.rs`).
+const OPTIMISTIC_SEEK_HOLD: Duration = Duration::from_millis(2500);
+/// Tolerance within which a daemon position confirms an optimistic seek.
+const SEEK_CONFIRM_TOLERANCE: Duration = Duration::from_secs(2);
 
 #[derive(derive_more::Debug)]
 pub struct Ctx {
@@ -67,6 +73,9 @@ pub struct Ctx {
     /// not overwrite it ("the interface is optimistic" -- Melba GUI rule).
     pub(crate) favorites: RefCell<HashMap<String, FavoriteEntry>>,
     pub(crate) favorites_generation: Cell<u64>,
+    /// Optimistic seek position held on the UI thread until `melbad` confirms
+    /// it, preventing progress-bar/lyrics lag and backward flicker.
+    pub(crate) pending_seek: Cell<Option<(Duration, Instant)>>,
 }
 
 /// One favorite-state entry in `Ctx::favorites`.
@@ -135,7 +144,72 @@ impl Ctx {
             cached_queue_time_total,
             favorites: RefCell::new(HashMap::new()),
             favorites_generation: Cell::new(0),
+            pending_seek: Cell::new(None),
         })
+    }
+
+    /// Elapsed playback position for rendering: honours an in-flight
+    /// optimistic seek so the progress bar, clock and synced lyrics jump
+    /// immediately on click or `f`/`b` without waiting for `melbad`.
+    pub(crate) fn effective_elapsed(&self) -> Duration {
+        if let Some((target, at)) = self.pending_seek.get() {
+            if at.elapsed() < OPTIMISTIC_SEEK_HOLD {
+                let pos = if self.status.state == State::Play {
+                    target.saturating_add(at.elapsed())
+                } else {
+                    target
+                };
+                return if self.status.duration > Duration::ZERO {
+                    pos.min(self.status.duration)
+                } else {
+                    pos
+                };
+            }
+            self.pending_seek.set(None);
+        }
+        self.status.elapsed
+    }
+
+    /// Record an optimistic seek target on the UI thread and trigger a render.
+    pub(crate) fn seek_optimistic(&self, target: Duration) {
+        let clamped = if self.status.duration > Duration::ZERO {
+            target.min(self.status.duration)
+        } else {
+            target
+        };
+        self.pending_seek.set(Some((clamped, Instant::now())));
+        let _ = self.render();
+    }
+
+    /// Reconcile a daemon-reported elapsed position against any in-flight
+    /// optimistic seek, holding the optimistic position while stale pre-seek
+    /// snapshots arrive.
+    pub(crate) fn reconcile_seek(&mut self, reported: Duration) {
+        let Some((target, at)) = self.pending_seek.get() else {
+            return;
+        };
+        let expected = if self.status.state == State::Play {
+            target.saturating_add(at.elapsed())
+        } else {
+            target
+        };
+        let expected = if self.status.duration > Duration::ZERO {
+            expected.min(self.status.duration)
+        } else {
+            expected
+        };
+        if reported.abs_diff(expected) <= SEEK_CONFIRM_TOLERANCE
+            || at.elapsed() >= OPTIMISTIC_SEEK_HOLD
+        {
+            self.pending_seek.set(None);
+        } else {
+            self.status.elapsed = expected;
+        }
+    }
+
+    /// Clear any held optimistic seek (e.g. on track change or stop).
+    pub(crate) fn clear_pending_seek(&self) {
+        self.pending_seek.set(None);
     }
 
     /// Known favorite state for `uri`, if it was queried or toggled.
@@ -177,24 +251,78 @@ impl Ctx {
         }
     }
 
-    /// Ask the backend for the favorite state of `uris`. The answer merges
-    /// through `merge_favorite_states`.
+    /// Ask the backend for the favorite state of `uris` on the catalog lane
+    /// so `MusicKit` HTTP calls never stall player transport/seeks.
     pub(crate) fn request_favorite_states(&self, uris: Vec<String>) {
         if uris.is_empty() {
             return;
         }
         let generation = self.next_favorites_generation();
-        self.query().id(FAVORITES_UPDATE).query(move |client| {
-            Ok(QueryResult::FavoriteStates {
-                generation,
-                entries: client
-                    .is_favorite(&uris)?
-                    .into_iter()
-                    .zip(uris)
-                    .map(|(fav, uri)| (uri, fav))
-                    .collect(),
+        self.query()
+            .id(FAVORITES_UPDATE)
+            .replace_id(FAVORITES_UPDATE)
+            .lane(Lane::Catalog)
+            .query(move |client| {
+                Ok(QueryResult::FavoriteStates {
+                    generation,
+                    entries: client
+                        .is_favorite(&uris)?
+                        .into_iter()
+                        .zip(uris)
+                        .map(|(fav, uri)| (uri, fav))
+                        .collect(),
+                })
+            });
+    }
+
+    /// Batch-hydrate full Apple Music metadata (artist, title, album, duration,
+    /// artwork) on the catalog lane for any queued catalog song that arrived
+    /// from `melbad` with incomplete fields.
+    pub(crate) fn request_queue_hydration(&self) {
+        let uris: Vec<String> = self
+            .queue
+            .iter()
+            .filter(|s| {
+                catalog::catalog_song_id(&s.file).is_some()
+                    && (s.duration.is_none()
+                        || !s.metadata.contains_key("album")
+                        || !s.metadata.contains_key("artist"))
             })
-        });
+            .map(|s| s.file.clone())
+            .collect();
+        if uris.is_empty() {
+            return;
+        }
+        self.query()
+            .id(GLOBAL_QUEUE_HYDRATE)
+            .replace_id(GLOBAL_QUEUE_HYDRATE)
+            .lane(Lane::Catalog)
+            .query(move |client| Ok(QueryResult::HydratedSongs(client.hydrate_songs(&uris)?)));
+    }
+
+    /// Merge hydrated Apple Music metadata into `ctx.queue` and
+    /// `ctx.current_song`, then recompute the cached queue duration total.
+    pub(crate) fn merge_hydrated_songs(&mut self, hydrated: &HashMap<String, Song>) -> bool {
+        if hydrated.is_empty() {
+            return false;
+        }
+        let mut changed = false;
+        for song in &mut self.queue {
+            if let Some(meta) = hydrated.get(&song.file) {
+                catalog::merge_song_metadata(song, meta);
+                changed = true;
+            }
+        }
+        if let Some(current) = self.current_song.as_mut()
+            && let Some(meta) = hydrated.get(&current.file)
+        {
+            catalog::merge_song_metadata(current, meta);
+            changed = true;
+        }
+        if changed {
+            self.cached_queue_time_total = self.queue.iter().filter_map(|s| s.duration).sum();
+        }
+        changed
     }
 
     /// Merge an `is_favorite` answer; an answer issued before a newer

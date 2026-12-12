@@ -43,10 +43,11 @@ impl Pane for ProgressBarPane {
             }
             _ => {
                 let bar_cfg = &ctx.config.theme.progress_bar;
+                let elapsed = ctx.effective_elapsed();
                 let value = if ctx.status.duration == Duration::ZERO {
                     0.0
                 } else {
-                    ctx.status.elapsed.as_secs_f32() / ctx.status.duration.as_secs_f32()
+                    (elapsed.as_secs_f32() / ctx.status.duration.as_secs_f32()).clamp(0.0, 1.0)
                 };
                 let bar = ProgressBar::builder()
                     .elapsed_style(bar_cfg.elapsed_style)
@@ -78,22 +79,23 @@ impl Pane for ProgressBarPane {
         }
 
         match event.kind {
-            MouseEventKind::LeftClick | MouseEventKind::DoubleClick
-                if matches!(ctx.status.state, State::Play | State::Pause) =>
+            MouseEventKind::LeftClick
+            | MouseEventKind::DoubleClick
+            | MouseEventKind::Drag { .. }
+                if matches!(ctx.status.state, State::Play | State::Pause)
+                    && self.area.width > 0
+                    && ctx.status.duration > Duration::ZERO =>
             {
-                let second_to_seek_to = ctx
-                    .status
-                    .duration
-                    .mul_f32(
-                        f32::from(event.x.saturating_sub(self.area.x)) / f32::from(self.area.width),
-                    )
-                    .as_secs();
+                let ratio = (f32::from(event.x.saturating_sub(self.area.x))
+                    / f32::from(self.area.width))
+                .clamp(0.0, 1.0);
+                let target = ctx.status.duration.mul_f32(ratio);
+                let second_to_seek_to = target.as_secs();
+                ctx.seek_optimistic(target);
                 ctx.command(move |_, client| {
                     client.seek_current(ValueChange::Set(u32::try_from(second_to_seek_to)?))?;
                     Ok(())
                 });
-
-                ctx.render()?;
             }
             _ => {}
         }
