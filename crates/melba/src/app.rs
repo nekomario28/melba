@@ -1160,6 +1160,47 @@ impl App {
             .clone()
     }
 
+    fn stamp_owned_playlist(&self, playlist: &mut Playlist) {
+        if playlist.can_edit != Some(true) {
+            return;
+        }
+        let Some(user) = &self.user else {
+            return;
+        };
+        if playlist.owner.id.is_none() {
+            playlist.owner.id = Some(user.id.clone());
+        }
+        if playlist.owner.display_name.is_none() {
+            playlist.owner.display_name = user.display_name.clone();
+        }
+    }
+
+    fn stamp_owned_playlists(&mut self) {
+        let Some(user) = self.user.clone() else {
+            return;
+        };
+        let stamp = |playlist: &mut Playlist| {
+            if playlist.can_edit == Some(true) {
+                if playlist.owner.id.is_none() {
+                    playlist.owner.id = Some(user.id.clone());
+                }
+                if playlist.owner.display_name.is_none() {
+                    playlist.owner.display_name = user.display_name.clone();
+                }
+            }
+        };
+        if let Some(playlists) = self.library.playlists.get_mut() {
+            for playlist in playlists {
+                stamp(playlist);
+            }
+        }
+        for page in self.playlist_pages.values_mut() {
+            if let Some(playlist) = page.playlist.get_mut() {
+                stamp(playlist);
+            }
+        }
+    }
+
     pub fn is_saved(&self, uri: &str) -> Option<bool> {
         let exact = self.saved.get(uri).copied();
         if exact == Some(true)
@@ -1725,6 +1766,7 @@ impl App {
                         self.request_account_caches();
                     }
                     self.user = Some(user);
+                    self.stamp_owned_playlists();
                     let page = self.page().clone();
                     self.ensure_loaded(page);
                     if let Some(now) = self.now_playing() {
@@ -2058,7 +2100,10 @@ impl App {
             } if generation != self.library.playlists_generation
                 || (offset > 0 && self.library.playlists_asked != Some(offset)) => {}
             ApiResponse::MyPlaylists { offset, result, .. } => match result {
-                Ok(page) => {
+                Ok(mut page) => {
+                    for playlist in &mut page.items {
+                        self.stamp_owned_playlist(playlist);
+                    }
                     self.library.playlists_asked = None;
                     let next_offset = page.next_offset();
                     let shown = match &mut self.library.playlists_incoming {
@@ -2194,12 +2239,14 @@ impl App {
                     // A header read over the streaming session lacks what
                     // the service gave: the account's own name, and the
                     // library list's public flag, owner name, and cover.
+                    self.stamp_owned_playlist(playlist);
                     if playlist.owner.display_name.is_none() {
                         playlist.owner.display_name = self.own_name(playlist.owner.id.as_deref());
                     }
                     if let Some(listed) = self.library_entry(&id) {
                         playlist.fill_from(listed);
                     }
+                    self.stamp_owned_playlist(playlist);
                     if let Some(image) = pick_image(&playlist.images, 64) {
                         self.tint_for(Some(image));
                     }
@@ -2346,7 +2393,8 @@ impl App {
             ApiResponse::PlaylistCreated(result) => {
                 self.playlist_busy = false;
                 match result {
-                    Ok(playlist) => {
+                    Ok(mut playlist) => {
+                        self.stamp_owned_playlist(&mut playlist);
                         self.toast(
                             // Translators: {name} is a playlist name.
                             gettext(self.locale, "Created {name}")
@@ -2690,10 +2738,12 @@ impl App {
                 }
                 match result {
                     Ok(()) => {
+                        let mut track_changed = false;
                         for uri in &current_uris {
                             self.set_saved_state(uri.clone(), saved);
                             match util::uri_kind(uri) {
                                 Some("track") => {
+                                    track_changed = true;
                                     if self.liked_songs.intent(uri).is_some() {
                                         self.liked_songs.confirm(uri, saved, true);
                                     } else if !saved {
@@ -2706,6 +2756,39 @@ impl App {
                                 Some("album") => self.library.albums.reset(),
                                 Some("artist") => self.library.artists.reset(),
                                 _ => {}
+                            }
+                        }
+                        if track_changed && let Some(fav_id) = self.favorites_playlist.clone() {
+                            if !saved && let Some(page) = self.playlist_pages.get_mut(&fav_id) {
+                                let before = page.items.items.len();
+                                page.items.retain(|item| {
+                                    item.playable().is_none_or(|playable| {
+                                        !current_uris.iter().any(|u| u == playable.uri())
+                                    })
+                                });
+                                let removed = (before - page.items.items.len()) as u32;
+                                page.items.total =
+                                    page.items.total.map(|t| t.saturating_sub(removed));
+                                if let Loadable::Loaded(playlist) = &mut page.playlist
+                                    && let Some(count) =
+                                        playlist.items_count.as_mut().or(playlist.tracks.as_mut())
+                                {
+                                    count.total = count.total.saturating_sub(removed);
+                                }
+                            }
+                            if matches!(self.page(), Page::Playlist(current) if *current == fav_id)
+                            {
+                                if saved {
+                                    self.load_playlist_items_at(&fav_id, 0);
+                                }
+                                if let Some(page) = self.playlist_pages.get(&fav_id) {
+                                    self.backend.api(ApiRequest::Playlist {
+                                        id: fav_id,
+                                        generation: page.generation,
+                                    });
+                                }
+                            } else {
+                                self.playlist_pages.remove(&fav_id);
                             }
                         }
                         let message = match (
@@ -4108,7 +4191,13 @@ impl App {
     fn remember_page_tracks(&mut self, tracks: impl IntoIterator<Item = Track>) {
         for track in tracks {
             if let Some(id) = track.id.clone() {
-                self.track_cache.insert(id.clone(), track);
+                let keep_existing = self
+                    .track_cache
+                    .get(&id)
+                    .is_some_and(|existing| track_has_links(existing) && !track_has_links(&track));
+                if !keep_existing {
+                    self.track_cache.insert(id.clone(), track);
+                }
                 self.track_used.insert(id, Instant::now());
             }
         }
@@ -4258,7 +4347,11 @@ impl App {
         if now.local
             && !now.is_episode
             && let Some(id) = &now.id
-            && !self.track_cache.contains_key(id)
+            && self
+                .track_cache
+                .get(id)
+                .is_none_or(|track| !track_has_links(track))
+            && !self.track_failed_recently(id)
             && self.track_requests.insert(id.clone())
         {
             self.backend.api(ApiRequest::Track { id: id.clone() });
@@ -10348,6 +10441,14 @@ fn cover_images(cover: &crate::playlist_cover::Cover) -> Vec<crate::api::models:
         width: None,
         height: None,
     }]
+}
+
+fn track_has_links(track: &Track) -> bool {
+    track.artists.iter().any(|artist| artist.id.is_some())
+        && track
+            .album
+            .as_ref()
+            .is_some_and(|album| !album.id.is_empty())
 }
 
 fn cover_error(locale: Locale, error: &crate::api::ApiError) -> String {
@@ -23480,5 +23581,177 @@ mod tests {
         let server_err =
             widgets::sanitize_error_message("500 Internal Server Error", Locale::English);
         assert_eq!(server_err.as_ref(), "500 Internal Server Error");
+    }
+
+    #[test]
+    fn apple_music_editable_playlists_appear_in_add_to_playlist_picker() {
+        let mut app = headless_app();
+        app.handle_api(ApiResponse::Me(Ok(User {
+            id: "apple-user-1".into(),
+            display_name: Some("Yuu".into()),
+            ..User::default()
+        })));
+        let own = crate::mk::playlist(&serde_json::json!({
+            "id": "p.own1",
+            "type": "library-playlists",
+            "attributes": { "name": "My Favorites Mix", "canEdit": true, "isPublic": false }
+        }));
+        let editorial = crate::mk::playlist(&serde_json::json!({
+            "id": "p.ed1",
+            "type": "library-playlists",
+            "attributes": { "name": "Chill", "canEdit": false }
+        }));
+        app.handle_api(ApiResponse::MyPlaylists {
+            offset: 0,
+            generation: app.library.playlists_generation,
+            result: Ok(ApiPage {
+                items: vec![own, editorial],
+                total: 2,
+                limit: 50,
+                offset: 0,
+                next: None,
+            }),
+        });
+        let editable = app.editable_playlists();
+        assert_eq!(
+            editable,
+            vec![("p.own1".to_string(), "My Favorites Mix".to_string())]
+        );
+        let listed = app.library_entry("p.own1").expect("own playlist");
+        assert_eq!(listed.owner.display_name.as_deref(), Some("Yuu"));
+        assert_eq!(listed.owner.id.as_deref(), Some("apple-user-1"));
+        assert!(app.can_edit_playlist(listed));
+        assert!(!app.can_edit_playlist(app.library_entry("p.ed1").expect("editorial")));
+    }
+
+    #[test]
+    fn now_playing_requests_track_links_even_when_stub_is_cached() {
+        let mut app = headless_app();
+        let id = "1800000001";
+        let stub = Track {
+            id: Some(id.into()),
+            uri: format!("melba:track:{id}"),
+            name: "雪は何色".into(),
+            artists: vec![ArtistRef {
+                id: None,
+                name: "kotoha".into(),
+                uri: None,
+            }],
+            album: None,
+            ..Track::default()
+        };
+        app.remember_page_tracks(vec![stub.clone()]);
+        app.local = LocalState {
+            connected: true,
+            playback: Playback::Playing,
+            track: Some(crate::player::LocalTrack {
+                uri: format!("melba:track:{id}"),
+                title: "雪は何色".into(),
+                artists: stub.artists.clone(),
+                ..crate::player::LocalTrack::default()
+            }),
+            track_sequence: 1,
+            ..LocalState::default()
+        };
+        app.on_now_playing_changed();
+        let sent = app.backend.take_sent_api();
+        assert!(
+            sent.iter()
+                .any(|req| matches!(req, ApiRequest::Track { id: got } if got == id)),
+            "a cached track lacking artist/album ids must still ask for full metadata: {sent:?}"
+        );
+
+        let full = Track {
+            id: Some(id.into()),
+            uri: format!("melba:track:{id}"),
+            name: "雪は何色".into(),
+            artists: vec![ArtistRef {
+                id: Some("ar-kotoha".into()),
+                name: "kotoha".into(),
+                uri: Some("melba:artist:ar-kotoha".into()),
+            }],
+            album: Some(Album {
+                id: "al-snow".into(),
+                name: "雪は何色".into(),
+                uri: "melba:album:al-snow".into(),
+                ..Album::default()
+            }),
+            ..Track::default()
+        };
+        app.handle_api(ApiResponse::Track {
+            id: id.into(),
+            result: Ok(full),
+        });
+        // A later page load carrying the linkless stub must not erase the links.
+        app.remember_page_tracks(vec![stub]);
+        let cached = app.track_cache.get(id).expect("cached");
+        assert_eq!(cached.artists[0].id.as_deref(), Some("ar-kotoha"));
+        assert_eq!(cached.album.as_ref().unwrap().id, "al-snow");
+    }
+
+    #[test]
+    fn liking_or_unliking_a_song_syncs_the_favorites_playlist_page() {
+        let mut app = headless_app();
+        app.auth = AuthStatus::Connected {
+            username: "u1".into(),
+        };
+        app.handle_api(ApiResponse::Me(Ok(User {
+            id: "u1".into(),
+            ..User::default()
+        })));
+        app.favorites_playlist = Some("p.fav".into());
+        app.open(Page::Playlist("p.fav".into()));
+        let generation = app.playlist_pages["p.fav"].generation;
+        app.handle_api(ApiResponse::Playlist {
+            id: "p.fav".into(),
+            generation,
+            result: Ok(Playlist {
+                id: "p.fav".into(),
+                name: "お気に入りの曲".into(),
+                uri: "melba:playlist:p.fav".into(),
+                tracks: Some(crate::api::models::TrackCount { total: 2 }),
+                ..Playlist::default()
+            }),
+        });
+        let row = |id: &str| crate::api::models::PlaylistItem {
+            item: Some(PlayableItem::Track(Track {
+                id: Some(id.into()),
+                uri: format!("melba:track:{id}"),
+                name: id.into(),
+                ..Track::default()
+            })),
+            ..Default::default()
+        };
+        app.handle_api(ApiResponse::PlaylistItems {
+            id: "p.fav".into(),
+            offset: 0,
+            generation,
+            result: Ok(ApiPage {
+                items: vec![row("t1"), row("t2")],
+                total: 2,
+                limit: 100,
+                offset: 0,
+                next: None,
+            }),
+        });
+        let _ = app.backend.take_sent_api();
+
+        // Unliking while viewing Favorites removes the row immediately.
+        app.handle_api(ApiResponse::SavedChanged {
+            uris: vec!["melba:track:t1".into()],
+            saved: false,
+            result: Ok(()),
+        });
+        assert_eq!(app.playlist_pages["p.fav"].items.items.len(), 1);
+        assert_eq!(app.playlist_pages["p.fav"].items.total, Some(1));
+
+        // Liking while on another page invalidates the stale Favorites cache.
+        app.open(Page::Home);
+        app.handle_api(ApiResponse::SavedChanged {
+            uris: vec!["melba:track:t3".into()],
+            saved: true,
+            result: Ok(()),
+        });
+        assert!(!app.playlist_pages.contains_key("p.fav"));
     }
 }

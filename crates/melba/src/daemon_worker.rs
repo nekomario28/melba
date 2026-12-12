@@ -1853,7 +1853,7 @@ async fn catalog_answer(mk: &MusicKit, request: ApiRequest) -> Option<ApiRespons
         }
         ApiRequest::Track { id } => {
             let result = mk
-                .get(&format!("/songs/{id}"), &[])
+                .get(&format!("/songs/{id}"), &[("include", "artists,albums")])
                 .await
                 .map_err(err)
                 .and_then(|v| {
@@ -1889,6 +1889,7 @@ async fn catalog_answer(mk: &MusicKit, request: ApiRequest) -> Option<ApiRespons
                 .get(&format!("/albums/{id}"), &[("extend", "audioVariants")])
                 .await
                 .map(|v| {
+                    let parent = crate::mk::album(&v["data"][0]);
                     let tracks = v["data"][0]["relationships"]["tracks"]["data"]
                         .as_array()
                         .cloned()
@@ -1897,7 +1898,7 @@ async fn catalog_answer(mk: &MusicKit, request: ApiRequest) -> Option<ApiRespons
                     let items: Vec<Track> = tracks
                         .iter()
                         .skip(offset as usize)
-                        .map(crate::mk::song)
+                        .map(|d| enrich_album_track(crate::mk::song(d), &parent))
                         .collect();
                     Page {
                         items,
@@ -1936,9 +1937,14 @@ async fn catalog_answer(mk: &MusicKit, request: ApiRequest) -> Option<ApiRespons
                 .get(&format!("/artists/{id}"), &[("views", "top-songs")])
                 .await
                 .map(|v| {
+                    let parent = crate::mk::artist(&v["data"][0]);
                     v["data"][0]["views"]["top-songs"]["data"]
                         .as_array()
-                        .map(|data| data.iter().map(crate::mk::song).collect())
+                        .map(|data| {
+                            data.iter()
+                                .map(|d| enrich_artist_track(crate::mk::song(d), &parent))
+                                .collect()
+                        })
                         .unwrap_or_default()
                 })
                 .map_err(err);
@@ -2013,10 +2019,23 @@ async fn catalog_answer(mk: &MusicKit, request: ApiRequest) -> Option<ApiRespons
                 result,
             })
         }
-        ApiRequest::RelatedArtists { id } => Some(ApiResponse::RelatedArtists {
-            id,
-            result: Ok(Vec::new()),
-        }),
+        ApiRequest::RelatedArtists { id } => {
+            let result = match mk
+                .get(
+                    &format!("/artists/{id}/view/similar-artists"),
+                    &[("limit", "20")],
+                )
+                .await
+            {
+                Ok(v) => Ok(v["data"]
+                    .as_array()
+                    .map(|data| data.iter().map(crate::mk::artist).collect())
+                    .unwrap_or_default()),
+                Err(e) if e.is_status(404) => Ok(Vec::new()),
+                Err(e) => Err(err(e)),
+            };
+            Some(ApiResponse::RelatedArtists { id, result })
+        }
         ApiRequest::Playlist { id, generation } => {
             // p.* = library playlist (own collection), pl.* = catalog.
             let result = if id.starts_with("p.") {
@@ -2079,6 +2098,7 @@ async fn catalog_answer(mk: &MusicKit, request: ApiRequest) -> Option<ApiRespons
                 let items: Vec<PlaylistItem> = tracks
                     .iter()
                     .map(|d| PlaylistItem {
+                        added_at: d["attributes"]["dateAdded"].as_str().map(str::to_string),
                         item: Some(PlayableItem::Track(crate::mk::song(d))),
                         ..PlaylistItem::default()
                     })
@@ -2104,31 +2124,24 @@ async fn catalog_answer(mk: &MusicKit, request: ApiRequest) -> Option<ApiRespons
             // group icon is composed from the first few of them. Four is what
             // the mosaic needs; asking for more would be a page load.
             let result = async {
-                let data = if id.starts_with("p.") {
-                    mk.me_get(
-                        &format!("/library/playlists/{id}/tracks"),
-                        &[("limit", "4"), ("offset", "0")],
-                    )
-                    .await
-                    .map_err(err)?
+                let tracks = if id.starts_with("p.") {
+                    let v = mk
+                        .me_get(
+                            &format!("/library/playlists/{id}/tracks"),
+                            &[("limit", "4"), ("offset", "0")],
+                        )
+                        .await
+                        .map_err(err)?;
+                    v["data"].as_array().cloned().unwrap_or_default()
                 } else {
                     let full = mk
                         .get(&format!("/playlists/{id}"), &[("extend", "audioVariants")])
                         .await
                         .map_err(err)?;
-                    let mut sliced = full.clone();
-                    let tracks = full["data"][0]["relationships"]["tracks"]["data"]
-                        .as_array()
-                        .cloned()
-                        .unwrap_or_default()
-                        .into_iter()
-                        .take(4)
-                        .collect::<Vec<_>>();
-                    sliced["data"] = serde_json::json!([{ "tracks": { "data": tracks } }]);
-                    sliced
+                    catalog_playlist_mosaic_tracks(&full)
                 };
                 let mut covers: Vec<String> = Vec::new();
-                for item in data["data"].as_array().cloned().unwrap_or_default() {
+                for item in tracks {
                     let track = crate::mk::song(&item);
                     if let Some(url) = track.image(300)
                         && !covers.iter().any(|held| held == url)
@@ -2150,8 +2163,12 @@ async fn catalog_answer(mk: &MusicKit, request: ApiRequest) -> Option<ApiRespons
             Some(ApiResponse::PlaylistMosaic { id, result })
         }
         ApiRequest::MyPlaylists { offset, generation } => {
+            let off = offset.to_string();
             let result = mk
-                .me_get("/library/playlists", &[("limit", "50")])
+                .me_get(
+                    "/library/playlists",
+                    &[("limit", "50"), ("offset", off.as_str())],
+                )
                 .await
                 .map(|v| Page {
                     items: v["data"]
@@ -2412,11 +2429,12 @@ async fn catalog_answer(mk: &MusicKit, request: ApiRequest) -> Option<ApiRespons
             })
         }
         ApiRequest::FollowPlaylist { id, follow } => {
-            let uris = vec![format!("melba:playlist:{id}")];
             let result = if follow {
-                mk.save(&uris).await
+                mk.save(&[format!("melba:playlist:{id}")]).await
+            } else if id.starts_with("p.") {
+                mk.playlist_delete(&id).await
             } else {
-                mk.unsave(&uris).await
+                mk.unsave(&[format!("melba:playlist:{id}")]).await
             }
             .map_err(err);
             Some(ApiResponse::PlaylistFollowChanged {
@@ -2429,18 +2447,20 @@ async fn catalog_answer(mk: &MusicKit, request: ApiRequest) -> Option<ApiRespons
         // web-origin tokens (405/404 probed live) — answer honestly instead
         // of silently pretending success.
         ApiRequest::UpdatePlaylist { id, .. } => Some(ApiResponse::PlaylistUpdated {
-            result: Err(ApiError::Network(
-                "Apple Music doesn't allow editing playlist details".into(),
-            )),
+            result: Err(ApiError::Status {
+                status: 405,
+                message: "Apple Music doesn't allow editing playlist details".into(),
+            }),
             id,
         }),
         ApiRequest::ReorderPlaylist { playlist_id, .. } => {
             Some(ApiResponse::PlaylistItemsChanged {
                 id: playlist_id,
                 message: String::new(),
-                result: Err(ApiError::Network(
-                    "Apple Music doesn't allow reordering playlist tracks".into(),
-                )),
+                result: Err(ApiError::Status {
+                    status: 405,
+                    message: "Apple Music doesn't allow reordering playlist tracks".into(),
+                }),
             })
         }
         ApiRequest::UploadPlaylistCover {
@@ -2449,9 +2469,10 @@ async fn catalog_answer(mk: &MusicKit, request: ApiRequest) -> Option<ApiRespons
             previous_urls,
             cover,
         } => Some(ApiResponse::PlaylistCoverUploaded {
-            result: Err(ApiError::Network(
-                "Apple Music doesn't allow playlist covers".into(),
-            )),
+            result: Err(ApiError::Status {
+                status: 405,
+                message: "Apple Music doesn't allow playlist covers".into(),
+            }),
             id,
             request,
             previous_urls,
@@ -2459,6 +2480,68 @@ async fn catalog_answer(mk: &MusicKit, request: ApiRequest) -> Option<ApiRespons
         }),
         _ => None,
     }
+}
+
+fn enrich_album_track(mut track: Track, parent: &crate::api::models::Album) -> Track {
+    if track.album.is_none() && !parent.id.is_empty() {
+        track.album = Some(crate::api::models::Album {
+            id: parent.id.clone(),
+            name: parent.name.clone(),
+            uri: parent.uri.clone(),
+            images: if parent.images.is_empty() {
+                track.images.clone()
+            } else {
+                parent.images.clone()
+            },
+            ..crate::api::models::Album::default()
+        });
+    }
+    if !track.artists.iter().any(|a| a.id.is_some())
+        && parent.artists.iter().any(|a| a.id.is_some())
+    {
+        if track.artists.len() == 1 && parent.artists.len() == 1 {
+            if track.artists[0]
+                .name
+                .eq_ignore_ascii_case(&parent.artists[0].name)
+            {
+                track.artists[0].id = parent.artists[0].id.clone();
+                track.artists[0].uri = parent.artists[0].uri.clone();
+            }
+        } else if track.artists.is_empty() {
+            track.artists = parent.artists.clone();
+        }
+    }
+    track
+}
+
+fn enrich_artist_track(mut track: Track, parent: &crate::api::models::Artist) -> Track {
+    if !parent.id.is_empty() && !track.artists.iter().any(|a| a.id.is_some()) {
+        if let Some(matching) = track
+            .artists
+            .iter_mut()
+            .find(|a| a.name.eq_ignore_ascii_case(&parent.name))
+        {
+            matching.id = Some(parent.id.clone());
+            matching.uri = Some(parent.uri.clone());
+        } else if track.artists.is_empty() {
+            track.artists.push(ArtistRef {
+                id: Some(parent.id.clone()),
+                name: parent.name.clone(),
+                uri: Some(parent.uri.clone()),
+            });
+        }
+    }
+    track
+}
+
+fn catalog_playlist_mosaic_tracks(full: &serde_json::Value) -> Vec<serde_json::Value> {
+    full["data"][0]["relationships"]["tracks"]["data"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .take(4)
+        .collect()
 }
 
 /// Apple artist views for a discography filter's `groups`, each with the
@@ -3004,6 +3087,66 @@ mod tests {
             super::next_offset_from_url("/v1/me/library/artists?limit=100"),
             None
         );
+    }
+
+    #[test]
+    fn enrich_album_and_artist_tracks_fill_missing_navigation_ids() {
+        use crate::api::models::{Album, Artist, ArtistRef, Track};
+        let parent_album = Album {
+            id: "al-1".into(),
+            name: "Snow".into(),
+            uri: "melba:album:al-1".into(),
+            artists: vec![ArtistRef {
+                id: Some("ar-1".into()),
+                name: "kotoha".into(),
+                uri: Some("melba:artist:ar-1".into()),
+            }],
+            ..Album::default()
+        };
+        let bare = Track {
+            id: Some("t-1".into()),
+            name: "雪は何色".into(),
+            uri: "melba:track:t-1".into(),
+            artists: vec![ArtistRef {
+                id: None,
+                name: "kotoha".into(),
+                uri: None,
+            }],
+            ..Track::default()
+        };
+        let from_album = super::enrich_album_track(bare.clone(), &parent_album);
+        assert_eq!(from_album.album.as_ref().unwrap().id, "al-1");
+        assert_eq!(from_album.artists[0].id.as_deref(), Some("ar-1"));
+
+        let parent_artist = Artist {
+            id: "ar-1".into(),
+            name: "kotoha".into(),
+            uri: "melba:artist:ar-1".into(),
+            ..Artist::default()
+        };
+        let from_artist = super::enrich_artist_track(bare, &parent_artist);
+        assert_eq!(from_artist.artists[0].id.as_deref(), Some("ar-1"));
+    }
+
+    #[test]
+    fn catalog_playlist_mosaic_tracks_unwraps_track_objects() {
+        let full = serde_json::json!({
+            "data": [{
+                "id": "pl.u-1",
+                "relationships": {
+                    "tracks": {
+                        "data": [
+                            { "id": "1", "attributes": { "artwork": { "url": "https://img/1/{w}x{h}.jpg" } } },
+                            { "id": "2", "attributes": { "artwork": { "url": "https://img/2/{w}x{h}.jpg" } } }
+                        ]
+                    }
+                }
+            }]
+        });
+        let tracks = super::catalog_playlist_mosaic_tracks(&full);
+        assert_eq!(tracks.len(), 2);
+        let first = crate::mk::song(&tracks[0]);
+        assert_eq!(first.image(300), Some("https://img/1/300x300.jpg"));
     }
 
     /// A queue row the player could name but not cover used to draw the
