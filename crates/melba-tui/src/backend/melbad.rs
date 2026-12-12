@@ -704,7 +704,10 @@ impl Backend for Melbad {
     /// played, or outside the plan (e.g. repeat-one) — goes through
     /// `MelbaGoTo`.
     fn play_pos(&mut self, pos: usize) -> Result<()> {
-        let (uri, plan) = {
+        let (uri, plan) = if let Some(snap) = self.snapshot.as_ref().filter(|s| pos < s.queue.len())
+        {
+            (track_uri(&snap.queue[pos]), snap.next_indices.clone())
+        } else {
             let snap = self.refreshed().context("queue row out of range")?;
             let uri = snap
                 .queue
@@ -713,11 +716,19 @@ impl Backend for Melbad {
                 .context("queue row out of range")?;
             (track_uri(&uri), snap.next_indices.clone())
         };
-        if let Some(plan_pos) = plan.iter().position(|&i| i == pos) {
+        let res = if let Some(plan_pos) = plan.iter().position(|&i| i == pos) {
             self.call::<(), _>("MelbaPlayQueued", (plan_pos as u32, uri))
         } else {
             self.call::<(), _>("MelbaGoTo", (pos as u32,))
+        };
+        if res.is_ok() {
+            if let Some(snap) = self.snapshot.as_mut() {
+                snap.idx = pos;
+                snap.position_us = 0;
+            }
+            self.push_event(BackendEvent::Player);
         }
+        res
     }
 
     /// Queue ids are row indices; `play_id` is `play_pos`.
@@ -822,7 +833,19 @@ impl Backend for Melbad {
     }
 
     fn set_volume(&mut self, volume: Volume) -> Result<()> {
-        self.set_prop("Volume", f64::from(*volume.value()) / 100.0)
+        let v = f64::from(*volume.value()) / 100.0;
+        self.set_prop("Volume", v)?;
+        let changed = self
+            .snapshot
+            .as_ref()
+            .is_some_and(|s| (s.volume - v).abs() > f64::EPSILON);
+        if let Some(snap) = self.snapshot.as_mut() {
+            snap.volume = v;
+        }
+        if changed {
+            self.push_event(BackendEvent::Mixer);
+        }
+        Ok(())
     }
 
     fn set_repeat(&mut self, mode: RepeatMode) -> Result<()> {

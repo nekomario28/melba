@@ -132,12 +132,16 @@ impl Pane for VolumePane {
 
                 let volume_ratio = match &self.config {
                     VolumeType::Slider(_) => {
-                        f32::from(event.x.saturating_sub(self.area.x))
-                            / f32::from(self.area.width - 1)
+                        let max_x = self.area.right().saturating_sub(1);
+                        let x = event.x.clamp(self.area.x, max_x);
+                        let denom = f32::from(self.area.width.saturating_sub(1).max(1));
+                        f32::from(x.saturating_sub(self.area.x)) / denom
                     }
                     VolumeType::VerticalSlider(_) => {
-                        1.0 - f32::from(event.y.saturating_sub(self.area.y))
-                            / f32::from(self.area.height - 1)
+                        let max_y = self.area.bottom().saturating_sub(1);
+                        let y = event.y.clamp(self.area.y, max_y);
+                        let denom = f32::from(self.area.height.saturating_sub(1).max(1));
+                        1.0 - f32::from(y.saturating_sub(self.area.y)) / denom
                     }
                 };
                 // Safe conversion: clamped to 0-100 range and rounded, so cast
@@ -186,12 +190,16 @@ impl Pane for VolumePane {
 
                 let volume_ratio = match &self.config {
                     VolumeType::Slider(_) => {
-                        f32::from(event.x.saturating_sub(self.area.x))
-                            / f32::from(self.area.width - 1)
+                        let max_x = self.area.right().saturating_sub(1);
+                        let x = event.x.clamp(self.area.x, max_x);
+                        let denom = f32::from(self.area.width.saturating_sub(1).max(1));
+                        f32::from(x.saturating_sub(self.area.x)) / denom
                     }
                     VolumeType::VerticalSlider(_) => {
-                        1.0 - f32::from(event.y.saturating_sub(self.area.y))
-                            / f32::from(self.area.height - 1)
+                        let max_y = self.area.bottom().saturating_sub(1);
+                        let y = event.y.clamp(self.area.y, max_y);
+                        let denom = f32::from(self.area.height.saturating_sub(1).max(1));
+                        1.0 - f32::from(y.saturating_sub(self.area.y)) / denom
                     }
                 };
                 // Safe conversion: clamped to 0-100 range and rounded, so cast

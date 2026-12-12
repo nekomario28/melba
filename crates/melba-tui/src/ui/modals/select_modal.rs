@@ -292,16 +292,24 @@ impl<V: Display + std::fmt::Debug, Callback: FnOnce(&Ctx, V, usize) -> Result<()
                     ctx.render()?;
                 }
             }
-            MouseEventKind::LeftClick => {
-                if let Some(idx) = self.button_group.get_button_idx_at(event.into()) {
-                    self.button_group_state.select(idx);
-                    self.focused = FocusedComponent::Buttons;
+            MouseEventKind::DoubleClick if self.options_area.contains(event.into()) => {
+                let y: usize = event.y.saturating_sub(self.options_area.y).into();
+                let y = y.saturating_sub(1);
+                if let Some(idx) = self.scrolling_state.get_at_rendered_row(y) {
+                    self.focused = FocusedComponent::List;
+                    self.scrolling_state.select(Some(idx), ctx.config.scrolloff);
+                    if let Some(callback) = self.callback.take() {
+                        (callback)(ctx, self.options.remove(idx), idx)?;
+                    }
+                    self.hide(ctx)?;
                     ctx.render()?;
                 }
             }
-            MouseEventKind::DoubleClick => {
+            MouseEventKind::LeftClick | MouseEventKind::DoubleClick => {
                 match self.button_group.get_button_idx_at(event.into()) {
                     Some(0) => {
+                        self.button_group_state.select(0);
+                        self.focused = FocusedComponent::Buttons;
                         if let Some(idx) = self.scrolling_state.get_selected()
                             && let Some(callback) = self.callback.take()
                         {
@@ -310,7 +318,9 @@ impl<V: Display + std::fmt::Debug, Callback: FnOnce(&Ctx, V, usize) -> Result<()
                         self.hide(ctx)?;
                         ctx.render()?;
                     }
-                    Some(_) => {
+                    Some(idx) => {
+                        self.button_group_state.select(idx);
+                        self.focused = FocusedComponent::Buttons;
                         self.hide(ctx)?;
                     }
                     None => {}

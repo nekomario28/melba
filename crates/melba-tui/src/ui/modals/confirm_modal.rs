@@ -241,28 +241,23 @@ impl Modal for ConfirmModal<'_> {
 
     fn handle_mouse_event(&mut self, event: MouseEvent, ctx: &mut Ctx) -> Result<()> {
         match event.kind {
-            MouseEventKind::LeftClick => {
+            MouseEventKind::LeftClick | MouseEventKind::DoubleClick => {
                 if let Some(idx) = self.button_group.get_button_idx_at(event.into()) {
                     self.button_group_state.select(idx);
-                    ctx.render()?;
-                }
-            }
-            MouseEventKind::DoubleClick => {
-                match std::mem::take(&mut self.action) {
-                    Action::Single { on_confirm, .. } => {
-                        match self.button_group.get_button_idx_at(event.into()) {
-                            Some(0) => {
+                    match std::mem::take(&mut self.action) {
+                        Action::Single { on_confirm, .. } => {
+                            if idx == 0 {
                                 (on_confirm)(ctx)?;
                             }
-                            Some(_) => {}
-                            None => {}
+                        }
+                        Action::CustomButtons { mut buttons } => {
+                            if idx < buttons.len() {
+                                (buttons.remove(idx).1)(ctx)?;
+                            }
                         }
                     }
-                    Action::CustomButtons { mut buttons } => {
-                        (buttons.remove(self.button_group_state.selected).1)(ctx)?;
-                    }
+                    self.hide(ctx)?;
                 }
-                self.hide(ctx)?;
             }
             MouseEventKind::MiddleClick => {}
             MouseEventKind::RightClick => {}

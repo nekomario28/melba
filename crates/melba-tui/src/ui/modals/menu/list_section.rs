@@ -213,7 +213,8 @@ impl Section for ListSection {
         self.select_item_at_position(position);
     }
 
-    fn double_click(&mut self, _pos: Position, ctx: &Ctx) -> Result<bool> {
+    fn double_click(&mut self, pos: Position, ctx: &Ctx) -> Result<bool> {
+        self.select_item_at_position(pos);
         self.confirm(ctx)?;
         Ok(false)
     }

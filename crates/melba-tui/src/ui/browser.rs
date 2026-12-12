@@ -313,6 +313,9 @@ where
                     .state
                     .get_at_rendered_row(clicked_row)
                 {
+                    self.stack_mut()
+                        .current_mut()
+                        .select_idx(idx_to_select, ctx.config.scrolloff);
                     self.open(false, ctx)?;
                     self.fetch_data_internal(ctx);
                 }
@@ -359,7 +362,12 @@ where
                 }
             }
             MouseEventKind::LeftClick | MouseEventKind::DoubleClick
-                if preview_area.contains(position) =>
+                if preview_area.contains(position)
+                    && self
+                        .stack()
+                        .current()
+                        .selected()
+                        .is_some_and(|item| !item.is_file()) =>
             {
                 let clicked_row: usize = event.y.saturating_sub(preview_area.y).into();
                 // Offset does not need to be accounted for since it is always
@@ -394,7 +402,7 @@ where
                 self.fetch_data_internal(ctx);
                 ctx.render()?;
             }
-            MouseEventKind::RightClick => {
+            MouseEventKind::RightClick if current_area.contains(position) => {
                 let clicked_row: usize = event.y.saturating_sub(current_area.y).into();
 
                 if let Some(idx_to_select) = self

@@ -18,6 +18,10 @@ pub struct MouseEventTracker {
 
 impl MouseEventTracker {
     pub fn track_and_get(&mut self, event: CTMouseEvent) -> Option<MouseEvent> {
+        if matches!(event.kind, CTMouseEventKind::Up(_)) {
+            self.drag_start_position = None;
+            return None;
+        }
         self.crossterm_ev_to_mouse_event(event)
             .inspect(|ev| match ev.kind {
                 MouseEventKind::LeftClick => {

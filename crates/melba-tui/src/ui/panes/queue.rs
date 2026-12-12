@@ -586,17 +586,16 @@ impl Pane for QueuePane {
             MouseEventKind::DoubleClick if self.areas[Areas::Table].contains(event.into()) => {
                 let clicked_row: usize = event.y.saturating_sub(self.areas[Areas::Table].y).into();
 
-                if let Some(song) = self
-                    .queue
-                    .state
-                    .get_at_rendered_row(clicked_row)
-                    .and_then(|idx| self.queue.items.get(idx))
+                if let Some(idx) = self.queue.state.get_at_rendered_row(clicked_row)
+                    && let Some(song) = self.queue.items.get(idx)
                 {
                     let id = song.id;
+                    self.queue.select_idx(idx, ctx.config.scrolloff);
                     ctx.command(move |_, client| {
                         client.play_id(id)?;
                         Ok(())
                     });
+                    ctx.render()?;
                 }
             }
             MouseEventKind::DoubleClick => {}

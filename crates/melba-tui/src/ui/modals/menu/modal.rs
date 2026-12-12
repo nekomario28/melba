@@ -39,6 +39,7 @@ pub struct MenuModal<'a> {
     sections_labels: Vec<Vec<String>>,
     current_section_idx: usize,
     areas: Vec<Rect>,
+    popup_area: Rect,
     width: u16,
     id: Id,
     filter: Option<String>,
@@ -63,6 +64,7 @@ impl Modal for MenuModal<'_> {
             constraint!(==self.width),
             constraint!(==needed_height as u16),
         );
+        self.popup_area = popup_area;
         frame.render_widget(Clear, popup_area);
         if let Some(bg_color) = ctx.config.theme.modal_background_color {
             frame.render_widget(
@@ -226,16 +228,29 @@ impl Modal for MenuModal<'_> {
     fn handle_mouse_event(&mut self, event: MouseEvent, ctx: &mut Ctx) -> Result<()> {
         match event.kind {
             MouseEventKind::LeftClick => {
+                if self.popup_area.width > 0 && !self.popup_area.contains(event.into()) {
+                    self.hide(ctx)?;
+                    return Ok(());
+                }
                 if let Some(idx) = self.section_idx_at_position(event.into()) {
                     if idx != self.current_section_idx {
                         self.sections[self.current_section_idx].unselect(ctx);
                     }
                     self.current_section_idx = idx;
                     self.sections[idx].left_click(event.into(), ctx);
-                    ctx.render()?;
+                    if matches!(self.sections[idx], SectionType::Menu(_)) {
+                        self.sections[idx].confirm(ctx)?;
+                        self.hide(ctx)?;
+                    } else {
+                        ctx.render()?;
+                    }
                 }
             }
             MouseEventKind::DoubleClick => {
+                if self.popup_area.width > 0 && !self.popup_area.contains(event.into()) {
+                    self.hide(ctx)?;
+                    return Ok(());
+                }
                 if let Some(idx) = self.section_idx_at_position(event.into()) {
                     self.sections[idx].double_click(event.into(), ctx)?;
                     if ctx.input.is_insert_mode() {
@@ -278,6 +293,7 @@ impl<'a> MenuModal<'a> {
             sections_labels: Vec::default(),
             current_section_idx: 0,
             areas: Vec::new(),
+            popup_area: Rect::default(),
             width: 40,
             id: id::new(),
             filter: None,

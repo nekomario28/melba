@@ -18,8 +18,11 @@ use crate::{
     backend::{QueryResult, run_status_update},
     config::{tabs::PaneType, theme::properties::Alignment},
     ctx::Ctx,
-    model::Lyrics,
-    shared::keys::ActionEvent,
+    model::{Lyrics, State, ValueChange},
+    shared::{
+        keys::ActionEvent,
+        mouse_event::{MouseEvent, MouseEventKind},
+    },
     ui::UiEvent,
 };
 
@@ -27,6 +30,10 @@ pub const LYRICS: &str = "lyrics";
 
 #[derive(Debug)]
 pub struct LyricsPane {
+    area: Rect,
+    /// Timestamp (`at_ms`) rendered at each visible row in synced mode so
+    /// clicking a lyric line jumps playback directly to that line.
+    rendered_line_ms: Vec<Option<u32>>,
     current_lyrics: Option<Lyrics>,
     initialized: bool,
     last_requested_line_idx: usize,
@@ -37,6 +44,8 @@ pub struct LyricsPane {
 impl LyricsPane {
     pub fn new(_ctx: &Ctx) -> Self {
         Self {
+            area: Rect::default(),
+            rendered_line_ms: Vec::new(),
             current_lyrics: None,
             initialized: false,
             last_requested_line_idx: 0,
@@ -94,6 +103,8 @@ impl LyricsPane {
             .map_or((0, false), |idx| (idx, true));
 
         let rows = area.height;
+        self.rendered_line_ms.clear();
+        self.rendered_line_ms.resize(usize::from(rows), None);
         let areas = Layout::vertical((0..rows).map(|_| Constraint::Length(1))).split(area);
         let middle_row = rows.saturating_sub(1) / 2;
 
@@ -124,6 +135,9 @@ impl LyricsPane {
             let Some(area) = areas.get(current_area) else {
                 break;
             };
+            if let Some(slot) = self.rendered_line_ms.get_mut(current_area) {
+                *slot = current_line.at_ms;
+            }
             let text = Text::from(l).style(middle_style);
             frame.render_widget(align_text(text, ctx.config.theme.lyrics.alignment), *area);
             current_area += 1;
@@ -147,6 +161,9 @@ impl LyricsPane {
                 let Some(area) = areas.get(before_area_cursor - 1) else {
                     break;
                 };
+                if let Some(slot) = self.rendered_line_ms.get_mut(before_area_cursor - 1) {
+                    *slot = line.at_ms;
+                }
                 let text = Text::from(l.as_ref()).style(default_style);
                 frame.render_widget(align_text(text, ctx.config.theme.lyrics.alignment), *area);
                 before_area_cursor -= 1;
@@ -168,6 +185,9 @@ impl LyricsPane {
                 let Some(area) = areas.get(after_area_cursor + 1) else {
                     break;
                 };
+                if let Some(slot) = self.rendered_line_ms.get_mut(after_area_cursor + 1) {
+                    *slot = line.at_ms;
+                }
                 let text = Text::from(l).style(default_style);
                 frame.render_widget(align_text(text, ctx.config.theme.lyrics.alignment), *area);
                 after_area_cursor += 1;
@@ -235,6 +255,7 @@ impl Pane for LyricsPane {
             Instrumental,
             None,
         }
+        self.area = area;
         let mode = match &self.current_lyrics {
             Some(l) if l.instrumental => Mode::Instrumental,
             Some(l) if l.synced => Mode::Synced,
@@ -243,6 +264,7 @@ impl Pane for LyricsPane {
         };
         match mode {
             Mode::Instrumental => {
+                self.rendered_line_ms.clear();
                 Self::render_instrumental(frame, area, ctx);
                 Ok(())
             }
@@ -254,14 +276,57 @@ impl Pane for LyricsPane {
                 Ok(())
             }
             Mode::Plain => {
+                self.rendered_line_ms.clear();
                 let Some(lyrics) = &self.current_lyrics else {
                     return Ok(());
                 };
                 self.render_unsynced(lyrics, frame, area, ctx);
                 Ok(())
             }
-            Mode::None => Ok(()),
+            Mode::None => {
+                self.rendered_line_ms.clear();
+                Ok(())
+            }
         }
+    }
+
+    fn handle_mouse_event(&mut self, event: MouseEvent, ctx: &Ctx) -> Result<()> {
+        if !self.area.contains(event.into()) {
+            return Ok(());
+        }
+        let Some(lyrics) = self.current_lyrics.as_ref() else {
+            return Ok(());
+        };
+        match event.kind {
+            MouseEventKind::LeftClick | MouseEventKind::DoubleClick
+                if lyrics.synced && matches!(ctx.status.state, State::Play | State::Pause) =>
+            {
+                let row = usize::from(event.y.saturating_sub(self.area.y));
+                if let Some(Some(at_ms)) = self.rendered_line_ms.get(row).copied() {
+                    let target = std::time::Duration::from_millis(u64::from(at_ms));
+                    let secs = target.as_secs();
+                    ctx.seek_optimistic(target);
+                    ctx.command(move |_, client| {
+                        client.seek_current(ValueChange::Set(u32::try_from(secs)?))?;
+                        Ok(())
+                    });
+                }
+            }
+            MouseEventKind::ScrollDown if !lyrics.synced && !lyrics.instrumental => {
+                let max_scroll = lyrics.lines.len().saturating_sub(1);
+                self.scroll = self
+                    .scroll
+                    .saturating_add(ctx.config.scroll_amount)
+                    .min(max_scroll);
+                ctx.render()?;
+            }
+            MouseEventKind::ScrollUp if !lyrics.synced && !lyrics.instrumental => {
+                self.scroll = self.scroll.saturating_sub(ctx.config.scroll_amount);
+                ctx.render()?;
+            }
+            _ => {}
+        }
+        Ok(())
     }
 
     fn before_show(&mut self, ctx: &Ctx) -> Result<()> {

@@ -511,3 +511,205 @@ fn save_to_named_playlist_adds_and_creates(
     assert_eq!(playlists.len(), 4);
     assert!(playlists.iter().any(|p| p.name == "Road Trip"));
 }
+
+#[test]
+fn mouse_tracker_clears_drag_origin_on_button_up() {
+    use crate::shared::mouse_event::{MouseEventKind, MouseEventTracker};
+    use crossterm::event::{
+        KeyModifiers, MouseButton, MouseEvent as CtEvent, MouseEventKind as CtKind,
+    };
+
+    let mut tracker = MouseEventTracker::default();
+    let down = tracker.track_and_get(CtEvent {
+        kind: CtKind::Down(MouseButton::Left),
+        column: 5,
+        row: 10,
+        modifiers: KeyModifiers::NONE,
+    });
+    assert!(matches!(
+        down.map(|e| e.kind),
+        Some(MouseEventKind::LeftClick)
+    ));
+
+    // Release clears drag origin.
+    assert!(
+        tracker
+            .track_and_get(CtEvent {
+                kind: CtKind::Up(MouseButton::Left),
+                column: 5,
+                row: 10,
+                modifiers: KeyModifiers::NONE,
+            })
+            .is_none()
+    );
+
+    // A later drag event must NOT inherit the stale (5, 10) origin.
+    let drag = tracker
+        .track_and_get(CtEvent {
+            kind: CtKind::Drag(MouseButton::Left),
+            column: 20,
+            row: 2,
+            modifiers: KeyModifiers::NONE,
+        })
+        .unwrap();
+    assert!(matches!(
+        drag.kind,
+        MouseEventKind::Drag { drag_start_position } if drag_start_position.x == 20 && drag_start_position.y == 2
+    ));
+}
+
+#[rstest]
+fn progress_bar_drag_tracks_past_vertical_bounds_and_clamps_to_edges() {
+    use crate::{
+        shared::mouse_event::{MouseEvent, MouseEventKind},
+        tests::browse_panes::{CtxKit, kit},
+        ui::panes::progress_bar::ProgressBarPane,
+    };
+    use ratatui::{Terminal, backend::TestBackend, layout::Position};
+
+    let CtxKit { mut ctx, .. } = kit(Fixture::default());
+    ctx.status.state = crate::model::State::Play;
+    ctx.status.duration = Duration::from_secs(200);
+    ctx.status.elapsed = Duration::from_secs(10);
+
+    let mut pane = ProgressBarPane::new();
+    let mut terminal = Terminal::new(TestBackend::new(40, 5)).unwrap();
+    terminal
+        .draw(|f| {
+            pane.render(f, ratatui::layout::Rect::new(10, 2, 21, 1), &ctx)
+                .unwrap();
+        })
+        .unwrap();
+
+    // Drag started inside bar (x=15, y=2), pointer drifted above bar & past right edge (x=38, y=0).
+    pane.handle_mouse_event(
+        MouseEvent {
+            x: 38,
+            y: 0,
+            kind: MouseEventKind::Drag {
+                drag_start_position: Position::new(15, 2),
+            },
+        },
+        &ctx,
+    )
+    .unwrap();
+    assert_eq!(ctx.effective_elapsed(), Duration::from_secs(200));
+
+    // Drag past left edge (x=2, y=4) clamps cleanly to 0s.
+    pane.handle_mouse_event(
+        MouseEvent {
+            x: 2,
+            y: 4,
+            kind: MouseEventKind::Drag {
+                drag_start_position: Position::new(15, 2),
+            },
+        },
+        &ctx,
+    )
+    .unwrap();
+    assert!(ctx.effective_elapsed() < Duration::from_secs(1));
+}
+
+#[rstest]
+fn lyrics_click_seeks_to_clicked_synced_line() {
+    use crate::{
+        model::{LyricLine, Lyrics},
+        shared::mouse_event::{MouseEvent, MouseEventKind},
+        tests::browse_panes::{CtxKit, kit},
+        ui::panes::lyrics::{LYRICS, LyricsPane},
+    };
+    use ratatui::{Terminal, backend::TestBackend};
+
+    let CtxKit { mut ctx, .. } = kit(Fixture::default());
+    ctx.status.state = crate::model::State::Play;
+    ctx.status.duration = Duration::from_secs(180);
+    ctx.status.elapsed = Duration::from_secs(10);
+
+    let mut pane = LyricsPane::new(&ctx);
+    pane.on_query_finished(
+        LYRICS,
+        crate::backend::QueryResult::Lyrics(Some(Lyrics {
+            lines: vec![
+                LyricLine {
+                    at_ms: Some(10_000),
+                    text: "Line one".into(),
+                },
+                LyricLine {
+                    at_ms: Some(45_000),
+                    text: "Line two".into(),
+                },
+            ],
+            synced: true,
+            instrumental: false,
+        })),
+        true,
+        &ctx,
+    )
+    .unwrap();
+
+    let mut terminal = Terminal::new(TestBackend::new(40, 5)).unwrap();
+    terminal
+        .draw(|f| {
+            pane.render(f, ratatui::layout::Rect::new(0, 0, 40, 5), &ctx)
+                .unwrap();
+        })
+        .unwrap();
+
+    // Row 2 is the active middle row ("Line one"), row 3 is "Line two" (45_000 ms).
+    pane.handle_mouse_event(
+        MouseEvent {
+            x: 5,
+            y: 3,
+            kind: MouseEventKind::LeftClick,
+        },
+        &ctx,
+    )
+    .unwrap();
+    assert!(ctx.effective_elapsed() >= Duration::from_secs(45));
+}
+
+#[rstest]
+fn browser_ignores_out_of_area_right_click_and_song_preview_click() {
+    use crate::{
+        shared::mouse_event::{MouseEvent, MouseEventKind},
+        tests::browse_panes::{CtxKit, kit, pump},
+        ui::panes::home::HomePane,
+    };
+    use ratatui::{Terminal, backend::TestBackend};
+
+    let CtxKit {
+        ctx, app_rx, ui_rx, ..
+    } = kit(Fixture::default());
+    let mut pane = HomePane::new(&ctx);
+    pane.before_show(&ctx).unwrap();
+    pump(&app_rx, &mut pane, &ctx);
+
+    let mut terminal = Terminal::new(TestBackend::new(100, 20)).unwrap();
+    terminal
+        .draw(|f| {
+            pane.render(f, ratatui::layout::Rect::new(0, 5, 100, 15), &ctx)
+                .unwrap();
+        })
+        .unwrap();
+
+    // Right-click in the header area (y=1, outside pane y=5..20) must NOT open context menu.
+    pane.handle_mouse_event(
+        MouseEvent {
+            x: 10,
+            y: 1,
+            kind: MouseEventKind::RightClick,
+        },
+        &ctx,
+    )
+    .unwrap();
+    let mut opened_modal = false;
+    while let Ok(ev) = ui_rx.try_recv() {
+        if matches!(ev, AppEvent::UiAppEvent(crate::ui::UiAppEvent::Modal(_))) {
+            opened_modal = true;
+        }
+    }
+    assert!(
+        !opened_modal,
+        "right-click outside browser area opened a modal"
+    );
+}

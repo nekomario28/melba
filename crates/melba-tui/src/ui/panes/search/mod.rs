@@ -1118,13 +1118,8 @@ impl Pane for SearchPane {
                         }
                     }
                     Phase::BrowseResults => {
-                        let (_, items) = self.enqueue(false);
-                        if !items.is_empty() {
-                            ctx.command(move |_, client| {
-                                client.enqueue_multiple(items, None, None, false)?;
-                                Ok(())
-                            });
-                        }
+                        // Clicking the read-only `[Info]` / `[Tags]` preview panel
+                        // should never accidentally enqueue songs.
                     }
                 }
             }
@@ -1140,6 +1135,16 @@ impl Pane for SearchPane {
                         }
 
                         self.inputs.focus_input_at(event.into());
+                        match self.inputs.activate_focused(ctx) {
+                            ActionResult::Search => {
+                                self.search(ctx);
+                            }
+                            ActionResult::Reset => {
+                                self.inputs.reset_focused(ctx);
+                                self.songs_dir = Dir::default();
+                            }
+                            ActionResult::None => {}
+                        }
                         ctx.render()?;
                     }
                     Phase::BrowseResults => {
@@ -1156,9 +1161,12 @@ impl Pane for SearchPane {
                     }
                 }
             }
-            MouseEventKind::DoubleClick => match self.phase {
-                Phase::Search => {
-                    if self.column_areas[BrowserArea::Current].contains(event.into()) {
+            MouseEventKind::DoubleClick
+                if self.column_areas[BrowserArea::Current].contains(event.into()) =>
+            {
+                match self.phase {
+                    Phase::Search => {
+                        self.inputs.focus_input_at(event.into());
                         match self.inputs.activate_focused(ctx) {
                             ActionResult::Search => {
                                 self.search(ctx);
@@ -1169,19 +1177,39 @@ impl Pane for SearchPane {
                             }
                             ActionResult::None => {}
                         }
+                        ctx.render()?;
                     }
-                    ctx.render()?;
-                }
-                Phase::BrowseResults => {
-                    let (_, items) = self.enqueue(false);
-                    if !items.is_empty() {
-                        ctx.command(move |_, client| {
-                            client.enqueue_multiple(items, None, None, false)?;
-                            Ok(())
-                        });
+                    Phase::BrowseResults => {
+                        let clicked_row = event
+                            .y
+                            .saturating_sub(self.column_areas[BrowserArea::Current].y)
+                            .into();
+                        if let Some(idx) = self.songs_dir.state.get_at_rendered_row(clicked_row) {
+                            self.songs_dir.select_idx(idx, ctx.config.scrolloff);
+                        }
+                        if let Some(item) = self.songs_dir.selected().cloned() {
+                            match item {
+                                SearchItem::Song(_) => {
+                                    let (hovered, items) = self.enqueue(false);
+                                    if !items.is_empty() {
+                                        ctx.command(move |_, client| {
+                                            client.enqueue_multiple(items, hovered, None, false)?;
+                                            Ok(())
+                                        });
+                                    }
+                                }
+                                SearchItem::Album(_)
+                                | SearchItem::Artist(_)
+                                | SearchItem::Playlist(_) => {
+                                    self.drill_into(&item, ctx);
+                                }
+                                SearchItem::Section(_) => {}
+                            }
+                        }
+                        ctx.render()?;
                     }
                 }
-            },
+            }
             MouseEventKind::MiddleClick
                 if self.column_areas[BrowserArea::Current].contains(event.into()) =>
             {
@@ -1206,38 +1234,48 @@ impl Pane for SearchPane {
                     }
                 }
             }
-            MouseEventKind::ScrollDown => match self.phase {
-                Phase::Search => {
-                    if ctx.input.is_insert_mode() {
-                        ctx.input.normal_mode();
-                        self.phase = Phase::Search;
-                        self.maybe_search_on_change(ctx);
+            MouseEventKind::ScrollDown
+                if self.column_areas[BrowserArea::Current].contains(event.into())
+                    || self.column_areas[BrowserArea::Preview].contains(event.into()) =>
+            {
+                match self.phase {
+                    Phase::Search => {
+                        if ctx.input.is_insert_mode() {
+                            ctx.input.normal_mode();
+                            self.phase = Phase::Search;
+                            self.maybe_search_on_change(ctx);
+                        }
+                        self.inputs.next_non_wrapping();
+                        ctx.render()?;
                     }
-                    self.inputs.next_non_wrapping();
-                    ctx.render()?;
-                }
-                Phase::BrowseResults => {
-                    self.songs_dir
-                        .scroll_down(ctx.config.scroll_amount, ctx.config.scrolloff);
-                    ctx.render()?;
-                }
-            },
-            MouseEventKind::ScrollUp => match self.phase {
-                Phase::Search => {
-                    if ctx.input.is_insert_mode() {
-                        ctx.input.normal_mode();
-                        self.phase = Phase::Search;
-                        self.maybe_search_on_change(ctx);
+                    Phase::BrowseResults => {
+                        self.songs_dir
+                            .scroll_down(ctx.config.scroll_amount, ctx.config.scrolloff);
+                        ctx.render()?;
                     }
-                    self.inputs.prev_non_wrapping();
-                    ctx.render()?;
                 }
-                Phase::BrowseResults => {
-                    self.songs_dir
-                        .scroll_up(ctx.config.scroll_amount, ctx.config.scrolloff);
-                    ctx.render()?;
+            }
+            MouseEventKind::ScrollUp
+                if self.column_areas[BrowserArea::Current].contains(event.into())
+                    || self.column_areas[BrowserArea::Preview].contains(event.into()) =>
+            {
+                match self.phase {
+                    Phase::Search => {
+                        if ctx.input.is_insert_mode() {
+                            ctx.input.normal_mode();
+                            self.phase = Phase::Search;
+                            self.maybe_search_on_change(ctx);
+                        }
+                        self.inputs.prev_non_wrapping();
+                        ctx.render()?;
+                    }
+                    Phase::BrowseResults => {
+                        self.songs_dir
+                            .scroll_up(ctx.config.scroll_amount, ctx.config.scrolloff);
+                        ctx.render()?;
+                    }
                 }
-            },
+            }
             MouseEventKind::RightClick
                 if self.column_areas[BrowserArea::Current].contains(event.into()) =>
             {

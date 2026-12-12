@@ -245,30 +245,26 @@ impl<'a, C: FnOnce(&Ctx, &str) -> Result<()> + 'a> Modal for InputModal<'a, C> {
 
     fn handle_mouse_event(&mut self, event: MouseEvent, ctx: &mut Ctx) -> Result<()> {
         match event.kind {
-            MouseEventKind::LeftClick => {
-                if let Some(idx) = self.button_group.get_button_idx_at(event.into()) {
-                    self.button_group_state.select(idx);
-                    ctx.input.normal_mode();
-                    ctx.render()?;
-                }
-            }
-            MouseEventKind::DoubleClick => {
+            MouseEventKind::LeftClick | MouseEventKind::DoubleClick => {
                 match self.button_group.get_button_idx_at(event.into()) {
                     Some(0) => {
+                        self.button_group_state.select(0);
+                        ctx.input.normal_mode();
                         if let Some(callback) = self.callback.take() {
                             (callback)(ctx, &ctx.input.value(self.input_buffer_id))?;
                         }
                         self.hide(ctx)?;
                     }
-                    Some(_) => {
+                    Some(idx) => {
+                        self.button_group_state.select(idx);
+                        ctx.input.normal_mode();
                         self.hide(ctx)?;
                     }
-                    None => {
-                        if self.input_area.contains(event.into()) {
-                            ctx.input.insert_mode(self.input_buffer_id);
-                            ctx.render()?;
-                        }
+                    None if self.input_area.contains(event.into()) => {
+                        ctx.input.insert_mode(self.input_buffer_id);
+                        ctx.render()?;
                     }
+                    None => {}
                 }
             }
             MouseEventKind::MiddleClick => {}

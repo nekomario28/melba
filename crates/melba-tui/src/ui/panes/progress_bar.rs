@@ -74,7 +74,13 @@ impl Pane for ProgressBarPane {
     }
 
     fn handle_mouse_event(&mut self, event: MouseEvent, ctx: &Ctx) -> Result<()> {
-        if !self.area.contains(event.into()) {
+        let in_bar = match event.kind {
+            MouseEventKind::Drag {
+                drag_start_position,
+            } => self.area.contains(drag_start_position),
+            _ => self.area.contains(event.into()),
+        };
+        if !in_bar {
             return Ok(());
         }
 
@@ -86,9 +92,11 @@ impl Pane for ProgressBarPane {
                     && self.area.width > 0
                     && ctx.status.duration > Duration::ZERO =>
             {
-                let ratio = (f32::from(event.x.saturating_sub(self.area.x))
-                    / f32::from(self.area.width))
-                .clamp(0.0, 1.0);
+                let max_x = self.area.right().saturating_sub(1);
+                let clamped_x = event.x.clamp(self.area.x, max_x);
+                let denom = f32::from(self.area.width.saturating_sub(1).max(1));
+                let ratio =
+                    (f32::from(clamped_x.saturating_sub(self.area.x)) / denom).clamp(0.0, 1.0);
                 let target = ctx.status.duration.mul_f32(ratio);
                 let second_to_seek_to = target.as_secs();
                 ctx.seek_optimistic(target);
