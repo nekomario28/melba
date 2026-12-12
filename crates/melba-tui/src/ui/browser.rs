@@ -316,7 +316,9 @@ where
                     self.stack_mut()
                         .current_mut()
                         .select_idx(idx_to_select, ctx.config.scrolloff);
-                    self.open(false, ctx)?;
+                    // Double-clicking a song plays it immediately (matching
+                    // Enter); double-clicking a folder opens it.
+                    self.open(true, ctx)?;
                     self.fetch_data_internal(ctx);
                 }
             }
@@ -513,9 +515,16 @@ where
                 ctx.render()?;
             }
             CommonAction::Right => {
-                self.open(false, ctx)?;
-                self.fetch_data_internal(ctx);
-                ctx.render()?;
+                if self
+                    .stack()
+                    .current()
+                    .selected()
+                    .is_some_and(|item| !item.is_file())
+                {
+                    self.open(false, ctx)?;
+                    self.fetch_data_internal(ctx);
+                    ctx.render()?;
+                }
             }
             CommonAction::Left => {
                 self.stack_mut().leave();

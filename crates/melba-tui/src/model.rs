@@ -630,6 +630,7 @@ pub enum SearchScope {
 /// What kind of results a search returns (the Search pane's selector).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SearchKind {
+    All,
     Songs,
     Albums,
     Artists,

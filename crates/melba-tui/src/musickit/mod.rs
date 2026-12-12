@@ -90,20 +90,9 @@ impl Session {
     }
 }
 
-/// `$XDG_*_HOME/melba/<name>` with `$HOME` fallback; a non-absolute XDG
-/// value is ignored (that exact fallback bug bit a GUI test earlier).
+/// `$XDG_*_HOME/melba/<name>` with `$HOME` fallback; delegates to `melba-core`.
 fn xdg_path(var: &str, fallback: &str, name: &str) -> PathBuf {
-    let dir = std::env::var(var)
-        .ok()
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-        .or_else(|| {
-            std::env::var("HOME")
-                .ok()
-                .map(|h| PathBuf::from(h).join(fallback))
-        })
-        .unwrap_or_else(|| PathBuf::from(fallback));
-    dir.join("melba").join(name)
+    melba_core::xdg_melba_path(var, fallback, name)
 }
 
 /// Blocking Apple Music client. `dev` caches the developer token in memory;
@@ -136,24 +125,12 @@ type MResult<T> = anyhow::Result<T>;
 
 /// Validate a two-letter Apple Music storefront code (e.g. `jp`, `us`, `gb`).
 pub(crate) fn normalize_storefront(raw: &str) -> Option<String> {
-    let s = raw.trim();
-    if s.len() == 2 && s.bytes().all(|b| b.is_ascii_alphabetic()) {
-        Some(s.to_ascii_lowercase())
-    } else {
-        None
-    }
+    melba_core::normalize_storefront(raw)
 }
 
 /// Truncate `s` to at most `max_bytes` without splitting a UTF-8 codepoint.
 fn truncate_utf8(s: &str, max_bytes: usize) -> &str {
-    if s.len() <= max_bytes {
-        return s;
-    }
-    let mut end = max_bytes;
-    while end > 0 && !s.is_char_boundary(end) {
-        end -= 1;
-    }
-    &s[..end]
+    melba_core::truncate_utf8(s, max_bytes)
 }
 
 fn err(path: &str, code: u16, body: &str) -> anyhow::Error {
@@ -218,6 +195,14 @@ impl MusicKit {
             storefront_cache: Mutex::new(None),
             read_only,
         }
+    }
+
+    /// True when talking to production Apple Music hosts (never loopback fakes),
+    /// gating shared `~/.cache/melba/` disk caches.
+    pub(crate) fn is_apple_hosts(&self) -> bool {
+        self.hosts
+            .api_root
+            .starts_with("https://api.music.apple.com")
     }
 
     /// Effective catalog storefront: explicit `MELBA_STORE` override, else
@@ -971,49 +956,22 @@ pub(crate) fn rating_body(value: i64) -> Value {
 /// Apple library resource ids (`i.*`, `l.*`, `r.*`, `p.*`) cannot be sent to
 /// catalog endpoints directly.
 fn is_library_id(id: &str) -> bool {
-    id.starts_with("i.") || id.starts_with("l.") || id.starts_with("r.") || id.starts_with("p.")
+    melba_core::is_library_id(id)
 }
 
 /// Only an https CDN URL may be fetched as artwork.
 pub(crate) fn artwork_url_ok(url: &str) -> bool {
-    url.starts_with("https://") && url.len() > 8 && !url.contains(char::is_whitespace)
+    melba_core::artwork_url_ok(url)
 }
 
 /// `stream:<id>` is a song; `melba:{kind}:{id}`/legacy `spotify:` map like
 /// mk.rs so saved state still resolves. Everything else is unmapped.
 fn apple_ref(uri: &str) -> Option<(&'static str, &str)> {
-    if let Some(id) = uri.strip_prefix("stream:") {
-        return Some(("songs", id));
-    }
-    let rest = uri
-        .strip_prefix("melba:")
-        .or_else(|| uri.strip_prefix("spotify:"))?;
-    let (kind, id) = rest.split_once(':')?;
-    let kind = match kind {
-        "track" => "songs",
-        "album" => "albums",
-        "artist" => "artists",
-        "playlist" => "playlists",
-        _ => return None,
-    };
-    Some((kind, id))
+    melba_core::apple_ref(uri)
 }
 
 fn extract_js_path(html: &str) -> Option<String> {
-    for needle in ["/assets/index~", "/assets/index."] {
-        if let Some(i) = html.find(needle) {
-            let rest = &html[i..];
-            let end = rest.find('"').unwrap_or(rest.len());
-            let p = &rest[..end];
-            let is_js = std::path::Path::new(p)
-                .extension()
-                .is_some_and(|e| e.eq_ignore_ascii_case("js"));
-            if is_js {
-                return Some(p.to_string());
-            }
-        }
-    }
-    None
+    melba_core::extract_js_path(html)
 }
 
 fn now() -> u64 {
@@ -1029,25 +987,6 @@ fn exp_of(jwt: &str) -> Option<u64> {
     v["exp"].as_u64()
 }
 
-fn b64url(s: &str) -> Result<Vec<u8>, String> {
-    let mut v = Vec::new();
-    let mut acc = 0u32;
-    let mut n = 0;
-    for c in s.chars() {
-        let d = match c {
-            'A'..='Z' => c as u32 - 'A' as u32,
-            'a'..='z' => c as u32 - 'a' as u32 + 26,
-            '0'..='9' => c as u32 - '0' as u32 + 52,
-            '-' => 62,
-            '_' => 63,
-            _ => return Err("b64".into()),
-        };
-        acc = (acc << 6) | d;
-        n += 6;
-        if n >= 8 {
-            n -= 8;
-            v.push((acc >> n) as u8);
-        }
-    }
-    Ok(v)
+fn b64url(s: &str) -> Result<Vec<u8>, &'static str> {
+    melba_core::b64url_decode(s)
 }

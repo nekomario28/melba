@@ -28,6 +28,7 @@ flexi_logger = "0.31" # file logger + status-bar writer (shared/logging.rs)
 image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png"] } # album-art decode/encode helpers
 itertools = "0.14"
 log = { version = "0.4", features = ["kv"] }
+melba-core = { path = "../melba-core" } # shared Apple Music helpers, TTML parser & disk cache paths
 notify-debouncer-full = "0.7" # config/theme hot reload (core/config_watcher.rs)
 parking_lot = "0.12" # tty reader/writer locks
 ratatui = { version = "0.30", features = ["all-widgets"] }

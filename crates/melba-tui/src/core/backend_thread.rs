@@ -14,93 +14,136 @@ use crate::{
 };
 
 pub fn init(
-    mut backend: Box<dyn Backend + Send>,
+    backend: Box<dyn Backend + Send>,
     rx: Receiver<ClientRequest>,
     app_tx: Sender<AppEvent>,
 ) -> std::io::Result<JoinHandle<()>> {
-    std::thread::Builder::new()
-        .name("backend".to_owned())
-        .spawn(move || {
-            let mut buffer: VecDeque<BackendRequest> = VecDeque::new();
+    spawn_worker("backend".to_owned(), backend, rx, app_tx, true)
+}
 
-            loop {
-                match rx.recv_timeout(Duration::from_millis(250)) {
-                    Ok(request) => buffer.push_back(request),
+/// Spawn a pool of concurrent catalog-lane workers reading from the same
+/// channel so album art, lyrics, search, favorites, and library browsing run
+/// in parallel instead of queuing behind one slow paginated fetch.
+pub fn init_catalog_pool(
+    backends: Vec<Box<dyn Backend + Send>>,
+    rx: &Receiver<ClientRequest>,
+    app_tx: &Sender<AppEvent>,
+) -> std::io::Result<Vec<JoinHandle<()>>> {
+    let mut handles = Vec::with_capacity(backends.len());
+    for (i, backend) in backends.into_iter().enumerate() {
+        handles.push(spawn_worker(
+            format!("catalog-{i}"),
+            backend,
+            rx.clone(),
+            app_tx.clone(),
+            false,
+        )?);
+    }
+    Ok(handles)
+}
+
+fn spawn_worker(
+    name: String,
+    mut backend: Box<dyn Backend + Send>,
+    rx: Receiver<ClientRequest>,
+    app_tx: Sender<AppEvent>,
+    poll_events: bool,
+) -> std::io::Result<JoinHandle<()>> {
+    std::thread::Builder::new().name(name).spawn(move || {
+        let mut buffer: VecDeque<BackendRequest> = VecDeque::new();
+
+        loop {
+            let next_req = if poll_events {
+                match rx.recv_timeout(Duration::from_millis(200)) {
+                    Ok(request) => Some(request),
                     Err(RecvTimeoutError::Timeout) => {
                         drain_events(&mut *backend, &app_tx);
                         continue;
                     }
-                    Err(RecvTimeoutError::Disconnected) => {
-                        if buffer.is_empty() {
-                            return;
-                        }
+                    Err(RecvTimeoutError::Disconnected) => None,
+                }
+            } else {
+                rx.recv().ok()
+            };
+            match next_req {
+                Some(request) => buffer.push_back(request),
+                None => {
+                    if buffer.is_empty() {
+                        return;
                     }
                 }
+            }
 
-                while let Some(request) = buffer.pop_front() {
-                    // Upstream client.rs semantics: drain already-queued
-                    // requests, then drop this one if a newer Query in the
-                    // buffer carries the same replace_id.
+            while let Some(request) = buffer.pop_front() {
+                // Only coalesce queued requests on the single-threaded player
+                // lane; catalog pool workers leave other queued items on the
+                // shared channel so peer workers pick them up in parallel.
+                if poll_events {
                     buffer.extend(rx.try_iter());
 
                     if should_skip_request(&buffer, &request) {
                         log::trace!("Skipping duplicated backend request");
                         continue;
                     }
+                }
 
-                    match request {
-                        BackendRequest::Query(BackendQuery {
-                            id,
-                            target,
-                            callback,
-                            ..
-                        }) => {
-                            match callback(&mut *backend) {
-                                Ok(data) => {
-                                    if let Err(err) = app_tx.send(AppEvent::WorkDone(Ok(
-                                        WorkDone::CommandFinished { id, target, data },
-                                    ))) {
-                                        log::error!(error:? = err; "Failed to send query result");
-                                    }
-                                }
-                                Err(err) => {
-                                    if let Err(err) = app_tx.send(AppEvent::WorkDone(Err(err))) {
-                                        log::error!(error:? = err; "Failed to send query error");
-                                    }
-                                }
+                match request {
+                    BackendRequest::Query(BackendQuery {
+                        id,
+                        target,
+                        callback,
+                        ..
+                    }) => match callback(&mut *backend) {
+                        Ok(data) => {
+                            if let Err(err) =
+                                app_tx.send(AppEvent::WorkDone(Ok(WorkDone::CommandFinished {
+                                    id,
+                                    target,
+                                    data,
+                                })))
+                            {
+                                log::error!(error:? = err; "Failed to send query result");
                             }
                         }
-                        BackendRequest::QuerySync(query) => {
-                            let data = match (query.callback)(&mut *backend) {
-                                Ok(data) => data,
-                                Err(err) => crate::backend::QueryResult::Any(Box::new(err)),
-                            };
-                            if let Err(err) = query.tx.send(data) {
-                                log::error!(error:? = err; "Failed to send sync query result");
+                        Err(err) => {
+                            if let Err(err) = app_tx.send(AppEvent::WorkDone(Err(err))) {
+                                log::error!(error:? = err; "Failed to send query error");
                             }
                         }
-                        BackendRequest::Command(command) => {
-                            if let Err(err) = (command.callback)(&mut *backend) {
-                                match crate::backend::surface_error(&err) {
-                                    crate::backend::ErrorSurface::Warn(message) => {
-                                        crate::status_warn!("{message}");
-                                    }
-                                    crate::backend::ErrorSurface::Debug => {
-                                        log::debug!(error:? = err;
-                                            "Repeated unavailable-capability error");
-                                    }
-                                    crate::backend::ErrorSurface::Error => {
-                                        crate::status_error!("Backend command failed: {err}");
-                                    }
+                    },
+                    BackendRequest::QuerySync(query) => {
+                        let data = match (query.callback)(&mut *backend) {
+                            Ok(data) => data,
+                            Err(err) => crate::backend::QueryResult::Any(Box::new(err)),
+                        };
+                        if let Err(err) = query.tx.send(data) {
+                            log::error!(error:? = err; "Failed to send sync query result");
+                        }
+                    }
+                    BackendRequest::Command(command) => {
+                        if let Err(err) = (command.callback)(&mut *backend) {
+                            match crate::backend::surface_error(&err) {
+                                crate::backend::ErrorSurface::Warn(message) => {
+                                    crate::status_warn!("{message}");
+                                }
+                                crate::backend::ErrorSurface::Debug => {
+                                    log::debug!(error:? = err;
+                                        "Repeated unavailable-capability error");
+                                }
+                                crate::backend::ErrorSurface::Error => {
+                                    crate::status_error!("Backend command failed: {err}");
                                 }
                             }
                         }
                     }
+                }
 
+                if poll_events {
                     drain_events(&mut *backend, &app_tx);
                 }
             }
-        })
+        }
+    })
 }
 
 /// Mirrors upstream `should_skip_request`/`should_be_skipped`: a Query is

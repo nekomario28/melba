@@ -67,6 +67,20 @@ fn main_task<B: RatatuiBackend + std::io::Write>(
         ctx.request_queue_hydration();
         ctx.request_favorite_states(ctx.queue.iter().map(|s| s.file.clone()).collect());
     }
+    // Pre-warm library lists on the 4-worker catalog pool so switching to
+    // Artists (2), Albums (3), or Playlists (4) renders instantaneously.
+    ctx.catalog_command(|_, client| {
+        let _ = client.library_playlists();
+        Ok(())
+    });
+    ctx.catalog_command(|_, client| {
+        let _ = client.library_artists();
+        Ok(())
+    });
+    ctx.catalog_command(|_, client| {
+        let _ = client.library_albums();
+        Ok(())
+    });
     let mut _update_loop_guard = None;
     let mut _update_db_loop_guard = None;
     let mut events_to_ignore: EnumMap<BackendEvent, usize> = EnumMap::default();

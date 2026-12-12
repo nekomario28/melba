@@ -23,6 +23,9 @@ pub struct AlbumArtPane {
     album_art: AlbumArtFacade,
     is_modal_open: bool,
     fetch_needed: bool,
+    /// URI of the artwork currently displayed or requested so repeated
+    /// status/song events for the same track do not re-fetch and re-encode.
+    last_uri: Option<String>,
 }
 
 impl AlbumArtPane {
@@ -31,6 +34,7 @@ impl AlbumArtPane {
             album_art: AlbumArtFacade::new(ctx),
             is_modal_open: false,
             fetch_needed: false,
+            last_uri: None,
         }
     }
 }
@@ -63,6 +67,12 @@ impl Pane for AlbumArtPane {
     }
 
     fn before_show(&mut self, ctx: &Ctx) -> Result<()> {
+        let current_uri = ctx.current_song().map(|s| s.file.clone());
+        if current_uri.is_some() && current_uri == self.last_uri {
+            self.album_art.show_current(ctx)?;
+            return Ok(());
+        }
+        self.last_uri = current_uri;
         if album_art::fetch_album_art(ctx).is_none() {
             self.album_art.show_default(ctx)?;
         }

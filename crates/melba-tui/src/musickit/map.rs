@@ -15,14 +15,9 @@ fn u32_of(v: &Value, key: &str) -> u32 {
     v[key].as_u64().unwrap_or(0) as u32
 }
 
-/// Apple artwork `{w}x{h}` templates; incomplete templates 400, so every
-/// placeholder is filled.
+/// Apple artwork `{w}x{h}` templates; delegates to `melba-core`.
 pub(crate) fn artwork_url(template: &str, width: u32, height: u32) -> String {
-    template
-        .replace("{w}", &width.to_string())
-        .replace("{h}", &height.to_string())
-        .replace("{c}", "bb")
-        .replace("{f}", "jpg")
+    melba_core::artwork_url(template, width, height)
 }
 
 /// Format Apple Music `attributes.audioTraits` into a concise display badge.

@@ -5,15 +5,15 @@
 │                        Queue       Artists      Albums      Playlists     Search        Home                         │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
 ╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
-│ D Northern Fields (202▲ S 01 Cassia - Aurora Lines                ▲                                                  │
-│ D Paper Satellites (20█ S 02 Cassia - Meadow Static               █                                                  │
+│ D Northern Fields (202▲ S 01 Cassia - Aurora Lines                ▲ --- [Info]                                       │
+│ D Paper Satellites (20█ S 02 Cassia - Meadow Static               █ Title: Aurora Lines                              │
+│                       █                                           █ Artist: Cassia                                   │
+│                       █                                           █ Album: Northern Fields                           │
+│                       █                                           █ Duration: 8:30                                   │
+│                       █                                           █ Added: 2024-05-05 05:05:05 UTC                   │
 │                       █                                           █                                                  │
-│                       █                                           █                                                  │
-│                       █                                           █                                                  │
-│                       █                                           █                                                  │
-│                       █                                           █                                                  │
-│                       █                                           █                                                  │
-│                       █                                           █                                                  │
+│                       █                                           █ --- [Tags]                                       │
+│                       █                                           █ track: 01                                        │
 │                       █                                           █                                                  │
 │                       █                                           █                                                  │
 │                       █                                           █                                                  │

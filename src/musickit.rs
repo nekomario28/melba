@@ -34,8 +34,7 @@ pub fn storefront() -> &'static str {
 }
 
 fn normalize_storefront(raw: &str) -> Option<String> {
-    let trimmed = raw.trim().to_ascii_lowercase();
-    (trimmed.len() == 2 && trimmed.bytes().all(|b| b.is_ascii_lowercase())).then_some(trimmed)
+    melba_core::normalize_storefront(raw)
 }
 
 #[cfg(not(test))]

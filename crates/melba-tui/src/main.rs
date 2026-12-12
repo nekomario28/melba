@@ -113,10 +113,18 @@ fn main() -> Result<()> {
         BackendKind::Melbad => Box::new(Melbad::session()),
     };
 
-    // The catalog lane (Apple Music reads/writes) gets its own backend
-    // thread when the backend offers one, so slow MusicKit calls cannot
-    // stall transport or queue edits behind them.
-    let lane_backend = backend.catalog_lane();
+    // The catalog lane (Apple Music reads/writes) gets a pool of 4 concurrent
+    // worker threads sharing the same `MusicKit` client and cache, so album
+    // art, lyrics, search, favorites, and library browsing run in parallel and
+    // never block transport or each other.
+    let mut catalog_lanes = Vec::new();
+    for _ in 0..4 {
+        if let Some(lane) = backend.catalog_lane() {
+            catalog_lanes.push(lane);
+        } else {
+            break;
+        }
+    }
     let (catalog_tx, catalog_rx) = unbounded::<ClientRequest>();
 
     let tx_clone = event_tx.clone();
@@ -126,14 +134,14 @@ fn main() -> Result<()> {
         tx_clone,
         worker_tx.clone(),
         client_tx.clone(),
-        lane_backend.as_ref().map(|_| catalog_tx),
+        (!catalog_lanes.is_empty()).then_some(catalog_tx),
         Scheduler::new((event_tx.clone(), client_tx.clone())),
     )
     .context("Failed to create app context")?;
 
     core::backend_thread::init(backend, client_rx.clone(), event_tx.clone())?;
-    if let Some(lane_backend) = lane_backend {
-        core::backend_thread::init(lane_backend, catalog_rx.clone(), event_tx.clone())?;
+    if !catalog_lanes.is_empty() {
+        core::backend_thread::init_catalog_pool(catalog_lanes, &catalog_rx, &event_tx)?;
     }
     core::image_worker::init(worker_rx, event_tx.clone())?;
 

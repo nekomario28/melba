@@ -1461,6 +1461,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "melba-core"
+version = "0.1.0"
+
+[[package]]
 name = "melba-tui"
 version = "0.1.0"
 dependencies = [
@@ -1483,6 +1487,7 @@ dependencies = [
  "image",
  "itertools",
  "log",
+ "melba-core",
  "notify-debouncer-full",
  "parking_lot",
  "ratatui",

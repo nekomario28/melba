@@ -218,7 +218,7 @@ impl Pane for TagBrowserPane {
                     }
                 }
                 let display_mode = ctx.config.artists.album_display_mode;
-                self.stack.insert_or_append(
+                self.stack.insert(
                     dir_path,
                     data.iter()
                         .map(|album| Self::album_dir(album, display_mode))
@@ -230,7 +230,7 @@ impl Pane for TagBrowserPane {
             (FETCH_SONGS, QueryResult::SongsList { data, path }) => {
                 let Some(dir_path) = path else { return Ok(()) };
                 self.stack
-                    .insert_or_append(dir_path, data.into_iter().map(DirOrSong::Song).collect());
+                    .insert(dir_path, data.into_iter().map(DirOrSong::Song).collect());
                 self.fetch_data_internal(ctx)?;
                 ctx.render()?;
             }

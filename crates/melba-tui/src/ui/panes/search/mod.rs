@@ -217,6 +217,9 @@ pub struct SearchPane {
     inputs: InputGroups,
     phase: Phase,
     songs_dir: Dir<SearchItem, ListState>,
+    /// History stack for drilling into Artist -> Album -> Songs so `h`/`Esc`
+    /// steps cleanly back to the previous level instead of losing results.
+    drill_stack: Vec<Vec<SearchItem>>,
     column_areas: EnumMap<BrowserArea, Rect>,
     /// Scope of the last executed search; decides whether an artist drill
     /// shows the catalog artist page (Catalog) or library albums (Library).
@@ -247,9 +250,10 @@ impl SearchPane {
         Self {
             phase: Phase::Search,
             songs_dir: Dir::default(),
+            drill_stack: Vec::new(),
             inputs,
             column_areas: EnumMap::default(),
-            last_scope: SearchScope::Library,
+            last_scope: SearchScope::Catalog,
         }
     }
 
@@ -378,10 +382,12 @@ impl SearchPane {
         if query.is_empty() {
             // Empty query: clear results without hitting the backend.
             let _ = std::mem::take(&mut self.songs_dir);
+            self.drill_stack.clear();
             return;
         }
 
         self.last_scope = scope;
+        self.drill_stack.clear();
         ctx.query()
             .id(SEARCH)
             .replace_id(SEARCH)
@@ -398,6 +404,12 @@ impl SearchPane {
     /// the catalog artist page ("Top songs" + "Albums" groups); every other
     /// item fetches its songs and replaces the results list.
     fn drill_into(&mut self, item: &SearchItem, ctx: &Ctx) {
+        if matches!(item, SearchItem::Song(_) | SearchItem::Section(_)) {
+            return;
+        }
+        if !self.songs_dir.items.is_empty() {
+            self.drill_stack.push(self.songs_dir.items.clone());
+        }
         if let SearchItem::Artist(artist) = item
             && self.last_scope == SearchScope::Catalog
         {
@@ -457,7 +469,7 @@ impl SearchPane {
                         songs
                     }
                     SearchKind::Playlists => client.playlist_songs(&id)?,
-                    SearchKind::Songs => Vec::new(),
+                    SearchKind::All | SearchKind::Songs => Vec::new(),
                 };
                 Ok(QueryResult::SongsList { data, path: None })
             });
@@ -572,7 +584,11 @@ impl SearchPane {
                     ctx.render()?;
                 }
                 CommonAction::Left => {
-                    self.phase = Phase::Search;
+                    if let Some(prev) = self.drill_stack.pop() {
+                        self.songs_dir = Dir::new(prev);
+                    } else {
+                        self.phase = Phase::Search;
+                    }
                     ctx.render()?;
                 }
                 CommonAction::Top => {
@@ -1047,6 +1063,26 @@ impl Pane for SearchPane {
         match (id, data) {
             (SEARCH, QueryResult::SearchList(results)) => {
                 let items: Vec<SearchItem> = match self.inputs.kind() {
+                    SearchKind::All => {
+                        let mut out = Vec::new();
+                        if !results.songs.is_empty() {
+                            out.push(SearchItem::Section("Songs".to_owned()));
+                            out.extend(results.songs.iter().cloned().map(SearchItem::Song));
+                        }
+                        if !results.artists.is_empty() {
+                            out.push(SearchItem::Section("Artists".to_owned()));
+                            out.extend(results.artists.iter().cloned().map(SearchItem::Artist));
+                        }
+                        if !results.albums.is_empty() {
+                            out.push(SearchItem::Section("Albums".to_owned()));
+                            out.extend(results.albums.iter().cloned().map(SearchItem::Album));
+                        }
+                        if !results.playlists.is_empty() {
+                            out.push(SearchItem::Section("Playlists".to_owned()));
+                            out.extend(results.playlists.iter().cloned().map(SearchItem::Playlist));
+                        }
+                        out
+                    }
                     SearchKind::Songs => results
                         .songs
                         .iter()
@@ -1068,7 +1104,11 @@ impl Pane for SearchPane {
                         .map(|p| SearchItem::Playlist(p.clone()))
                         .collect(),
                 };
-                status_info!("Found {} matching items", items.len());
+                let match_count = items
+                    .iter()
+                    .filter(|i| !matches!(i, SearchItem::Section(_)))
+                    .count();
+                status_info!("Found {match_count} matching items");
                 self.songs_dir = Dir::new(items);
                 ctx.render()?;
             }
@@ -1103,8 +1143,12 @@ impl Pane for SearchPane {
             MouseEventKind::LeftClick
                 if self.column_areas[BrowserArea::Previous].contains(event.into()) =>
             {
-                self.phase = Phase::Search;
-                self.inputs.focus_input_at(event.into());
+                if let Some(prev) = self.drill_stack.pop() {
+                    self.songs_dir = Dir::new(prev);
+                } else {
+                    self.phase = Phase::Search;
+                    self.inputs.focus_input_at(event.into());
+                }
                 ctx.render()?;
             }
             MouseEventKind::LeftClick
@@ -1207,11 +1251,16 @@ impl Pane for SearchPane {
                             match item {
                                 SearchItem::Song(_) => {
                                     let (hovered, items) = self.enqueue(false);
+                                    let current_song_idx = ctx.current_song_index();
                                     if !items.is_empty() {
-                                        ctx.command(move |_, client| {
-                                            client.enqueue_multiple(items, hovered, None, false)?;
-                                            Ok(())
-                                        });
+                                        resolve_and_enqueue(
+                                            ctx,
+                                            items,
+                                            Position::Replace,
+                                            AutoplayKind::Hovered,
+                                            current_song_idx,
+                                            hovered,
+                                        );
                                     }
                                 }
                                 SearchItem::Album(_)

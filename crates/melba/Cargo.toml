@@ -26,6 +26,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # Typed local sign-in prompts; secret input is redacted and erased on drop.
 melba-auth = { path = "../melba-auth" }
+melba-core = { path = "../melba-core" }
 log = "0.4"
 directories = "6"
 # One protected-store API, with only each target's native provider below.

@@ -102,7 +102,7 @@ impl InputGroups {
             current_item_style,
             highlight_item_style,
             scope: SearchScope::Catalog,
-            kind: SearchKind::Songs,
+            kind: SearchKind::All,
         }
     }
 
@@ -147,15 +147,17 @@ impl InputGroups {
                     }
                     KIND_KEY => {
                         let i = match self.kind {
-                            SearchKind::Songs => 0,
-                            SearchKind::Albums => 1,
-                            SearchKind::Artists => 2,
-                            SearchKind::Playlists => 3,
+                            SearchKind::All => 0,
+                            SearchKind::Songs => 1,
+                            SearchKind::Albums => 2,
+                            SearchKind::Artists => 3,
+                            SearchKind::Playlists => 4,
                         };
-                        self.kind = match (i + 1) % 4 {
-                            0 => SearchKind::Songs,
-                            1 => SearchKind::Albums,
-                            2 => SearchKind::Artists,
+                        self.kind = match (i + 1) % 5 {
+                            0 => SearchKind::All,
+                            1 => SearchKind::Songs,
+                            2 => SearchKind::Albums,
+                            3 => SearchKind::Artists,
                             _ => SearchKind::Playlists,
                         };
                     }
@@ -200,7 +202,7 @@ impl InputGroups {
                         self.scope = SearchScope::Catalog;
                     }
                     KIND_KEY => {
-                        self.kind = SearchKind::Songs;
+                        self.kind = SearchKind::All;
                     }
                     _ => {}
                 },
@@ -367,6 +369,7 @@ impl InputGroups {
                             SearchScope::Library => "Library",
                         },
                         KIND_KEY => match self.kind {
+                            SearchKind::All => "All",
                             SearchKind::Songs => "Songs",
                             SearchKind::Albums => "Albums",
                             SearchKind::Artists => "Artists",

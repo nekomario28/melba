@@ -44,27 +44,9 @@ const CONNECT_RETRY: Duration = Duration::from_secs(5);
 /// Position drift that makes the daemon's word win over local extrapolation.
 const POSITION_DRIFT: Duration = Duration::from_millis(1500);
 
-/// Byte-exact port of the daemon's `track_uri` (src/player.rs): queue rows
-/// are stored raw (bare local paths, `stream:`/`preview:` ids), and this is
-/// the URI form every D-Bus consumer sees and sends back.
+/// Shared `track_uri` from `melba-core` matching `melbad`'s D-Bus/MPRIS URI form.
 pub(crate) fn track_uri(orig: &str) -> String {
-    if orig.contains("://") || orig.starts_with("preview:") || orig.starts_with("stream:") {
-        orig.to_string()
-    } else {
-        use std::fmt::Write as _;
-        let mut u = String::from("file://");
-        for b in orig.as_bytes() {
-            match b {
-                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'/' | b'.' | b'-' | b'_' | b'~' => {
-                    u.push(*b as char);
-                }
-                _ => {
-                    let _ = write!(u, "%{b:02X}");
-                }
-            }
-        }
-        u
-    }
+    melba_core::track_uri(orig)
 }
 
 const NOT_RUNNING: &str = "melbad is not running; start Melba or run `melbad serve`";
@@ -879,11 +861,11 @@ impl Backend for Melbad {
     }
 
     fn add_to_playlist(&mut self, playlist_id: &str, uris: &[String]) -> Result<()> {
-        self.catalog.mk.playlist_add(playlist_id, uris)
+        self.catalog.add_to_playlist(playlist_id, uris)
     }
 
     fn create_playlist(&mut self, name: &str) -> Result<PlaylistSummary> {
-        self.catalog.mk.playlist_create(name, "")
+        self.catalog.create_playlist(name)
     }
 
     fn playlist_songs(&mut self, playlist_id: &str) -> Result<Vec<Song>> {
@@ -891,11 +873,11 @@ impl Backend for Melbad {
     }
 
     fn remove_from_playlist(&mut self, playlist_id: &str, uris: &[String]) -> Result<()> {
-        self.catalog.mk.playlist_remove(playlist_id, uris)
+        self.catalog.remove_from_playlist(playlist_id, uris)
     }
 
     fn delete_playlist(&mut self, playlist_id: &str) -> Result<()> {
-        self.catalog.mk.playlist_delete(playlist_id)
+        self.catalog.delete_playlist(playlist_id)
     }
 
     fn library_artists(&mut self) -> Result<Vec<ArtistSummary>> {

@@ -1,10 +1,13 @@
 // Melba-side file (no upstream counterpart): the Apple Music half of the
 // `Backend` surface, shared by `Melbad` (player lane — catalog methods call
 // it directly) and `CatalogLane` (the backend serving `Lane::Catalog`,
-// which refuses player operations). Thin glue over `MusicKit` + `map`.
+// which refuses player operations). Thin glue over `MusicKit` + `map`, with
+// thread-safe in-memory TTL caching and shared Melba disk artwork/account
+// caches (`~/.cache/melba/art/` and `~/.cache/melba/accounts/`).
 use std::{
     collections::{HashMap, HashSet},
     sync::{Arc, Mutex},
+    time::{Duration, Instant},
 };
 
 use anyhow::{Result, bail};
@@ -15,31 +18,57 @@ use crate::{
     musickit::{MusicKit, map},
 };
 
+/// How long cached library/catalog lists stay fresh in memory before re-reading.
+const LIST_TTL: Duration = Duration::from_secs(300);
+/// Cap on in-memory artwork byte entries (disk cache holds everything else).
+const ARTWORK_RAM_CAP: usize = 32;
+
+#[derive(Default)]
+struct CatalogCache {
+    songs: HashMap<String, Song>,
+    library_playlists: Option<(Instant, Vec<PlaylistSummary>)>,
+    library_artists: Option<(Instant, Vec<ArtistSummary>)>,
+    library_albums: Option<(Instant, Vec<AlbumSummary>)>,
+    liked_songs: Option<(Instant, Vec<Song>)>,
+    made_for_you: Option<(Instant, Vec<PlaylistSummary>)>,
+    recently_played: Option<(Instant, usize, Vec<Song>)>,
+    top_artists: Option<(Instant, Vec<ArtistSummary>)>,
+    playlist_songs: HashMap<String, (Instant, Vec<Song>)>,
+    album_songs: HashMap<String, (Instant, Vec<Song>)>,
+    library_artist_albums: HashMap<String, (Instant, Vec<AlbumSummary>)>,
+    artist_top_songs: HashMap<String, (Instant, Vec<Song>)>,
+    artist_albums: HashMap<String, (Instant, Vec<AlbumSummary>)>,
+    similar_artists: HashMap<String, (Instant, Vec<ArtistSummary>)>,
+    lyrics: HashMap<String, Option<Lyrics>>,
+    artwork: HashMap<String, Vec<u8>>,
+}
+
 /// Endpoints melba-tui calls, all on `mk`: what the GUI's `catalog_answer`
 /// answers plus the two library reads the web token accepts (library
 /// search and a library artist's albums — verified live, see report).
 #[derive(Clone)]
 pub(crate) struct Catalog {
     pub(crate) mk: Arc<MusicKit>,
-    /// Shared in-memory cache of hydrated Apple Music song metadata keyed by
-    /// canonical URI (`stream:<catalog-id>`), shared between the player lane
-    /// (`Melbad`) and `CatalogLane`.
-    song_cache: Arc<Mutex<HashMap<String, Song>>>,
+    cache: Arc<Mutex<CatalogCache>>,
 }
 
 impl Catalog {
     pub(crate) fn new(mk: Arc<MusicKit>) -> Self {
+        let mut cache = CatalogCache::default();
+        if mk.is_apple_hosts() {
+            seed_from_melba_disk_cache(&mut cache);
+        }
         Self {
             mk,
-            song_cache: Arc::new(Mutex::new(HashMap::new())),
+            cache: Arc::new(Mutex::new(cache)),
         }
     }
 
     pub(crate) fn cache_songs(&self, songs: &[Song]) {
-        if let Ok(mut cache) = self.song_cache.lock() {
+        if let Ok(mut cache) = self.cache.lock() {
             for s in songs {
                 if !s.file.is_empty() {
-                    cache.insert(s.file.clone(), s.clone());
+                    cache.songs.insert(s.file.clone(), s.clone());
                 }
             }
         }
@@ -50,10 +79,10 @@ impl Catalog {
     /// such as a local `file://` cover cache URL).
     pub(crate) fn apply_cache(&self, song: &mut Song) {
         let cached = self
-            .song_cache
+            .cache
             .lock()
             .ok()
-            .and_then(|c| c.get(&song.file).cloned());
+            .and_then(|c| c.songs.get(&song.file).cloned());
         if let Some(meta) = cached {
             merge_song_metadata(song, &meta);
         }
@@ -67,13 +96,16 @@ impl Catalog {
         let mut missing_ids = Vec::new();
         let mut seen_ids = HashSet::new();
         {
-            let cache = self.song_cache.lock().ok();
+            let cache = self.cache.lock().ok();
             for uri in uris {
                 let Some(id) = catalog_song_id(uri) else {
                     continue;
                 };
                 let canonical = format!("stream:{id}");
-                if let Some(found) = cache.as_ref().and_then(|c| c.get(&canonical).cloned()) {
+                if let Some(found) = cache
+                    .as_ref()
+                    .and_then(|c| c.songs.get(&canonical).cloned())
+                {
                     out.insert(uri.clone(), found);
                 } else if seen_ids.insert(id.to_owned()) {
                     missing_ids.push(id.to_owned());
@@ -104,23 +136,78 @@ impl Catalog {
     }
 
     pub(crate) fn set_favorite(&self, uris: &[String], favorite: bool) -> Result<()> {
-        if favorite {
+        let res = if favorite {
             self.mk.save(uris)
         } else {
             self.mk.unsave(uris)
+        };
+        if res.is_ok()
+            && let Ok(mut c) = self.cache.lock()
+        {
+            c.liked_songs = None;
         }
+        res
+    }
+
+    pub(crate) fn add_to_playlist(&self, playlist_id: &str, uris: &[String]) -> Result<()> {
+        self.mk.playlist_add(playlist_id, uris)?;
+        if let Ok(mut c) = self.cache.lock() {
+            c.playlist_songs.remove(playlist_id);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn create_playlist(&self, name: &str) -> Result<PlaylistSummary> {
+        let created = self.mk.playlist_create(name, "")?;
+        if let Ok(mut c) = self.cache.lock() {
+            c.library_playlists = None;
+        }
+        Ok(created)
+    }
+
+    pub(crate) fn remove_from_playlist(&self, playlist_id: &str, uris: &[String]) -> Result<()> {
+        self.mk.playlist_remove(playlist_id, uris)?;
+        if let Ok(mut c) = self.cache.lock() {
+            c.playlist_songs.remove(playlist_id);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn delete_playlist(&self, playlist_id: &str) -> Result<()> {
+        self.mk.playlist_delete(playlist_id)?;
+        if let Ok(mut c) = self.cache.lock() {
+            c.library_playlists = None;
+            c.playlist_songs.remove(playlist_id);
+        }
+        Ok(())
     }
 
     pub(crate) fn library_playlists(&self) -> Result<Vec<PlaylistSummary>> {
-        Ok(self
+        if let Ok(c) = self.cache.lock()
+            && let Some((at, list)) = &c.library_playlists
+            && at.elapsed() < LIST_TTL
+        {
+            return Ok(list.clone());
+        }
+        let list: Vec<PlaylistSummary> = self
             .mk
             .me_get_all("/library/playlists", &[("limit", "50")])?
             .iter()
             .map(map::playlist_summary)
-            .collect())
+            .collect();
+        if let Ok(mut c) = self.cache.lock() {
+            c.library_playlists = Some((Instant::now(), list.clone()));
+        }
+        Ok(list)
     }
 
     pub(crate) fn playlist_songs(&self, playlist_id: &str) -> Result<Vec<Song>> {
+        if let Ok(c) = self.cache.lock()
+            && let Some((at, songs)) = c.playlist_songs.get(playlist_id)
+            && at.elapsed() < LIST_TTL
+        {
+            return Ok(songs.clone());
+        }
         let songs = if playlist_id.starts_with("p.") {
             map::songs(&self.mk.me_get_all(
                 &format!("/library/playlists/{playlist_id}/tracks"),
@@ -150,12 +237,22 @@ impl Catalog {
             map::songs(&tracks)
         };
         self.cache_songs(&songs);
+        if let Ok(mut c) = self.cache.lock() {
+            c.playlist_songs
+                .insert(playlist_id.to_owned(), (Instant::now(), songs.clone()));
+        }
         Ok(songs)
     }
 
     pub(crate) fn library_artists(&self) -> Result<Vec<ArtistSummary>> {
-        let mut seen = std::collections::HashSet::new();
-        Ok(self
+        if let Ok(c) = self.cache.lock()
+            && let Some((at, list)) = &c.library_artists
+            && at.elapsed() < LIST_TTL
+        {
+            return Ok(list.clone());
+        }
+        let mut seen = HashSet::new();
+        let list: Vec<ArtistSummary> = self
             .mk
             .me_get_all(
                 "/library/artists",
@@ -164,12 +261,22 @@ impl Catalog {
             .iter()
             .map(map::artist_summary)
             .filter(|a| !a.id.is_empty() && seen.insert(a.id.clone()))
-            .collect())
+            .collect();
+        if let Ok(mut c) = self.cache.lock() {
+            c.library_artists = Some((Instant::now(), list.clone()));
+        }
+        Ok(list)
     }
 
     pub(crate) fn library_albums(&self) -> Result<Vec<AlbumSummary>> {
-        let mut seen = std::collections::HashSet::new();
-        Ok(self
+        if let Ok(c) = self.cache.lock()
+            && let Some((at, list)) = &c.library_albums
+            && at.elapsed() < LIST_TTL
+        {
+            return Ok(list.clone());
+        }
+        let mut seen = HashSet::new();
+        let list: Vec<AlbumSummary> = self
             .mk
             .me_get_all(
                 "/library/albums",
@@ -178,7 +285,11 @@ impl Catalog {
             .iter()
             .map(map::album_summary)
             .filter(|a| !a.id.is_empty() && seen.insert(a.id.clone()))
-            .collect())
+            .collect();
+        if let Ok(mut c) = self.cache.lock() {
+            c.library_albums = Some((Instant::now(), list.clone()));
+        }
+        Ok(list)
     }
 
     /// A library artist's own albums (`r.` artist ids read their
@@ -187,27 +298,43 @@ impl Catalog {
         &self,
         artist: &ArtistSummary,
     ) -> Result<Vec<AlbumSummary>> {
-        if artist.id.starts_with("r.") {
-            return Ok(self
-                .mk
+        if let Ok(c) = self.cache.lock()
+            && let Some((at, list)) = c.library_artist_albums.get(&artist.id)
+            && at.elapsed() < LIST_TTL
+        {
+            return Ok(list.clone());
+        }
+        let list: Vec<AlbumSummary> = if artist.id.starts_with("r.") {
+            self.mk
                 .me_get_all(
                     &format!("/library/artists/{}/albums", artist.id),
                     &[("limit", "100")],
                 )?
                 .iter()
                 .map(map::album_summary)
-                .collect());
+                .collect()
+        } else {
+            self.library_albums()?
+                .into_iter()
+                .filter(|a| a.artist == artist.name)
+                .collect()
+        };
+        if let Ok(mut c) = self.cache.lock() {
+            c.library_artist_albums
+                .insert(artist.id.clone(), (Instant::now(), list.clone()));
         }
-        Ok(self
-            .library_albums()?
-            .into_iter()
-            .filter(|a| a.artist == artist.name)
-            .collect())
+        Ok(list)
     }
 
     /// `l.` album ids read their library tracks; catalog albums embed
     /// theirs (`extend=audioVariants`) and follow `relationships.tracks.next`.
     pub(crate) fn album_songs(&self, album_id: &str) -> Result<Vec<Song>> {
+        if let Ok(c) = self.cache.lock()
+            && let Some((at, songs)) = c.album_songs.get(album_id)
+            && at.elapsed() < LIST_TTL
+        {
+            return Ok(songs.clone());
+        }
         let songs = if album_id.starts_with("l.") {
             map::songs(&self.mk.me_get_all(
                 &format!("/library/albums/{album_id}/tracks"),
@@ -240,6 +367,10 @@ impl Catalog {
             map::songs(&tracks)
         };
         self.cache_songs(&songs);
+        if let Ok(mut c) = self.cache.lock() {
+            c.album_songs
+                .insert(album_id.to_owned(), (Instant::now(), songs.clone()));
+        }
         Ok(songs)
     }
 
@@ -253,25 +384,24 @@ impl Catalog {
         let mut out = SearchResults::default();
         match scope {
             SearchScope::Catalog => {
-                // Only the kind the pane asked for (same shape as the
-                // library scope below).
-                let types = match kind {
-                    SearchKind::Songs => "songs",
-                    SearchKind::Albums => "albums",
-                    SearchKind::Artists => "artists",
-                    SearchKind::Playlists => "playlists",
+                let (types, limit) = match kind {
+                    SearchKind::All => ("songs,albums,artists,playlists", "10"),
+                    SearchKind::Songs => ("songs", "25"),
+                    SearchKind::Albums => ("albums", "25"),
+                    SearchKind::Artists => ("artists", "25"),
+                    SearchKind::Playlists => ("playlists", "25"),
                 };
                 let v = self.mk.get(
                     "/search",
                     &[
                         ("term", query),
                         ("types", types),
-                        ("limit", "25"),
+                        ("limit", limit),
                         ("extend", "audioVariants"),
                     ],
                 )?;
                 let r = &v["results"];
-                if matches!(kind, SearchKind::Songs) {
+                if matches!(kind, SearchKind::All | SearchKind::Songs) {
                     out.songs = map::songs(
                         r["songs"]["data"]
                             .as_array()
@@ -279,20 +409,21 @@ impl Catalog {
                             .unwrap_or_default()
                             .as_slice(),
                     );
+                    self.cache_songs(&out.songs);
                 }
-                if matches!(kind, SearchKind::Albums) {
+                if matches!(kind, SearchKind::All | SearchKind::Albums) {
                     out.albums = r["albums"]["data"]
                         .as_array()
                         .map(|d| d.iter().map(map::album_summary).collect())
                         .unwrap_or_default();
                 }
-                if matches!(kind, SearchKind::Artists) {
+                if matches!(kind, SearchKind::All | SearchKind::Artists) {
                     out.artists = r["artists"]["data"]
                         .as_array()
                         .map(|d| d.iter().map(map::artist_summary).collect())
                         .unwrap_or_default();
                 }
-                if matches!(kind, SearchKind::Playlists) {
+                if matches!(kind, SearchKind::All | SearchKind::Playlists) {
                     out.playlists = r["playlists"]["data"]
                         .as_array()
                         .map(|d| d.iter().map(map::playlist_summary).collect())
@@ -300,33 +431,48 @@ impl Catalog {
                 }
             }
             SearchScope::Library => {
-                // Library search only serves the kind the pane asked for
-                // (the same shape catalog answers).
-                let (types, section) = match kind {
-                    SearchKind::Songs => ("library-songs", "library-songs"),
-                    SearchKind::Albums => ("library-albums", "library-albums"),
-                    SearchKind::Artists => ("library-artists", "library-artists"),
-                    SearchKind::Playlists => ("library-playlists", "library-playlists"),
+                let (types, limit) = match kind {
+                    SearchKind::All => (
+                        "library-songs,library-albums,library-artists,library-playlists",
+                        "10",
+                    ),
+                    SearchKind::Songs => ("library-songs", "25"),
+                    SearchKind::Albums => ("library-albums", "25"),
+                    SearchKind::Artists => ("library-artists", "25"),
+                    SearchKind::Playlists => ("library-playlists", "25"),
                 };
                 let v = self.mk.me_get(
                     "/library/search",
-                    &[("term", query), ("types", types), ("limit", "25")],
+                    &[("term", query), ("types", types), ("limit", limit)],
                 )?;
-                let data = v["results"][section]["data"]
-                    .as_array()
-                    .cloned()
-                    .unwrap_or_default();
-                match kind {
-                    SearchKind::Songs => out.songs = map::songs(&data),
-                    SearchKind::Albums => {
-                        out.albums = data.iter().map(map::album_summary).collect();
-                    }
-                    SearchKind::Artists => {
-                        out.artists = data.iter().map(map::artist_summary).collect();
-                    }
-                    SearchKind::Playlists => {
-                        out.playlists = data.iter().map(map::playlist_summary).collect();
-                    }
+                let r = &v["results"];
+                if matches!(kind, SearchKind::All | SearchKind::Songs) {
+                    out.songs = map::songs(
+                        r["library-songs"]["data"]
+                            .as_array()
+                            .cloned()
+                            .unwrap_or_default()
+                            .as_slice(),
+                    );
+                    self.cache_songs(&out.songs);
+                }
+                if matches!(kind, SearchKind::All | SearchKind::Albums) {
+                    out.albums = r["library-albums"]["data"]
+                        .as_array()
+                        .map(|d| d.iter().map(map::album_summary).collect())
+                        .unwrap_or_default();
+                }
+                if matches!(kind, SearchKind::All | SearchKind::Artists) {
+                    out.artists = r["library-artists"]["data"]
+                        .as_array()
+                        .map(|d| d.iter().map(map::artist_summary).collect())
+                        .unwrap_or_default();
+                }
+                if matches!(kind, SearchKind::All | SearchKind::Playlists) {
+                    out.playlists = r["library-playlists"]["data"]
+                        .as_array()
+                        .map(|d| d.iter().map(map::playlist_summary).collect())
+                        .unwrap_or_default();
                 }
             }
         }
@@ -334,6 +480,13 @@ impl Catalog {
     }
 
     pub(crate) fn recently_played(&self, limit: usize) -> Result<Vec<Song>> {
+        if let Ok(c) = self.cache.lock()
+            && let Some((at, cached_limit, songs)) = &c.recently_played
+            && at.elapsed() < Duration::from_secs(60)
+            && *cached_limit >= limit
+        {
+            return Ok(songs.iter().take(limit).cloned().collect());
+        }
         // 25 per page; follow `next` only until `limit` songs are collected.
         let mut songs = Vec::new();
         let mut next: Option<String> = None;
@@ -360,19 +513,38 @@ impl Catalog {
             }
         }
         songs.truncate(limit);
+        self.cache_songs(&songs);
+        if let Ok(mut c) = self.cache.lock() {
+            c.recently_played = Some((Instant::now(), limit, songs.clone()));
+        }
         Ok(songs)
     }
 
     pub(crate) fn liked_songs(&self) -> Result<Vec<Song>> {
-        Ok(map::songs(
-            &self.mk.me_get_all("/library/songs", &[("limit", "100")])?,
-        ))
+        if let Ok(c) = self.cache.lock()
+            && let Some((at, songs)) = &c.liked_songs
+            && at.elapsed() < LIST_TTL
+        {
+            return Ok(songs.clone());
+        }
+        let songs = map::songs(&self.mk.me_get_all("/library/songs", &[("limit", "100")])?);
+        self.cache_songs(&songs);
+        if let Ok(mut c) = self.cache.lock() {
+            c.liked_songs = Some((Instant::now(), songs.clone()));
+        }
+        Ok(songs)
     }
 
     pub(crate) fn made_for_you(&self) -> Result<Vec<PlaylistSummary>> {
+        if let Ok(c) = self.cache.lock()
+            && let Some((at, list)) = &c.made_for_you
+            && at.elapsed() < LIST_TTL
+        {
+            return Ok(list.clone());
+        }
         let v = self.mk.me_get("/recommendations", &[("limit", "10")])?;
-        let mut seen = std::collections::HashSet::new();
-        Ok(v["data"]
+        let mut seen = HashSet::new();
+        let list: Vec<PlaylistSummary> = v["data"]
             .as_array()
             .map(|recs| {
                 recs.iter()
@@ -387,7 +559,11 @@ impl Catalog {
                     .filter(|p| !p.id.is_empty() && seen.insert(p.id.clone()))
                     .collect()
             })
-            .unwrap_or_default())
+            .unwrap_or_default();
+        if let Ok(mut c) = self.cache.lock() {
+            c.made_for_you = Some((Instant::now(), list.clone()));
+        }
+        Ok(list)
     }
 
     /// The play-history tail is the only personal song signal /v1/me
@@ -396,16 +572,22 @@ impl Catalog {
         let v = self
             .mk
             .me_get("/recent/played/tracks", &[("limit", "25")])?;
-        Ok(map::songs(
-            v["data"].as_array().cloned().unwrap_or_default().as_slice(),
-        ))
+        let songs = map::songs(v["data"].as_array().cloned().unwrap_or_default().as_slice());
+        self.cache_songs(&songs);
+        Ok(songs)
     }
 
     /// Personalized artist stations carry `ra.<artist-id>` ids; the numeric
     /// suffix is the catalog artist id (deduplicated and capped at 50).
     pub(crate) fn top_artists(&self) -> Result<Vec<ArtistSummary>> {
+        if let Ok(c) = self.cache.lock()
+            && let Some((at, list)) = &c.top_artists
+            && at.elapsed() < LIST_TTL
+        {
+            return Ok(list.clone());
+        }
         let v = self.mk.me_get("/recommendations", &[])?;
-        let mut seen = std::collections::HashSet::new();
+        let mut seen = HashSet::new();
         let ids: Vec<String> = v["data"]
             .as_array()
             .map(|groups| {
@@ -430,10 +612,14 @@ impl Catalog {
         }
         let ids = ids.join(",");
         let v = self.mk.get("/artists", &[("ids", ids.as_str())])?;
-        Ok(v["data"]
+        let list: Vec<ArtistSummary> = v["data"]
             .as_array()
             .map(|d| d.iter().map(map::artist_summary).collect())
-            .unwrap_or_default())
+            .unwrap_or_default();
+        if let Ok(mut c) = self.cache.lock() {
+            c.top_artists = Some((Instant::now(), list.clone()));
+        }
+        Ok(list)
     }
 
     /// Expand the first recommended playlist or album into tracks.
@@ -461,27 +647,45 @@ impl Catalog {
         let v = self
             .mk
             .get(&format!("/{kind}/{id}/tracks"), &[("limit", "25")])?;
-        Ok(map::songs(
-            v["data"].as_array().cloned().unwrap_or_default().as_slice(),
-        ))
+        let songs = map::songs(v["data"].as_array().cloned().unwrap_or_default().as_slice());
+        self.cache_songs(&songs);
+        Ok(songs)
     }
 
     pub(crate) fn artist_top_songs(&self, artist_id: &str) -> Result<Vec<Song>> {
+        if let Ok(c) = self.cache.lock()
+            && let Some((at, songs)) = c.artist_top_songs.get(artist_id)
+            && at.elapsed() < LIST_TTL
+        {
+            return Ok(songs.clone());
+        }
         let v = self
             .mk
             .get(&format!("/artists/{artist_id}"), &[("views", "top-songs")])?;
-        Ok(map::songs(
+        let songs = map::songs(
             v["data"][0]["views"]["top-songs"]["data"]
                 .as_array()
                 .cloned()
                 .unwrap_or_default()
                 .as_slice(),
-        ))
+        );
+        self.cache_songs(&songs);
+        if let Ok(mut c) = self.cache.lock() {
+            c.artist_top_songs
+                .insert(artist_id.to_owned(), (Instant::now(), songs.clone()));
+        }
+        Ok(songs)
     }
 
     /// Full Apple Music artist discography across full albums, singles/EPs,
     /// live albums, and compilations, deduplicated by album id.
     pub(crate) fn artist_albums(&self, artist_id: &str) -> Result<Vec<AlbumSummary>> {
+        if let Ok(c) = self.cache.lock()
+            && let Some((at, list)) = c.artist_albums.get(artist_id)
+            && at.elapsed() < LIST_TTL
+        {
+            return Ok(list.clone());
+        }
         let v = self.mk.get(
             &format!("/artists/{artist_id}"),
             &[(
@@ -490,7 +694,7 @@ impl Catalog {
             )],
         )?;
         let views = &v["data"][0]["views"];
-        let mut seen = std::collections::HashSet::new();
+        let mut seen = HashSet::new();
         let mut out = Vec::new();
         for (view_key, kind) in [
             ("full-albums", None),
@@ -505,16 +709,26 @@ impl Catalog {
                 }
             }
         }
+        if let Ok(mut c) = self.cache.lock() {
+            c.artist_albums
+                .insert(artist_id.to_owned(), (Instant::now(), out.clone()));
+        }
         Ok(out)
     }
 
     /// Related artists on Apple Music (`/artists/{id}/view/similar-artists`).
     pub(crate) fn similar_artists(&self, artist_id: &str) -> Result<Vec<ArtistSummary>> {
+        if let Ok(c) = self.cache.lock()
+            && let Some((at, list)) = c.similar_artists.get(artist_id)
+            && at.elapsed() < LIST_TTL
+        {
+            return Ok(list.clone());
+        }
         let v = self
             .mk
             .get(&format!("/artists/{artist_id}/view/similar-artists"), &[])?;
-        let mut seen = std::collections::HashSet::new();
-        Ok(v["data"]
+        let mut seen = HashSet::new();
+        let list: Vec<ArtistSummary> = v["data"]
             .as_array()
             .map(|d| {
                 d.iter()
@@ -522,16 +736,35 @@ impl Catalog {
                     .filter(|a| !a.id.is_empty() && seen.insert(a.id.clone()))
                     .collect()
             })
-            .unwrap_or_default())
+            .unwrap_or_default();
+        if let Ok(mut c) = self.cache.lock() {
+            c.similar_artists
+                .insert(artist_id.to_owned(), (Instant::now(), list.clone()));
+        }
+        Ok(list)
     }
 
     pub(crate) fn lyrics(&self, song: &Song) -> Result<Option<Lyrics>> {
         let Some(id) = song.file.strip_prefix("stream:") else {
             return Ok(None);
         };
-        self.mk.lyrics(id)
+        if let Ok(c) = self.cache.lock()
+            && let Some(cached) = c.lyrics.get(id)
+        {
+            return Ok(cached.clone());
+        }
+        let fetched = self.mk.lyrics(id)?;
+        if let Ok(mut c) = self.cache.lock() {
+            c.lyrics.insert(id.to_owned(), fetched.clone());
+        }
+        Ok(fetched)
     }
 
+    /// Resolve album artwork:
+    /// 1. Local `file://` daemon cover cache
+    /// 2. In-memory artwork cache
+    /// 3. Shared Melba disk artwork cache (`~/.cache/melba/art/<sha1(url)>`)
+    /// 4. Unauthenticated HTTPS CDN fetch (written back atomically to the shared disk cache)
     pub(crate) fn album_art(&self, song: &Song) -> Result<Option<Vec<u8>>> {
         let Some(url) = song
             .metadata
@@ -544,7 +777,98 @@ impl Catalog {
         if let Some(path) = url.strip_prefix("file://") {
             return Ok(std::fs::read(path).ok());
         }
-        Ok(Some(self.mk.artwork_bytes(&url)?))
+        if let Ok(c) = self.cache.lock()
+            && let Some(bytes) = c.artwork.get(&url)
+        {
+            return Ok(Some(bytes.clone()));
+        }
+        let disk_path = self
+            .mk
+            .is_apple_hosts()
+            .then(|| melba_core::art_cache_dir().join(melba_core::art_cache_filename(&url)));
+        if let Some(path) = &disk_path
+            && let Ok(bytes) = std::fs::read(path)
+            && !bytes.is_empty()
+        {
+            self.store_artwork_ram(&url, &bytes);
+            return Ok(Some(bytes));
+        }
+        let bytes = self.mk.artwork_bytes(&url)?;
+        if let Some(path) = &disk_path {
+            write_atomic_cache(path, &bytes);
+        }
+        self.store_artwork_ram(&url, &bytes);
+        Ok(Some(bytes))
+    }
+
+    fn store_artwork_ram(&self, url: &str, bytes: &[u8]) {
+        if let Ok(mut c) = self.cache.lock() {
+            if c.artwork.len() >= ARTWORK_RAM_CAP {
+                c.artwork.clear();
+            }
+            c.artwork.insert(url.to_owned(), bytes.to_vec());
+        }
+    }
+}
+
+fn write_atomic_cache(path: &std::path::Path, bytes: &[u8]) {
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let tmp = path.with_extension("part");
+    if std::fs::write(&tmp, bytes).is_ok() {
+        let _ = std::fs::rename(&tmp, path);
+    }
+}
+
+/// Warm-load playlists from Melba GUI's existing on-disk account cache
+/// (`~/.cache/melba/accounts/<id>/library.json`) when present so switching to
+/// the Playlists tab on cold start is 0ms instant while live refreshes catch up.
+fn seed_from_melba_disk_cache(cache: &mut CatalogCache) {
+    let root = melba_core::accounts_cache_dir();
+    let Ok(entries) = std::fs::read_dir(&root) else {
+        return;
+    };
+    let latest_dir = entries
+        .filter_map(std::result::Result::ok)
+        .map(|e| e.path())
+        .filter(|p| p.is_dir())
+        .max_by_key(|p| std::fs::metadata(p).and_then(|m| m.modified()).ok());
+    let Some(dir) = latest_dir else {
+        return;
+    };
+    if let Ok(bytes) = std::fs::read(dir.join("library.json"))
+        && let Ok(v) = serde_json::from_slice::<serde_json::Value>(&bytes)
+        && let Some(arr) = v["data"].as_array()
+    {
+        let playlists: Vec<PlaylistSummary> = arr
+            .iter()
+            .filter_map(|p| {
+                let id = p["id"].as_str().filter(|s| !s.is_empty())?.to_owned();
+                let name = p["name"].as_str().unwrap_or_default().to_owned();
+                let can_edit = p["can_edit"]
+                    .as_bool()
+                    .unwrap_or_else(|| id.starts_with("p."));
+                let curator = p["owner"]["display_name"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned);
+                Some(PlaylistSummary {
+                    id,
+                    name,
+                    can_edit,
+                    curator,
+                })
+            })
+            .collect();
+        if !playlists.is_empty() {
+            // Seed with a short effective TTL (60s left) so cold start is 0ms
+            // while background refreshes stay timely.
+            let warm_at = Instant::now()
+                .checked_sub(LIST_TTL.saturating_sub(Duration::from_secs(60)))
+                .unwrap_or_else(Instant::now);
+            cache.library_playlists = Some((warm_at, playlists));
+        }
     }
 }
 
@@ -638,19 +962,19 @@ impl Backend for CatalogLane {
         self.catalog.library_playlists()
     }
     fn add_to_playlist(&mut self, playlist_id: &str, uris: &[String]) -> Result<()> {
-        self.catalog.mk.playlist_add(playlist_id, uris)
+        self.catalog.add_to_playlist(playlist_id, uris)
     }
     fn create_playlist(&mut self, name: &str) -> Result<PlaylistSummary> {
-        self.catalog.mk.playlist_create(name, "")
+        self.catalog.create_playlist(name)
     }
     fn playlist_songs(&mut self, playlist_id: &str) -> Result<Vec<Song>> {
         self.catalog.playlist_songs(playlist_id)
     }
     fn remove_from_playlist(&mut self, playlist_id: &str, uris: &[String]) -> Result<()> {
-        self.catalog.mk.playlist_remove(playlist_id, uris)
+        self.catalog.remove_from_playlist(playlist_id, uris)
     }
     fn delete_playlist(&mut self, playlist_id: &str) -> Result<()> {
-        self.catalog.mk.playlist_delete(playlist_id)
+        self.catalog.delete_playlist(playlist_id)
     }
     fn playlist_duplicates(&mut self, playlist_id: &str, uris: &[String]) -> Result<Vec<String>> {
         self.catalog.mk.playlist_duplicates(playlist_id, uris)

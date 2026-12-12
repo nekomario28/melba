@@ -1222,49 +1222,51 @@ impl Backend for FixtureState {
             SearchScope::Library => self.library.catalog.iter().filter(in_library).collect(),
             SearchScope::Catalog => self.library.catalog.iter().collect(),
         };
-        match kind {
-            SearchKind::Songs => {
-                result.songs = catalog
-                    .into_iter()
-                    .filter(|s| {
-                        meta(s, "title").contains(&needle)
-                            || meta(s, "artist").contains(&needle)
-                            || meta(s, "album").contains(&needle)
-                    })
-                    .cloned()
-                    .collect();
+        let want_songs = matches!(kind, SearchKind::All | SearchKind::Songs);
+        let want_albums = matches!(kind, SearchKind::All | SearchKind::Albums);
+        let want_artists = matches!(kind, SearchKind::All | SearchKind::Artists);
+        let want_playlists = matches!(kind, SearchKind::All | SearchKind::Playlists);
+        if want_songs {
+            result.songs = catalog
+                .into_iter()
+                .filter(|s| {
+                    meta(s, "title").contains(&needle)
+                        || meta(s, "artist").contains(&needle)
+                        || meta(s, "album").contains(&needle)
+                })
+                .cloned()
+                .collect();
+        }
+        if want_albums {
+            let mut albums = self.library_albums().unwrap_or_default();
+            if scope == SearchScope::Catalog {
+                albums.extend(self.library.extra_albums.iter().map(|(a, _, _)| a.clone()));
             }
-            SearchKind::Albums => {
-                let mut albums = self.library_albums().unwrap_or_default();
-                if scope == SearchScope::Catalog {
-                    albums.extend(self.library.extra_albums.iter().map(|(a, _, _)| a.clone()));
-                }
-                result.albums = albums
-                    .into_iter()
-                    .filter(|a| {
-                        a.name.to_lowercase().contains(&needle)
-                            || a.artist.to_lowercase().contains(&needle)
-                    })
-                    .collect();
+            result.albums = albums
+                .into_iter()
+                .filter(|a| {
+                    a.name.to_lowercase().contains(&needle)
+                        || a.artist.to_lowercase().contains(&needle)
+                })
+                .collect();
+        }
+        if want_artists {
+            let mut artists = self.library.artists.clone();
+            if scope == SearchScope::Catalog {
+                artists.extend(self.library.extra_artists.iter().cloned());
             }
-            SearchKind::Artists => {
-                let mut artists = self.library.artists.clone();
-                if scope == SearchScope::Catalog {
-                    artists.extend(self.library.extra_artists.iter().cloned());
-                }
-                result.artists = artists
-                    .into_iter()
-                    .filter(|a| a.name.to_lowercase().contains(&needle))
-                    .collect();
-            }
-            SearchKind::Playlists => {
-                result.playlists = self
-                    .playlists
-                    .iter()
-                    .map(|(p, _)| p.clone())
-                    .filter(|p| p.name.to_lowercase().contains(&needle))
-                    .collect();
-            }
+            result.artists = artists
+                .into_iter()
+                .filter(|a| a.name.to_lowercase().contains(&needle))
+                .collect();
+        }
+        if want_playlists {
+            result.playlists = self
+                .playlists
+                .iter()
+                .map(|(p, _)| p.clone())
+                .filter(|p| p.name.to_lowercase().contains(&needle))
+                .collect();
         }
         Ok(result)
     }
