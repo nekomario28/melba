@@ -492,6 +492,8 @@ pub struct Playlist {
     #[serde(default)]
     pub public: Option<bool>,
     #[serde(default)]
+    pub can_edit: Option<bool>,
+    #[serde(default)]
     pub snapshot_id: Option<String>,
     #[serde(default)]
     pub tracks: Option<TrackCount>,
@@ -519,6 +521,12 @@ impl Playlist {
         if self.public.is_none() {
             self.public = listed.public;
         }
+        if self.can_edit.is_none() {
+            self.can_edit = listed.can_edit;
+        }
+        if self.owner.id.is_none() {
+            self.owner.id = listed.owner.id.clone();
+        }
         if self.owner.display_name.is_none() {
             self.owner.display_name = listed.owner.display_name.clone();
         }
@@ -541,7 +549,8 @@ impl Playlist {
     }
 
     pub fn owned_by(&self, user_id: &str) -> bool {
-        self.owner.id.as_deref() == Some(user_id)
+        self.can_edit
+            .unwrap_or_else(|| self.owner.id.as_deref() == Some(user_id))
     }
 }
 

@@ -122,17 +122,41 @@ fn artwork_url_ok(url: &str) -> bool {
     url.starts_with("https://") && url.len() > 8 && !url.contains(char::is_whitespace)
 }
 
-/// `/me/ratings/songs` accepts a comma-separated id list; 50 keeps the URL
-/// well inside what the service answers.
+/// `/me/ratings/{kind}` and catalog `contains` accept comma-separated id lists;
+/// 50 keeps the URL well inside what the service answers.
 const RATINGS_BATCH: usize = 50;
+const CONTAINS_BATCH: usize = 50;
+
+/// Maximum songs rated individually in one `save` call so multi-select
+/// "Save to Liked Songs" syncs to Apple Music's Favorite Songs without
+/// unbounded fan-out on huge batches.
+const BULK_RATING_CAP: usize = 25;
 
 /// Read-only library playlists inspected when looking for the Favorites one.
-/// A miss costs two requests each, so the search must not walk the library.
-const FAVORITES_CANDIDATES: usize = 6;
+/// Filtering out curator-owned editorial playlists first keeps the search tight.
+const FAVORITES_CANDIDATES: usize = 12;
 
 /// Below this a playlist says nothing about whether it is the Favorites one:
 /// a two-song mix is often entirely liked by accident.
 const FAVORITES_MIN_TRACKS: usize = 3;
+
+fn is_library_id(kind: &str, id: &str) -> bool {
+    match kind {
+        "songs" => id.starts_with("i."),
+        "albums" => id.starts_with("l."),
+        "artists" => id.starts_with("r."),
+        "playlists" => id.starts_with("p."),
+        _ => false,
+    }
+}
+
+fn is_favorites_candidate(p: &Value) -> bool {
+    let attrs = &p["attributes"];
+    attrs["canEdit"].as_bool() == Some(false)
+        && attrs["curatorName"]
+            .as_str()
+            .is_none_or(|name| name.trim().is_empty())
+}
 
 /// A playlist counts as the account's Favorites list when essentially
 /// everything it lists is liked. One stale entry (a song with no catalog id,
@@ -478,46 +502,53 @@ impl MusicKit {
     pub async fn contains(&self, uris: &[String]) -> Result<Vec<bool>, MkError> {
         let mut flags = vec![false; uris.len()];
         for kind in ["songs", "albums", "artists", "playlists"] {
-            let idx: Vec<usize> = uris
-                .iter()
-                .enumerate()
-                .filter(|(_, u)| apple_ref(u).map(|r| r.0) == Some(kind))
-                .map(|(i, _)| i)
-                .collect();
-            if idx.is_empty() {
+            let mut catalog_idx = Vec::new();
+            let mut catalog_ids = Vec::new();
+            for (i, u) in uris.iter().enumerate() {
+                if let Some((ref_kind, id)) = apple_ref(u)
+                    && ref_kind == kind
+                    && !id.is_empty()
+                {
+                    if is_library_id(kind, id) {
+                        flags[i] = true;
+                    } else {
+                        catalog_idx.push(i);
+                        catalog_ids.push(id.to_string());
+                    }
+                }
+            }
+            if catalog_idx.is_empty() {
                 continue;
             }
-            let ids: Vec<String> = idx
-                .iter()
-                .map(|&i| apple_ref(&uris[i]).unwrap().1.to_string())
-                .collect();
             let fields = format!("fields[{kind}]");
-            let v = self
-                .get(
-                    &format!("/{kind}"),
-                    &[
-                        ("ids", ids.join(",").as_str()),
-                        (fields.as_str(), "inLibrary"),
-                    ],
-                )
-                .await?;
             let mut by_id = std::collections::HashMap::new();
-            for item in v["data"].as_array().into_iter().flatten() {
-                if let (Some(id), Some(flag)) = (
-                    item["id"].as_str(),
-                    item["attributes"]["inLibrary"].as_bool(),
-                ) {
-                    by_id.insert(id.to_string(), flag);
+            for chunk in catalog_ids.chunks(CONTAINS_BATCH) {
+                let joined = chunk.join(",");
+                match self
+                    .get(
+                        &format!("/{kind}"),
+                        &[("ids", joined.as_str()), (fields.as_str(), "inLibrary")],
+                    )
+                    .await
+                {
+                    Ok(v) => {
+                        for item in v["data"].as_array().into_iter().flatten() {
+                            if let (Some(id), Some(flag)) = (
+                                item["id"].as_str(),
+                                item["attributes"]["inLibrary"].as_bool(),
+                            ) {
+                                by_id.insert(id.to_string(), flag);
+                            }
+                        }
+                    }
+                    Err(e) if e.is_status(404) => {}
+                    Err(e) => return Err(e),
                 }
             }
-            for (n, &i) in idx.iter().enumerate() {
-                flags[i] = *by_id.get(&ids[n]).unwrap_or(&false);
-            }
-            if kind == "songs" {
-                let ratings = self.ratings(&ids).await;
-                for (n, &i) in idx.iter().enumerate() {
-                    flags[i] = saved_flag(flags[i], ratings.get(&ids[n]).copied());
-                }
+            let ratings = self.ratings(kind, &catalog_ids).await;
+            for (n, &i) in catalog_idx.iter().enumerate() {
+                let in_library = *by_id.get(&catalog_ids[n]).unwrap_or(&false);
+                flags[i] = saved_flag(in_library, ratings.get(&catalog_ids[n]).copied());
             }
         }
         Ok(flags)
@@ -557,15 +588,15 @@ impl MusicKit {
         Ok(bytes.to_vec())
     }
 
-    /// Like/dislike value per song id, from `/me/ratings/songs`. Missing ids
-    /// are unrated. Never fails the caller: a refused rating read only means
-    /// the library answer stands alone.
-    async fn ratings(&self, ids: &[String]) -> std::collections::HashMap<String, i64> {
+    /// Like/dislike value per catalog id, from `/me/ratings/{kind}`. Missing
+    /// ids are unrated. Never fails the caller: a refused rating read only
+    /// means the library answer stands alone.
+    async fn ratings(&self, kind: &str, ids: &[String]) -> std::collections::HashMap<String, i64> {
         let mut out = std::collections::HashMap::new();
         for chunk in ids.chunks(RATINGS_BATCH) {
             let joined = chunk.join(",");
             let answer = self
-                .me_get("/ratings/songs", &[("ids", joined.as_str())])
+                .me_get(&format!("/ratings/{kind}"), &[("ids", joined.as_str())])
                 .await;
             match answer {
                 Ok(v) => {
@@ -577,7 +608,8 @@ impl MusicKit {
                         }
                     }
                 }
-                Err(error) => log::warn!("ratings read failed: {error}"),
+                Err(error) if error.is_status(404) => {}
+                Err(error) => log::warn!("ratings/{kind} read failed: {error}"),
             }
         }
         out
@@ -591,31 +623,60 @@ impl MusicKit {
     /// is a `user-shared` resource whose `p.*` and `pl.u-*` ids differ per
     /// account (name matching was reverted for exactly that reason).
     ///
-    /// What does identify it is what it contains. Among the library playlists
-    /// the account cannot edit, the Favorites one is the only one made
-    /// entirely of rated songs; editorial and personal mixes are not. Each
-    /// candidate costs two requests and the search is bounded, so a refusal,
-    /// an account with no such playlist, or one that keeps it past the first
-    /// page of the library list simply yields `None`, and the caller keeps its
+    /// What does identify it is what it contains. Among the read-only library
+    /// playlists without an editorial curator name, the Favorites one is the
+    /// only one made entirely of rated songs. Each candidate costs two
+    /// requests and the search is bounded, so a refusal or an account with no
+    /// such playlist simply yields `None`, and the caller keeps its
     /// library-backed view.
     pub async fn favorites_playlist(&self) -> Result<Option<String>, MkError> {
-        let listed = self
-            .me_get("/library/playlists", &[("limit", "50")])
-            .await?;
-        let candidates: Vec<String> = listed["data"]
-            .as_array()
+        const PAGE: u32 = 50;
+        const MAX_PAGES: u32 = 4;
+        let mut preferred = Vec::new();
+        let mut fallback = Vec::new();
+        for page in 0..MAX_PAGES {
+            let off = (page * PAGE).to_string();
+            let listed = self
+                .me_get(
+                    "/library/playlists",
+                    &[("limit", "50"), ("offset", off.as_str())],
+                )
+                .await?;
+            let Some(data) = listed["data"].as_array() else {
+                break;
+            };
+            if data.is_empty() {
+                break;
+            }
+            for p in data {
+                if !is_favorites_candidate(p) {
+                    continue;
+                }
+                let Some(id) = p["id"].as_str().filter(|id| !id.is_empty()) else {
+                    continue;
+                };
+                if p["attributes"]["hasCatalog"].as_bool() == Some(true) {
+                    preferred.push(id.to_string());
+                } else {
+                    fallback.push(id.to_string());
+                }
+            }
+            if listed["next"].as_str().is_none()
+                || preferred.len() + fallback.len() >= FAVORITES_CANDIDATES
+            {
+                break;
+            }
+        }
+        for id in preferred
             .into_iter()
-            .flatten()
-            .filter(|p| {
-                p["attributes"]["canEdit"].as_bool() == Some(false)
-                    && p["attributes"]["hasCatalog"].as_bool() == Some(true)
-            })
-            .filter_map(|p| p["id"].as_str().map(str::to_string))
+            .chain(fallback)
             .take(FAVORITES_CANDIDATES)
-            .collect();
-        for id in candidates {
-            if self.playlist_is_entirely_rated(&id).await? {
-                return Ok(Some(id));
+        {
+            match self.playlist_is_entirely_rated(&id).await {
+                Ok(true) => return Ok(Some(id)),
+                Ok(false) => {}
+                Err(error) if error.is_status(404) => {}
+                Err(error) => log::debug!("favorites candidate {id} skipped: {error}"),
             }
         }
         Ok(None)
@@ -639,20 +700,20 @@ impl MusicKit {
         if ids.len() < FAVORITES_MIN_TRACKS {
             return Ok(false);
         }
-        let ratings = self.ratings(&ids).await;
+        let ratings = self.ratings("songs", &ids).await;
         let liked = ids.iter().filter(|id| ratings.get(*id) == Some(&1)).count();
         Ok(entirely_liked(liked, ids.len()))
     }
 
-    /// Record or clear the like/dislike rating for a song, so the account's
-    /// own "Favorite Songs" list agrees with the heart this app drew.
-    async fn set_rating(&self, id: &str, value: Option<i64>) -> Result<(), MkError> {
+    /// Record or clear the like/dislike rating for a catalog resource, so
+    /// Apple Music's Favorites agree with the heart/follow state this app drew.
+    async fn set_rating(&self, kind: &str, id: &str, value: Option<i64>) -> Result<(), MkError> {
         match value {
             Some(value) => {
                 let body = rating_body(value);
                 self.me_send(
                     reqwest::Method::PUT,
-                    &format!("/ratings/songs/{id}"),
+                    &format!("/ratings/{kind}/{id}"),
                     &[],
                     Some(&body),
                 )
@@ -662,7 +723,7 @@ impl MusicKit {
             None => {
                 self.me_write(
                     reqwest::Method::DELETE,
-                    &format!("/ratings/songs/{id}"),
+                    &format!("/ratings/{kind}/{id}"),
                     &[],
                 )
                 .await
@@ -670,16 +731,24 @@ impl MusicKit {
         }
     }
 
-    /// Save catalog uris to the user library — one POST per kind. Songs are
-    /// also rated (value 1) so the account's "Favorite Songs" list shows the
-    /// same heart this app drew; adding to the library alone leaves them out.
+    /// Save catalog uris to the user library — one POST per kind — and sync
+    /// Apple Music's favorite rating (`value: 1`). Artists have no `/library`
+    /// add endpoint on Apple Music, so following an artist writes its favorite
+    /// rating directly.
     pub async fn save(&self, uris: &[String]) -> Result<(), MkError> {
         for kind in ["songs", "albums", "artists", "playlists"] {
             let ids: Vec<String> = uris
                 .iter()
                 .filter_map(|u| apple_ref(u).and_then(|r| (r.0 == kind).then(|| r.1.to_string())))
+                .filter(|id| !id.is_empty() && !is_library_id(kind, id))
                 .collect();
             if ids.is_empty() {
+                continue;
+            }
+            if kind == "artists" {
+                for id in &ids {
+                    self.set_rating("artists", id, Some(1)).await?;
+                }
                 continue;
             }
             self.me_write(
@@ -688,39 +757,65 @@ impl MusicKit {
                 &[(format!("ids[{kind}]"), ids.join(","))],
             )
             .await?;
-            // One heart is one rating. A bulk save (a whole playlist or a
-            // multi-row selection) already lands in the library in a single
-            // request, and fanning it out into one rating write per song
-            // would spend the account's request budget for no visible gain:
-            // the library flag alone already draws the heart filled.
-            if kind == "songs"
-                && let [id] = ids.as_slice()
-                && let Err(error) = self.set_rating(id, Some(1)).await
-            {
-                log::warn!("could not rate {id}: {error}");
+            for id in ids.iter().take(BULK_RATING_CAP) {
+                if let Err(error) = self.set_rating(kind, id, Some(1)).await {
+                    log::warn!("could not rate {kind}/{id}: {error}");
+                }
             }
         }
         Ok(())
     }
 
-    /// Remove catalog uris — DELETE accepts library ids (`i.*`) only, so
-    /// each uri first resolves its library copy via the catalog
-    /// relationship; absent copies are already unsaved (noop).
+    /// Remove catalog uris — DELETE accepts library ids (`i.*`, `l.*`, `p.*`)
+    /// only, so each catalog uri first resolves its library copy via the
+    /// catalog relationship; absent copies (404) are already unsaved (noop).
     ///
-    /// The rating is cleared first and independently: a song loved from the
-    /// Apple Music app has no library copy at all, so clearing only the
-    /// library membership would leave the heart on after the next read.
+    /// The favorite rating is cleared first and independently: a song loved
+    /// from the Apple Music app has no library copy at all, so clearing only
+    /// library membership would leave the heart on (or fail with 404).
     pub async fn unsave(&self, uris: &[String]) -> Result<(), MkError> {
         for uri in uris {
             let Some((kind, id)) = apple_ref(uri) else {
                 continue;
             };
-            if kind == "songs"
-                && let Err(error) = self.set_rating(id, None).await
-            {
-                log::warn!("could not clear the rating for {id}: {error}");
+            if id.is_empty() {
+                continue;
             }
-            let v = self.get(&format!("/{kind}/{id}/library"), &[]).await?;
+            if kind == "artists" {
+                if !is_library_id(kind, id) {
+                    match self.set_rating("artists", id, None).await {
+                        Ok(()) => {}
+                        Err(e) if e.is_status(404) => {}
+                        Err(e) => return Err(e),
+                    }
+                }
+                continue;
+            }
+            if is_library_id(kind, id) {
+                match self
+                    .me_write(
+                        reqwest::Method::DELETE,
+                        &format!("/library/{kind}/{id}"),
+                        &[],
+                    )
+                    .await
+                {
+                    Ok(()) => {}
+                    Err(e) if e.is_status(404) => {}
+                    Err(e) => return Err(e),
+                }
+                continue;
+            }
+            if let Err(error) = self.set_rating(kind, id, None).await
+                && !error.is_status(404)
+            {
+                log::warn!("could not clear the rating for {kind}/{id}: {error}");
+            }
+            let v = match self.get(&format!("/{kind}/{id}/library"), &[]).await {
+                Ok(v) => v,
+                Err(e) if e.is_status(404) => continue,
+                Err(e) => return Err(e),
+            };
             let Some(lib) = v["data"]
                 .as_array()
                 .and_then(|a| a.first())
@@ -850,7 +945,9 @@ impl MusicKit {
                 Some(&body),
             )
             .await?;
-        Ok(playlist(&v["data"][0]))
+        let mut created = playlist(&v["data"][0]);
+        created.can_edit = Some(true);
+        Ok(created)
     }
 
     /// Add catalog songs to a library playlist — POST {id}/tracks with
@@ -876,23 +973,85 @@ impl MusicKit {
         .map(|_| ())
     }
 
+    /// Pages of a library playlist's track objects, bounded so a huge playlist
+    /// cannot spin forever during duplicate checks or removals.
+    async fn library_playlist_tracks(&self, playlist_id: &str) -> Result<Vec<Value>, MkError> {
+        const PAGE: u32 = 100;
+        const MAX_PAGES: u32 = 10;
+        let mut out = Vec::new();
+        for page in 0..MAX_PAGES {
+            let off = (page * PAGE).to_string();
+            let v = self
+                .me_get(
+                    &format!("/library/playlists/{playlist_id}/tracks"),
+                    &[("limit", "100"), ("offset", off.as_str())],
+                )
+                .await?;
+            let Some(data) = v["data"].as_array() else {
+                break;
+            };
+            if data.is_empty() {
+                break;
+            }
+            out.extend(data.iter().cloned());
+            if v["next"].as_str().is_none() {
+                break;
+            }
+        }
+        Ok(out)
+    }
+
     /// Remove songs from a library playlist. The endpoint is the playlist
     /// itself (not /tracks): DELETE {pid}?ids[library-songs]={i.*}&mode=all
     /// (verified 204 — the shape took live probing to find). Track uris hold
-    /// catalog ids; each must resolve to its library-song i.* id first.
+    /// catalog ids; resolve their library-song i.* ids from the playlist's
+    /// own tracks first so songs not saved to the main library still remove.
     pub async fn playlist_remove(&self, playlist_id: &str, uris: &[String]) -> Result<(), MkError> {
+        let wanted: Vec<&str> = uris
+            .iter()
+            .filter_map(|u| match apple_ref(u) {
+                Some(("songs", id)) => Some(id),
+                _ => None,
+            })
+            .collect();
+        if wanted.is_empty() {
+            return Ok(());
+        }
         let mut lib_ids = Vec::new();
-        for uri in uris {
-            let Some(("songs", id)) = apple_ref(uri) else {
+        let mut matched: std::collections::HashSet<String> = std::collections::HashSet::new();
+        if let Ok(tracks) = self.library_playlist_tracks(playlist_id).await {
+            for t in &tracks {
+                if let Some((lib_id, hit)) = playlist_track_library_id(t, &wanted) {
+                    if !lib_ids.iter().any(|existing| existing == lib_id) {
+                        lib_ids.push(lib_id.to_string());
+                    }
+                    matched.insert(hit.to_string());
+                }
+            }
+        }
+        for id in wanted {
+            if matched.contains(id) {
                 continue;
-            };
-            let v = self.get(&format!("/songs/{id}/library"), &[]).await?;
-            if let Some(lib) = v["data"]
-                .as_array()
-                .and_then(|a| a.first())
-                .and_then(|d| d["id"].as_str())
-            {
-                lib_ids.push(lib.to_string());
+            }
+            if id.starts_with("i.") {
+                if !lib_ids.iter().any(|existing| existing == id) {
+                    lib_ids.push(id.to_string());
+                }
+                continue;
+            }
+            match self.get(&format!("/songs/{id}/library"), &[]).await {
+                Ok(v) => {
+                    if let Some(lib) = v["data"]
+                        .as_array()
+                        .and_then(|a| a.first())
+                        .and_then(|d| d["id"].as_str())
+                        && !lib_ids.iter().any(|existing| existing == lib)
+                    {
+                        lib_ids.push(lib.to_string());
+                    }
+                }
+                Err(e) if e.is_status(404) => {}
+                Err(e) => return Err(e),
             }
         }
         if lib_ids.is_empty() {
@@ -910,31 +1069,15 @@ impl MusicKit {
     }
 
     /// Songs already in the playlist, for the duplicate-check dialog.
-    /// Compares catalog ids (playlist track entries carry playParams.catalogId).
+    /// Compares catalog ids (playlist track entries carry playParams.catalogId
+    /// and reportingId).
     pub async fn playlist_duplicates(
         &self,
         playlist_id: &str,
         uris: &[String],
     ) -> Result<Vec<String>, MkError> {
-        let v = self
-            .me_get(
-                &format!("/library/playlists/{playlist_id}/tracks"),
-                &[("limit", "100")],
-            )
-            .await?;
-        let have: std::collections::HashSet<String> = v["data"]
-            .as_array()
-            .map(|d| {
-                d.iter()
-                    .filter_map(|t| {
-                        t["attributes"]["playParams"]["catalogId"]
-                            .as_str()
-                            .or_else(|| t["id"].as_str())
-                            .map(str::to_string)
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
+        let tracks = self.library_playlist_tracks(playlist_id).await?;
+        let have = playlist_track_ids(&tracks);
         Ok(uris
             .iter()
             .filter(|u| {
@@ -1221,19 +1364,104 @@ fn genres(attrs: &Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
+fn playlist_track_ids(tracks: &[Value]) -> std::collections::HashSet<String> {
+    let mut have = std::collections::HashSet::new();
+    for t in tracks {
+        let pp = &t["attributes"]["playParams"];
+        for id in [
+            pp["reportingId"].as_str(),
+            pp["catalogId"].as_str(),
+            t["id"].as_str(),
+        ]
+        .into_iter()
+        .flatten()
+        .filter(|id| !id.is_empty())
+        {
+            have.insert(id.to_string());
+        }
+    }
+    have
+}
+
+fn playlist_track_library_id<'a>(
+    track: &'a Value,
+    wanted: &[&'a str],
+) -> Option<(&'a str, &'a str)> {
+    let lib_id = track["id"].as_str().filter(|id| !id.is_empty())?;
+    let pp = &track["attributes"]["playParams"];
+    let candidates = [
+        Some(lib_id),
+        pp["reportingId"].as_str().filter(|id| !id.is_empty()),
+        pp["catalogId"].as_str().filter(|id| !id.is_empty()),
+    ];
+    for target in wanted {
+        if candidates.contains(&Some(*target)) {
+            return Some((lib_id, *target));
+        }
+    }
+    None
+}
+
 fn artist_refs(d: &Value) -> Vec<ArtistRef> {
     let attrs = &d["attributes"];
-    let name = str_of(attrs, "artistName");
-    let rel_id = d["relationships"]["artists"]["data"][0]["id"]
-        .as_str()
-        .map(str::to_string);
-    if name.is_empty() && rel_id.is_none() {
+    let fallback_name = str_of(attrs, "artistName");
+    let rels = d["relationships"]["artists"]["data"]
+        .as_array()
+        .filter(|a| !a.is_empty())
+        .or_else(|| {
+            library_catalog(d)
+                .and_then(|cat| cat["relationships"]["artists"]["data"].as_array())
+                .filter(|a| !a.is_empty())
+        });
+    if let Some(rels) = rels {
+        if rels.len() > 1 {
+            let named: Vec<ArtistRef> = rels
+                .iter()
+                .filter_map(|rel| {
+                    let id = rel["id"].as_str().filter(|s| !s.is_empty())?;
+                    let name = rel["attributes"]["name"]
+                        .as_str()
+                        .filter(|s| !s.is_empty())?;
+                    Some(ArtistRef {
+                        id: Some(id.to_string()),
+                        name: name.to_string(),
+                        uri: Some(format!("melba:artist:{id}")),
+                    })
+                })
+                .collect();
+            if !named.is_empty() {
+                return named;
+            }
+        }
+        let first = &rels[0];
+        let rel_id = first["id"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let rel_name = first["attributes"]["name"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let name = if fallback_name.is_empty() {
+            rel_name.unwrap_or_default()
+        } else {
+            fallback_name.clone()
+        };
+        if !name.is_empty() || rel_id.is_some() {
+            return vec![ArtistRef {
+                id: rel_id.clone(),
+                name,
+                uri: rel_id.map(|id| format!("melba:artist:{id}")),
+            }];
+        }
+    }
+    if fallback_name.is_empty() {
         return Vec::new();
     }
     vec![ArtistRef {
-        id: rel_id.clone(),
-        name,
-        uri: rel_id.map(|id| format!("melba:artist:{id}")),
+        id: None,
+        name: fallback_name,
+        uri: None,
     }]
 }
 
@@ -1261,8 +1489,25 @@ pub fn song(d: &Value) -> Track {
             id: Some(cid.to_string()),
             uri: format!("melba:track:{cid}"),
         });
-    let album_rel = &d["relationships"]["albums"]["data"][0];
+    let album_rel = {
+        let direct = &d["relationships"]["albums"]["data"][0];
+        if direct["id"].as_str().is_some_and(|s| !s.is_empty()) {
+            direct
+        } else if let Some(cat) = library_catalog(d) {
+            &cat["relationships"]["albums"]["data"][0]
+        } else {
+            direct
+        }
+    };
     let album_id = str_of(album_rel, "id");
+    let album_name = {
+        let from_song = str_of(attrs, "albumName");
+        if from_song.is_empty() {
+            str_of(&album_rel["attributes"], "name")
+        } else {
+            from_song
+        }
+    };
     // Prefer relationship artwork when supplied; otherwise the song's
     // attributes supply the album cover.
     let album_images = {
@@ -1286,7 +1531,7 @@ pub fn song(d: &Value) -> Track {
         } else {
             Some(Album {
                 id: album_id.clone(),
-                name: str_of(attrs, "albumName"),
+                name: album_name,
                 uri: format!("melba:album:{album_id}"),
                 images: album_images,
                 ..Album::default()
@@ -1433,6 +1678,13 @@ pub fn playlist(d: &Value) -> Playlist {
     let attrs = &d["attributes"];
     let id = str_of(d, "id");
     let curator = str_of(attrs, "curatorName");
+    let is_catalog = d["type"].as_str() == Some("playlists");
+    let can_edit = attrs["canEdit"]
+        .as_bool()
+        .or_else(|| is_catalog.then_some(false));
+    let public = attrs["isPublic"]
+        .as_bool()
+        .or_else(|| is_catalog.then_some(true));
     Playlist {
         id: id.clone(),
         name: str_of(attrs, "name"),
@@ -1446,7 +1698,8 @@ pub fn playlist(d: &Value) -> Playlist {
             display_name: Some(curator).filter(|s| !s.is_empty()),
             uri: None,
         },
-        public: Some(true),
+        public,
+        can_edit,
         tracks: Some(TrackCount {
             total: u32_of(attrs, "trackCount"),
         }),
@@ -1658,6 +1911,133 @@ mod tests {
         assert_eq!(p.tracks.unwrap().total, 42);
         assert_eq!(p.owner.display_name.as_deref(), Some("Apple Music Anime"));
         assert_eq!(p.description.as_deref(), Some("Best of anime."));
+    }
+
+    #[test]
+    fn playlist_reads_can_edit_and_public_flags() {
+        let own = playlist(&json!({
+            "id": "p.own1",
+            "type": "library-playlists",
+            "attributes": { "name": "My Mix", "canEdit": true, "isPublic": false }
+        }));
+        assert_eq!(own.can_edit, Some(true));
+        assert_eq!(own.public, Some(false));
+        assert!(own.owned_by("any-user"));
+
+        let followed = playlist(&json!({
+            "id": "p.ed1",
+            "type": "library-playlists",
+            "attributes": { "name": "Chill", "canEdit": false, "hasCatalog": true }
+        }));
+        assert_eq!(followed.can_edit, Some(false));
+        assert!(!followed.owned_by("any-user"));
+
+        let catalog = playlist(&json!({
+            "id": "pl.u-123",
+            "type": "playlists",
+            "attributes": { "name": "2010s Anime", "curatorName": "Apple Music" }
+        }));
+        assert_eq!(catalog.can_edit, Some(false));
+        assert_eq!(catalog.public, Some(true));
+        assert!(!catalog.owned_by("any-user"));
+    }
+
+    #[test]
+    fn song_maps_multiple_artists_and_catalog_relationships() {
+        let multi = song(&json!({
+            "id": "100",
+            "type": "songs",
+            "attributes": { "name": "Duet", "artistName": "A & B", "albumName": "Album" },
+            "relationships": {
+                "artists": { "data": [
+                    { "id": "1", "attributes": { "name": "A" } },
+                    { "id": "2", "attributes": { "name": "B" } }
+                ]},
+                "albums": { "data": [{ "id": "99", "attributes": { "name": "Album" } }] }
+            }
+        }));
+        assert_eq!(multi.artists.len(), 2);
+        assert_eq!(multi.artists[0].id.as_deref(), Some("1"));
+        assert_eq!(multi.artists[0].name, "A");
+        assert_eq!(multi.artists[1].id.as_deref(), Some("2"));
+        assert_eq!(multi.artists[1].name, "B");
+        assert_eq!(multi.album.as_ref().unwrap().id, "99");
+
+        let lib = song(&json!({
+            "id": "i.lib1",
+            "type": "library-songs",
+            "attributes": {
+                "name": "Track",
+                "artistName": "kotoha",
+                "albumName": "Single",
+                "playParams": { "catalogId": "555" }
+            },
+            "relationships": {
+                "catalog": { "data": [{
+                    "id": "555",
+                    "relationships": {
+                        "artists": { "data": [{ "id": "77", "attributes": { "name": "kotoha" } }] },
+                        "albums": { "data": [{ "id": "88", "attributes": { "name": "Single" } }] }
+                    }
+                }]}
+            }
+        }));
+        assert_eq!(lib.artists[0].id.as_deref(), Some("77"));
+        assert_eq!(lib.album.as_ref().unwrap().id, "88");
+    }
+
+    #[test]
+    fn playlist_track_helpers_match_catalog_reporting_and_library_ids() {
+        let tracks = vec![json!({
+            "id": "i.abc",
+            "attributes": {
+                "playParams": { "catalogId": "111", "reportingId": "222" }
+            }
+        })];
+        let ids = super::playlist_track_ids(&tracks);
+        assert!(ids.contains("i.abc"));
+        assert!(ids.contains("111"));
+        assert!(ids.contains("222"));
+        assert_eq!(
+            super::playlist_track_library_id(&tracks[0], &["222"]),
+            Some(("i.abc", "222"))
+        );
+        assert_eq!(
+            super::playlist_track_library_id(&tracks[0], &["111"]),
+            Some(("i.abc", "111"))
+        );
+        assert_eq!(super::playlist_track_library_id(&tracks[0], &["999"]), None);
+    }
+
+    #[test]
+    fn favorites_candidates_skip_editable_and_editorial_playlists() {
+        let fav_shared = json!({
+            "id": "p.fav1",
+            "attributes": { "name": "お気に入りの曲", "canEdit": false, "hasCatalog": true }
+        });
+        let fav_private = json!({
+            "id": "p.fav2",
+            "attributes": { "name": "Favorite Songs", "canEdit": false, "hasCatalog": false }
+        });
+        let editorial = json!({
+            "id": "p.ed1",
+            "attributes": { "name": "Chill", "canEdit": false, "hasCatalog": true, "curatorName": "Apple Music" }
+        });
+        let own = json!({
+            "id": "p.own1",
+            "attributes": { "name": "My Mix", "canEdit": true }
+        });
+        assert!(super::is_favorites_candidate(&fav_shared));
+        assert!(super::is_favorites_candidate(&fav_private));
+        assert!(!super::is_favorites_candidate(&editorial));
+        assert!(!super::is_favorites_candidate(&own));
+
+        assert!(super::is_library_id("songs", "i.abc"));
+        assert!(super::is_library_id("albums", "l.abc"));
+        assert!(super::is_library_id("artists", "r.abc"));
+        assert!(super::is_library_id("playlists", "p.abc"));
+        assert!(!super::is_library_id("songs", "1588049004"));
+        assert!(!super::is_library_id("playlists", "pl.u-123"));
     }
 }
 
