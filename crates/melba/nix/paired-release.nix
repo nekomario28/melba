@@ -1,13 +1,13 @@
 { stdenv, fetchurl, autoPatchelfHook, makeWrapper, lib, alsa-lib, dbus, webkitgtk_4_1, gtk3, libxkbcommon, wayland, libGL, libpulseaudio, libX11, libXcursor, libXi, libXrandr }:
 let
-  version = "0.4.3";
+  version = "0.4.4";
   aarch64 = stdenv.hostPlatform.isAarch64;
   target = if aarch64 then "aarch64-unknown-linux-gnu" else "x86_64-unknown-linux-gnu";
   folder = "melba-v${version}-${target}";
   hash = if aarch64 then
-    "sha256-CAHo5lMOV5Cw2LPPQ/5V+eFebr7LoKu2xKfDKccX3AM="
+    "sha256-A+NEMY0H0PrZv1zFYY9j+jphb+YbzjRuDmzZnZ3o8b0="
   else
-    "sha256-G1ecT7D6PBlefJ8iI89vtimkWCc7lL7P23rERIrgs/A=";
+    "sha256-VAVXu2rgZzcSoQEVsV/qksYXHTObYkT4wa/RYxGFRxM=";
   runtimeLibraries = [
     alsa-lib dbus webkitgtk_4_1 gtk3 libxkbcommon wayland libGL libpulseaudio
     libX11 libXcursor libXi libXrandr stdenv.cc.cc.lib
