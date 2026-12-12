@@ -2,15 +2,15 @@
 │[Playing]                         │                  Aurora Lines                  │ ───────────●──────────────── 42% │
 │1:13 / 3:30                       │            Cassia - Northern Fields            │                              [zx]│
 ├──────────────────────────────────┴────────────────────────────────────────────────┴──────────────────────────────────┤
-│                        Home         Queue       Artists      Albums      Playlists     Search                        │
+│                        Queue       Artists      Albums      Playlists     Search        Home                         │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
 ╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
 │ D Liked Songs         ▲ S 01 Cassia - Aurora Lines                ▲ --- [Info]                                       │
-│ D Made for you        █ S 02 Cassia - Meadow Static               █ Title: Aurora Lines                              │
-│ D Recently played     █ S 03 The Quiet Meridian - Copper Veins    █ Artist: Cassia                                   │
-│ D Your top songs      █                                           █ Album: Northern Fields                           │
-│ D Your top artists    █                                           █ Duration: 8:30                                   │
-│ D Recommended for you █                                           █ Added: 2024-05-05 05:05:05 UTC                   │
+│ D Recently played     █ S 02 Cassia - Meadow Static               █ Title: Aurora Lines                              │
+│ D Made for you        █ S 03 The Quiet Meridian - Copper Veins    █ Artist: Cassia                                   │
+│ D Your top artists    █                                           █ Album: Northern Fields                           │
+│                       █                                           █ Duration: 8:30                                   │
+│                       █                                           █ Added: 2024-05-05 05:05:05 UTC                   │
 │                       █                                           █                                                  │
 │                       █                                           █ --- [Tags]                                       │
 │                       █                                           █ track: 01                                        │

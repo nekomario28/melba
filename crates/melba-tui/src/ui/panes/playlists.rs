@@ -45,13 +45,6 @@ const FETCH_DATA: &str = "fetch_data";
 const PLAYLIST_INFO: &str = "preview";
 
 fn playlist_dir(playlist: &crate::model::PlaylistSummary) -> DirOrSong {
-    let display = if playlist.can_edit {
-        playlist.name.clone()
-    } else if let Some(curator) = playlist.curator.as_deref() {
-        format!("{} [RO · {curator}]", playlist.name)
-    } else {
-        format!("{} [RO]", playlist.name)
-    };
     let mut metadata = HashMap::from([
         ("playlist_id".to_owned(), playlist.id.clone()),
         (
@@ -64,7 +57,7 @@ fn playlist_dir(playlist: &crate::model::PlaylistSummary) -> DirOrSong {
     }
     DirOrSong::Dir {
         name: playlist.id.clone(),
-        display_name: Some(display),
+        display_name: Some(playlist.name.clone()),
         full_path: String::new(),
         last_modified: chrono::DateTime::from_timestamp(0, 0).unwrap_or_default(),
         playlist: true,

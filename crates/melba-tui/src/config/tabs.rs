@@ -900,26 +900,6 @@ impl Default for TabsFile {
     fn default() -> Self {
         Self(vec![
             TabFile {
-                name: "Home".to_string(),
-                border_type: BorderTypeFile::None,
-                pane: PaneOrSplitFile::Split {
-                    borders: BordersFile::NONE,
-                    direction: DirectionFile::Vertical,
-                    panes: vec![SubPaneFile {
-                        size: "100%".to_string(),
-                        background_color: None,
-                        borders: BordersFile::ALL,
-                        border_style: None,
-                        border_active_style: None,
-                        border_title: Vec::new(),
-                        border_title_position: BorderTitlePosition::Top,
-                        border_title_alignment: Alignment::Left,
-                        border_symbols: BorderSymbolsFile::Rounded,
-                        pane: PaneOrSplitFile::Pane(PaneTypeFile::Home),
-                    }],
-                },
-            },
-            TabFile {
                 name: "Queue".to_string(),
                 border_type: BorderTypeFile::None,
                 pane: PaneOrSplitFile::Split {
@@ -1101,28 +1081,6 @@ impl Default for TabsFile {
                     ],
                 },
             },
-            #[cfg(debug_assertions)]
-            #[cfg(not(test))]
-            TabFile {
-                name: "Logs".to_string(),
-                border_type: BorderTypeFile::None,
-                pane: PaneOrSplitFile::Split {
-                    borders: BordersFile::NONE,
-                    direction: DirectionFile::Vertical,
-                    panes: vec![SubPaneFile {
-                        size: "100%".to_string(),
-                        background_color: None,
-                        borders: BordersFile::ALL,
-                        border_style: None,
-                        border_active_style: None,
-                        border_title: Vec::new(),
-                        border_title_position: BorderTitlePosition::Top,
-                        border_title_alignment: Alignment::Left,
-                        border_symbols: BorderSymbolsFile::Rounded,
-                        pane: PaneOrSplitFile::Pane(PaneTypeFile::Logs),
-                    }],
-                },
-            },
             TabFile {
                 name: "Artists".to_string(),
                 border_type: BorderTypeFile::None,
@@ -1200,6 +1158,26 @@ impl Default for TabsFile {
                         border_title_alignment: Alignment::Left,
                         border_symbols: BorderSymbolsFile::Rounded,
                         pane: PaneOrSplitFile::Pane(PaneTypeFile::Search),
+                    }],
+                },
+            },
+            TabFile {
+                name: "Home".to_string(),
+                border_type: BorderTypeFile::None,
+                pane: PaneOrSplitFile::Split {
+                    borders: BordersFile::NONE,
+                    direction: DirectionFile::Vertical,
+                    panes: vec![SubPaneFile {
+                        size: "100%".to_string(),
+                        background_color: None,
+                        borders: BordersFile::ALL,
+                        border_style: None,
+                        border_active_style: None,
+                        border_title: Vec::new(),
+                        border_title_position: BorderTitlePosition::Top,
+                        border_title_alignment: Alignment::Left,
+                        border_symbols: BorderSymbolsFile::Rounded,
+                        pane: PaneOrSplitFile::Pane(PaneTypeFile::Home),
                     }],
                 },
             },

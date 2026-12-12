@@ -261,11 +261,11 @@ fn default_surface_has_no_removed_features() {
         );
     }
 
-    // Tab order per the matrix.
+    // Tab order matches upstream rmpc (Queue first) with Home as tab 6.
     let names: Vec<&str> = config.tabs.names.iter().map(|n| n.0.as_str()).collect();
     assert_eq!(
         names,
-        ["Home", "Queue", "Artists", "Albums", "Playlists", "Search"]
+        ["Queue", "Artists", "Albums", "Playlists", "Search", "Home"]
     );
 }
 

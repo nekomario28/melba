@@ -29,14 +29,13 @@ use crate::{
 const FETCH_SONGS: &str = "home_fetch_songs";
 const FETCH_LIST: &str = "home_fetch_list";
 
-/// The GUI home sections, in `home.rs` order and with its English names.
+/// Concise Apple Music sections suited to a terminal browser (no duplicate
+/// history or single-playlist recommendation dump).
 const SECTIONS: &[(&str, &str)] = &[
     ("liked", "Liked Songs"),
-    ("mfy", "Made for you"),
     ("recent", "Recently played"),
-    ("topsongs", "Your top songs"),
+    ("mfy", "Made for you"),
     ("topartists", "Your top artists"),
-    ("reco", "Recommended for you"),
 ];
 
 /// Number of entries fetched for "Recently played".
@@ -115,13 +114,9 @@ impl HomePane {
     }
 
     fn album_dir(album: &AlbumSummary) -> DirOrSong {
-        let base = match album.year {
+        let display = match album.year {
             Some(year) => format!("{} ({year})", album.name),
             None => album.name.clone(),
-        };
-        let display = match album.release_kind.as_deref() {
-            Some(kind) => format!("{base} [{kind}]"),
-            None => base,
         };
         DirOrSong::name_display_name_with_metadata(
             album.id.clone(),

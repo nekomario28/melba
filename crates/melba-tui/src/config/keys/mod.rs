@@ -96,6 +96,7 @@ impl Default for KeyConfigFile {
             (s().char('3'),                       G::SwitchToTab("Albums".to_string())),
             (s().char('4'),                       G::SwitchToTab("Playlists".to_string())),
             (s().char('5'),                       G::SwitchToTab("Search".to_string())),
+            (s().char('6'),                       G::SwitchToTab("Home".to_string())),
         ]);
 
         let navigation = HashMap::from([
@@ -141,7 +142,6 @@ impl Default for KeyConfigFile {
             (s().char('a'),                       C::Add),
             (s().char('A'),                       C::AddAll),
             (s().char('D'),                       C::Delete),
-            (s().char('r').ctrl(),                C::Rename),
             (s().char('i'),                       C::FocusInput),
             (s().char('o').char('i'),             C::ShowInfo),
             (s().char('x').ctrl(),                C::ContextMenu {}),

@@ -137,11 +137,9 @@ fn home_sections_and_drill() {
         item_names(&pane.stack().current().items),
         [
             "Liked Songs",
-            "Made for you",
             "Recently played",
-            "Your top songs",
+            "Made for you",
             "Your top artists",
-            "Recommended for you",
         ]
     );
 
@@ -162,9 +160,11 @@ fn home_made_for_you_and_top_artists() {
     pane.before_show(&ctx).unwrap();
     pump(&app_rx, &mut pane, &ctx);
 
-    // "Made for you" (index 1) -> two invented playlists -> their songs.
-    let mut down: ActionEvent = Arc::new(vec![CommonAction::Down.into()]).into();
-    pane.handle_action(&mut down, &mut ctx).unwrap();
+    // "Made for you" (index 2) -> two invented playlists -> their songs.
+    for _ in 0..2 {
+        let mut down: ActionEvent = Arc::new(vec![CommonAction::Down.into()]).into();
+        pane.handle_action(&mut down, &mut ctx).unwrap();
+    }
     pump(&app_rx, &mut pane, &ctx);
     pane.open(false, &ctx).unwrap();
     pane.fetch_data_internal(&ctx).unwrap();
@@ -271,9 +271,6 @@ fn search_catalog_artist_shows_groups() {
             "Choir Static",
             "Albums",
             "Static Choir -- Noise Garden (2025)",
-            "Similar artists",
-            "Cassia Vale",
-            "The Quiet Array",
         ]
     );
 

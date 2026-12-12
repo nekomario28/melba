@@ -1063,20 +1063,13 @@ impl Pane for SearchPane {
             (
                 DRILL,
                 QueryResult::ArtistPage {
-                    top_songs,
-                    albums,
-                    similar_artists,
-                    ..
+                    top_songs, albums, ..
                 },
             ) => {
                 let mut items = vec![SearchItem::Section("Top songs".to_owned())];
                 items.extend(top_songs.into_iter().map(SearchItem::Song));
                 items.push(SearchItem::Section("Albums".to_owned()));
                 items.extend(albums.into_iter().map(SearchItem::Album));
-                if !similar_artists.is_empty() {
-                    items.push(SearchItem::Section("Similar artists".to_owned()));
-                    items.extend(similar_artists.into_iter().map(SearchItem::Artist));
-                }
                 self.songs_dir = Dir::new(items);
                 ctx.render()?;
             }

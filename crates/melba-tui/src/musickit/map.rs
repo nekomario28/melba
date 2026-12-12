@@ -114,20 +114,6 @@ pub(crate) fn song(d: &Value) -> Song {
     if let Some(traits) = format_audio_traits(&attrs["audioTraits"]) {
         s.metadata.insert("audio_traits".to_owned(), traits.into());
     }
-    if let Some(artist_id) = d["relationships"]["artists"]["data"][0]["id"]
-        .as_str()
-        .filter(|v| !v.is_empty())
-    {
-        s.metadata
-            .insert("artist_id".to_owned(), artist_id.to_owned().into());
-    }
-    if let Some(album_id) = d["relationships"]["albums"]["data"][0]["id"]
-        .as_str()
-        .filter(|v| !v.is_empty())
-    {
-        s.metadata
-            .insert("album_id".to_owned(), album_id.to_owned().into());
-    }
     // Prefer the album relationship's artwork when supplied (mk.rs); the
     // `art_url` key is the same one the melbad queue mapping writes.
     let rel_art = &d["relationships"]["albums"]["data"][0]["attributes"]["artwork"]["url"];

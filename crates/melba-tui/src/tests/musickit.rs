@@ -463,8 +463,9 @@ fn playlist_summary_and_song_map_apple_music_metadata() {
     assert_eq!(mapped.metadata["explicit"].first(), "Explicit");
     assert_eq!(mapped.metadata["genre"].first(), "Electronic");
     assert_eq!(mapped.metadata["disc"].first(), "2");
-    assert_eq!(mapped.metadata["artist_id"].first(), "ar99");
-    assert_eq!(mapped.metadata["album_id"].first(), "al88");
+    // Raw internal catalog ids stay out of the human-facing Tags preview.
+    assert!(!mapped.metadata.contains_key("artist_id"));
+    assert!(!mapped.metadata.contains_key("album_id"));
 
     let ro = map::playlist_summary(&json!({
         "id": "p.ro1",
