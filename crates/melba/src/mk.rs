@@ -850,7 +850,9 @@ impl MusicKit {
                 Some(&body),
             )
             .await?;
-        Ok(playlist(&v["data"][0]))
+        let mut created = playlist(&v["data"][0]);
+        created.can_edit = Some(true);
+        Ok(created)
     }
 
     /// Add catalog songs to a library playlist — POST {id}/tracks with
@@ -876,23 +878,85 @@ impl MusicKit {
         .map(|_| ())
     }
 
+    /// Pages of a library playlist's track objects, bounded so a huge playlist
+    /// cannot spin forever during duplicate checks or removals.
+    async fn library_playlist_tracks(&self, playlist_id: &str) -> Result<Vec<Value>, MkError> {
+        const PAGE: u32 = 100;
+        const MAX_PAGES: u32 = 10;
+        let mut out = Vec::new();
+        for page in 0..MAX_PAGES {
+            let off = (page * PAGE).to_string();
+            let v = self
+                .me_get(
+                    &format!("/library/playlists/{playlist_id}/tracks"),
+                    &[("limit", "100"), ("offset", off.as_str())],
+                )
+                .await?;
+            let Some(data) = v["data"].as_array() else {
+                break;
+            };
+            if data.is_empty() {
+                break;
+            }
+            out.extend(data.iter().cloned());
+            if v["next"].as_str().is_none() {
+                break;
+            }
+        }
+        Ok(out)
+    }
+
     /// Remove songs from a library playlist. The endpoint is the playlist
     /// itself (not /tracks): DELETE {pid}?ids[library-songs]={i.*}&mode=all
     /// (verified 204 — the shape took live probing to find). Track uris hold
-    /// catalog ids; each must resolve to its library-song i.* id first.
+    /// catalog ids; resolve their library-song i.* ids from the playlist's
+    /// own tracks first so songs not saved to the main library still remove.
     pub async fn playlist_remove(&self, playlist_id: &str, uris: &[String]) -> Result<(), MkError> {
+        let wanted: Vec<&str> = uris
+            .iter()
+            .filter_map(|u| match apple_ref(u) {
+                Some(("songs", id)) => Some(id),
+                _ => None,
+            })
+            .collect();
+        if wanted.is_empty() {
+            return Ok(());
+        }
         let mut lib_ids = Vec::new();
-        for uri in uris {
-            let Some(("songs", id)) = apple_ref(uri) else {
+        let mut matched: std::collections::HashSet<String> = std::collections::HashSet::new();
+        if let Ok(tracks) = self.library_playlist_tracks(playlist_id).await {
+            for t in &tracks {
+                if let Some((lib_id, hit)) = playlist_track_library_id(t, &wanted) {
+                    if !lib_ids.iter().any(|existing| existing == lib_id) {
+                        lib_ids.push(lib_id.to_string());
+                    }
+                    matched.insert(hit.to_string());
+                }
+            }
+        }
+        for id in wanted {
+            if matched.contains(id) {
                 continue;
-            };
-            let v = self.get(&format!("/songs/{id}/library"), &[]).await?;
-            if let Some(lib) = v["data"]
-                .as_array()
-                .and_then(|a| a.first())
-                .and_then(|d| d["id"].as_str())
-            {
-                lib_ids.push(lib.to_string());
+            }
+            if id.starts_with("i.") {
+                if !lib_ids.iter().any(|existing| existing == id) {
+                    lib_ids.push(id.to_string());
+                }
+                continue;
+            }
+            match self.get(&format!("/songs/{id}/library"), &[]).await {
+                Ok(v) => {
+                    if let Some(lib) = v["data"]
+                        .as_array()
+                        .and_then(|a| a.first())
+                        .and_then(|d| d["id"].as_str())
+                        && !lib_ids.iter().any(|existing| existing == lib)
+                    {
+                        lib_ids.push(lib.to_string());
+                    }
+                }
+                Err(e) if e.is_status(404) => {}
+                Err(e) => return Err(e),
             }
         }
         if lib_ids.is_empty() {
@@ -910,31 +974,15 @@ impl MusicKit {
     }
 
     /// Songs already in the playlist, for the duplicate-check dialog.
-    /// Compares catalog ids (playlist track entries carry playParams.catalogId).
+    /// Compares catalog ids (playlist track entries carry playParams.catalogId
+    /// and reportingId).
     pub async fn playlist_duplicates(
         &self,
         playlist_id: &str,
         uris: &[String],
     ) -> Result<Vec<String>, MkError> {
-        let v = self
-            .me_get(
-                &format!("/library/playlists/{playlist_id}/tracks"),
-                &[("limit", "100")],
-            )
-            .await?;
-        let have: std::collections::HashSet<String> = v["data"]
-            .as_array()
-            .map(|d| {
-                d.iter()
-                    .filter_map(|t| {
-                        t["attributes"]["playParams"]["catalogId"]
-                            .as_str()
-                            .or_else(|| t["id"].as_str())
-                            .map(str::to_string)
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
+        let tracks = self.library_playlist_tracks(playlist_id).await?;
+        let have = playlist_track_ids(&tracks);
         Ok(uris
             .iter()
             .filter(|u| {
@@ -1221,19 +1269,104 @@ fn genres(attrs: &Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
+fn playlist_track_ids(tracks: &[Value]) -> std::collections::HashSet<String> {
+    let mut have = std::collections::HashSet::new();
+    for t in tracks {
+        let pp = &t["attributes"]["playParams"];
+        for id in [
+            pp["reportingId"].as_str(),
+            pp["catalogId"].as_str(),
+            t["id"].as_str(),
+        ]
+        .into_iter()
+        .flatten()
+        .filter(|id| !id.is_empty())
+        {
+            have.insert(id.to_string());
+        }
+    }
+    have
+}
+
+fn playlist_track_library_id<'a>(
+    track: &'a Value,
+    wanted: &[&'a str],
+) -> Option<(&'a str, &'a str)> {
+    let lib_id = track["id"].as_str().filter(|id| !id.is_empty())?;
+    let pp = &track["attributes"]["playParams"];
+    let candidates = [
+        Some(lib_id),
+        pp["reportingId"].as_str().filter(|id| !id.is_empty()),
+        pp["catalogId"].as_str().filter(|id| !id.is_empty()),
+    ];
+    for target in wanted {
+        if candidates.contains(&Some(*target)) {
+            return Some((lib_id, *target));
+        }
+    }
+    None
+}
+
 fn artist_refs(d: &Value) -> Vec<ArtistRef> {
     let attrs = &d["attributes"];
-    let name = str_of(attrs, "artistName");
-    let rel_id = d["relationships"]["artists"]["data"][0]["id"]
-        .as_str()
-        .map(str::to_string);
-    if name.is_empty() && rel_id.is_none() {
+    let fallback_name = str_of(attrs, "artistName");
+    let rels = d["relationships"]["artists"]["data"]
+        .as_array()
+        .filter(|a| !a.is_empty())
+        .or_else(|| {
+            library_catalog(d)
+                .and_then(|cat| cat["relationships"]["artists"]["data"].as_array())
+                .filter(|a| !a.is_empty())
+        });
+    if let Some(rels) = rels {
+        if rels.len() > 1 {
+            let named: Vec<ArtistRef> = rels
+                .iter()
+                .filter_map(|rel| {
+                    let id = rel["id"].as_str().filter(|s| !s.is_empty())?;
+                    let name = rel["attributes"]["name"]
+                        .as_str()
+                        .filter(|s| !s.is_empty())?;
+                    Some(ArtistRef {
+                        id: Some(id.to_string()),
+                        name: name.to_string(),
+                        uri: Some(format!("melba:artist:{id}")),
+                    })
+                })
+                .collect();
+            if !named.is_empty() {
+                return named;
+            }
+        }
+        let first = &rels[0];
+        let rel_id = first["id"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let rel_name = first["attributes"]["name"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let name = if fallback_name.is_empty() {
+            rel_name.unwrap_or_default()
+        } else {
+            fallback_name.clone()
+        };
+        if !name.is_empty() || rel_id.is_some() {
+            return vec![ArtistRef {
+                id: rel_id.clone(),
+                name,
+                uri: rel_id.map(|id| format!("melba:artist:{id}")),
+            }];
+        }
+    }
+    if fallback_name.is_empty() {
         return Vec::new();
     }
     vec![ArtistRef {
-        id: rel_id.clone(),
-        name,
-        uri: rel_id.map(|id| format!("melba:artist:{id}")),
+        id: None,
+        name: fallback_name,
+        uri: None,
     }]
 }
 
@@ -1261,8 +1394,25 @@ pub fn song(d: &Value) -> Track {
             id: Some(cid.to_string()),
             uri: format!("melba:track:{cid}"),
         });
-    let album_rel = &d["relationships"]["albums"]["data"][0];
+    let album_rel = {
+        let direct = &d["relationships"]["albums"]["data"][0];
+        if direct["id"].as_str().is_some_and(|s| !s.is_empty()) {
+            direct
+        } else if let Some(cat) = library_catalog(d) {
+            &cat["relationships"]["albums"]["data"][0]
+        } else {
+            direct
+        }
+    };
     let album_id = str_of(album_rel, "id");
+    let album_name = {
+        let from_song = str_of(attrs, "albumName");
+        if from_song.is_empty() {
+            str_of(&album_rel["attributes"], "name")
+        } else {
+            from_song
+        }
+    };
     // Prefer relationship artwork when supplied; otherwise the song's
     // attributes supply the album cover.
     let album_images = {
@@ -1286,7 +1436,7 @@ pub fn song(d: &Value) -> Track {
         } else {
             Some(Album {
                 id: album_id.clone(),
-                name: str_of(attrs, "albumName"),
+                name: album_name,
                 uri: format!("melba:album:{album_id}"),
                 images: album_images,
                 ..Album::default()
@@ -1433,6 +1583,13 @@ pub fn playlist(d: &Value) -> Playlist {
     let attrs = &d["attributes"];
     let id = str_of(d, "id");
     let curator = str_of(attrs, "curatorName");
+    let is_catalog = d["type"].as_str() == Some("playlists");
+    let can_edit = attrs["canEdit"]
+        .as_bool()
+        .or_else(|| is_catalog.then_some(false));
+    let public = attrs["isPublic"]
+        .as_bool()
+        .or_else(|| is_catalog.then_some(true));
     Playlist {
         id: id.clone(),
         name: str_of(attrs, "name"),
@@ -1446,7 +1603,8 @@ pub fn playlist(d: &Value) -> Playlist {
             display_name: Some(curator).filter(|s| !s.is_empty()),
             uri: None,
         },
-        public: Some(true),
+        public,
+        can_edit,
         tracks: Some(TrackCount {
             total: u32_of(attrs, "trackCount"),
         }),
@@ -1658,6 +1816,102 @@ mod tests {
         assert_eq!(p.tracks.unwrap().total, 42);
         assert_eq!(p.owner.display_name.as_deref(), Some("Apple Music Anime"));
         assert_eq!(p.description.as_deref(), Some("Best of anime."));
+    }
+
+    #[test]
+    fn playlist_reads_can_edit_and_public_flags() {
+        let own = playlist(&json!({
+            "id": "p.own1",
+            "type": "library-playlists",
+            "attributes": { "name": "My Mix", "canEdit": true, "isPublic": false }
+        }));
+        assert_eq!(own.can_edit, Some(true));
+        assert_eq!(own.public, Some(false));
+        assert!(own.owned_by("any-user"));
+
+        let followed = playlist(&json!({
+            "id": "p.ed1",
+            "type": "library-playlists",
+            "attributes": { "name": "Chill", "canEdit": false, "hasCatalog": true }
+        }));
+        assert_eq!(followed.can_edit, Some(false));
+        assert!(!followed.owned_by("any-user"));
+
+        let catalog = playlist(&json!({
+            "id": "pl.u-123",
+            "type": "playlists",
+            "attributes": { "name": "2010s Anime", "curatorName": "Apple Music" }
+        }));
+        assert_eq!(catalog.can_edit, Some(false));
+        assert_eq!(catalog.public, Some(true));
+        assert!(!catalog.owned_by("any-user"));
+    }
+
+    #[test]
+    fn song_maps_multiple_artists_and_catalog_relationships() {
+        let multi = song(&json!({
+            "id": "100",
+            "type": "songs",
+            "attributes": { "name": "Duet", "artistName": "A & B", "albumName": "Album" },
+            "relationships": {
+                "artists": { "data": [
+                    { "id": "1", "attributes": { "name": "A" } },
+                    { "id": "2", "attributes": { "name": "B" } }
+                ]},
+                "albums": { "data": [{ "id": "99", "attributes": { "name": "Album" } }] }
+            }
+        }));
+        assert_eq!(multi.artists.len(), 2);
+        assert_eq!(multi.artists[0].id.as_deref(), Some("1"));
+        assert_eq!(multi.artists[0].name, "A");
+        assert_eq!(multi.artists[1].id.as_deref(), Some("2"));
+        assert_eq!(multi.artists[1].name, "B");
+        assert_eq!(multi.album.as_ref().unwrap().id, "99");
+
+        let lib = song(&json!({
+            "id": "i.lib1",
+            "type": "library-songs",
+            "attributes": {
+                "name": "Track",
+                "artistName": "kotoha",
+                "albumName": "Single",
+                "playParams": { "catalogId": "555" }
+            },
+            "relationships": {
+                "catalog": { "data": [{
+                    "id": "555",
+                    "relationships": {
+                        "artists": { "data": [{ "id": "77", "attributes": { "name": "kotoha" } }] },
+                        "albums": { "data": [{ "id": "88", "attributes": { "name": "Single" } }] }
+                    }
+                }]}
+            }
+        }));
+        assert_eq!(lib.artists[0].id.as_deref(), Some("77"));
+        assert_eq!(lib.album.as_ref().unwrap().id, "88");
+    }
+
+    #[test]
+    fn playlist_track_helpers_match_catalog_reporting_and_library_ids() {
+        let tracks = vec![json!({
+            "id": "i.abc",
+            "attributes": {
+                "playParams": { "catalogId": "111", "reportingId": "222" }
+            }
+        })];
+        let ids = super::playlist_track_ids(&tracks);
+        assert!(ids.contains("i.abc"));
+        assert!(ids.contains("111"));
+        assert!(ids.contains("222"));
+        assert_eq!(
+            super::playlist_track_library_id(&tracks[0], &["222"]),
+            Some(("i.abc", "222"))
+        );
+        assert_eq!(
+            super::playlist_track_library_id(&tracks[0], &["111"]),
+            Some(("i.abc", "111"))
+        );
+        assert_eq!(super::playlist_track_library_id(&tracks[0], &["999"]), None);
     }
 }
 
