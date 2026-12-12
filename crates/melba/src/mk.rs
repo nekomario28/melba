@@ -11,8 +11,8 @@
 //!   music-user-token  ~/.config/melba/music-user-token  (`melbad auth open`)
 
 use std::sync::Arc;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::{Mutex, OnceLock, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
@@ -194,8 +194,44 @@ fn rating_body(value: i64) -> serde_json::Value {
 
 const TOKEN_PAGE: &str = "https://music.apple.com/us";
 
+static ACCOUNT_STOREFRONT: OnceLock<RwLock<Option<String>>> = OnceLock::new();
+
+fn account_storefront_slot() -> &'static RwLock<Option<String>> {
+    ACCOUNT_STOREFRONT.get_or_init(|| RwLock::new(None))
+}
+
+fn normalize_storefront(raw: &str) -> Option<String> {
+    let trimmed = raw.trim().to_ascii_lowercase();
+    (trimmed.len() == 2 && trimmed.bytes().all(|b| b.is_ascii_lowercase())).then_some(trimmed)
+}
+
+fn storefront_from(env: Option<&str>, cached: Option<&str>) -> String {
+    env.and_then(normalize_storefront)
+        .or_else(|| cached.and_then(normalize_storefront))
+        .unwrap_or_else(|| "jp".into())
+}
+
 pub fn storefront() -> String {
-    std::env::var("MELBA_STORE").unwrap_or_else(|_| "jp".into())
+    let env = std::env::var("MELBA_STORE").ok();
+    let cached = account_storefront_slot()
+        .read()
+        .ok()
+        .and_then(|guard| guard.clone());
+    storefront_from(env.as_deref(), cached.as_deref())
+}
+
+pub fn clear_storefront() {
+    if let Ok(mut guard) = account_storefront_slot().write() {
+        *guard = None;
+    }
+}
+
+fn remember_storefront(id: &str) -> Option<String> {
+    let normalized = normalize_storefront(id)?;
+    if let Ok(mut guard) = account_storefront_slot().write() {
+        *guard = Some(normalized.clone());
+    }
+    Some(normalized)
 }
 
 /// Apple Music web API client. `dev` caches the developer token in memory;
@@ -206,7 +242,6 @@ pub struct MusicKit {
     /// so nothing here can report an outage the machine did not have.
     reach: Arc<AtomicU8>,
     dev: Mutex<Option<String>>,
-    storefront: String,
 }
 
 impl MusicKit {
@@ -215,8 +250,21 @@ impl MusicKit {
             http,
             reach: Arc::new(AtomicU8::new(0)),
             dev: Mutex::new(None),
-            storefront: storefront(),
         }
+    }
+
+    /// Resolve and cache the signed-in account's Apple Music storefront via
+    /// `/v1/me/storefront` unless `MELBA_STORE` explicitly overrides it.
+    pub async fn resolve_storefront(&self) -> Option<String> {
+        if let Some(env) = std::env::var("MELBA_STORE")
+            .ok()
+            .and_then(|v| normalize_storefront(&v))
+        {
+            return Some(env);
+        }
+        let v = self.me_get("/storefront", &[]).await.ok()?;
+        let id = v["data"][0]["id"].as_str()?;
+        remember_storefront(id)
     }
 
     fn dev_cache_path() -> Option<std::path::PathBuf> {
@@ -340,7 +388,7 @@ impl MusicKit {
             let dt = self.dev_token().await?;
             let mut req = self
                 .http
-                .get(format!("{API}/{}{path}", self.storefront))
+                .get(format!("{API}/{}{path}", storefront()))
                 .header("Authorization", format!("Bearer {dt}"))
                 .header("Origin", ORIGIN);
             if let Some(ut) = Self::user_token() {
@@ -388,11 +436,16 @@ impl MusicKit {
             .header("Authorization", format!("Bearer {dt}"))
             .header("Music-User-Token", ut)
             .header("Origin", ORIGIN);
-        let res = req
-            .query(query)
-            .send()
-            .await
-            .map_err(|e| MkError::Transport(e.to_string()))?;
+        let res = match req.query(query).send().await {
+            Ok(res) => {
+                self.reach.store(1, Ordering::Relaxed);
+                res
+            }
+            Err(error) => {
+                self.reach.store(2, Ordering::Relaxed);
+                return Err(MkError::Transport(error.to_string()));
+            }
+        };
         let status = res.status();
         let body = res
             .text()
@@ -863,6 +916,7 @@ impl MusicKit {
     /// suffix is the catalog artist id (verified: ra.573943518 → LiSA).
     pub async fn top_artists(&self) -> Result<Vec<Artist>, MkError> {
         let v = self.me_get("/recommendations", &[]).await?;
+        let mut seen = std::collections::HashSet::new();
         let ids: Vec<String> = v["data"]
             .as_array()
             .map(|groups| {
@@ -876,7 +930,9 @@ impl MusicKit {
                     })
                     .filter(|c| c["type"] == "stations")
                     .filter_map(|c| c["id"].as_str()?.strip_prefix("ra.").map(str::to_string))
-                    .filter(|id| id.chars().all(|c| c.is_ascii_digit()))
+                    .filter(|id| !id.is_empty() && id.chars().all(|c| c.is_ascii_digit()))
+                    .filter(|id| seen.insert(id.clone()))
+                    .take(CONTAINS_BATCH)
                     .collect()
             })
             .unwrap_or_default();
@@ -1109,15 +1165,24 @@ impl MusicKit {
         };
         let dt = self.dev_token().await?;
         let path = format!("/songs/{id}/lyrics");
-        let res = self
+        let res = match self
             .http
-            .get(format!("{AMP_API}/{}{path}", self.storefront))
+            .get(format!("{AMP_API}/{}{path}", storefront()))
             .header("Authorization", format!("Bearer {dt}"))
             .header("Music-User-Token", ut)
             .header("Origin", ORIGIN)
             .send()
             .await
-            .map_err(|e| MkError::Transport(e.to_string()))?;
+        {
+            Ok(res) => {
+                self.reach.store(1, Ordering::Relaxed);
+                res
+            }
+            Err(error) => {
+                self.reach.store(2, Ordering::Relaxed);
+                return Err(MkError::Transport(error.to_string()));
+            }
+        };
         let status = res.status();
         if status.as_u16() == 404 {
             return Ok(None);
@@ -2038,6 +2103,18 @@ mod tests {
         assert!(super::is_library_id("playlists", "p.abc"));
         assert!(!super::is_library_id("songs", "1588049004"));
         assert!(!super::is_library_id("playlists", "pl.u-123"));
+    }
+
+    #[test]
+    fn storefront_normalizes_and_prefers_env_over_account() {
+        assert_eq!(super::normalize_storefront(" MX "), Some("mx".into()));
+        assert_eq!(super::normalize_storefront("us"), Some("us".into()));
+        assert_eq!(super::normalize_storefront("12"), None);
+        assert_eq!(super::normalize_storefront("jpn"), None);
+        assert_eq!(super::storefront_from(Some("US"), Some("mx")), "us");
+        assert_eq!(super::storefront_from(None, Some("MX")), "mx");
+        assert_eq!(super::storefront_from(Some("bad"), Some("gb")), "gb");
+        assert_eq!(super::storefront_from(None, None), "jp");
     }
 }
 

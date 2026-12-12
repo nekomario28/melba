@@ -1352,6 +1352,7 @@ impl DaemonWorker {
     fn sign_out(&self) {
         let _ = self.call("Stop", ());
         let _ = self.call("MelbaStopManagedWrapper", ());
+        crate::mk::clear_storefront();
         if let Some(path) = MusicKit::token_path() {
             let _ = std::fs::remove_file(path);
         }
@@ -2192,6 +2193,7 @@ async fn catalog_answer(mk: &MusicKit, request: ApiRequest) -> Option<ApiRespons
                 .me_get("/recommendations", &[("limit", "10")])
                 .await
                 .map(|v| {
+                    let mut seen = std::collections::HashSet::new();
                     v["data"]
                         .as_array()
                         .map(|recs| {
@@ -2204,6 +2206,7 @@ async fn catalog_answer(mk: &MusicKit, request: ApiRequest) -> Option<ApiRespons
                                 })
                                 .filter(|d| d["type"].as_str() == Some("playlists"))
                                 .map(|d| crate::mk::playlist(&d))
+                                .filter(|p| !p.id.is_empty() && seen.insert(p.id.clone()))
                                 .collect()
                         })
                         .unwrap_or_default()
@@ -2783,7 +2786,8 @@ fn wrapper_account() -> LocalAccount {
 /// `/v1/me` omits. A missing name leaves the UI on the account id rather than a
 /// made-up label.
 async fn profile(mk: &MusicKit) -> Option<User> {
-    let remote = mk.me_get("", &[]).await.ok().and_then(|v| profile_user(&v));
+    let (remote, _) = tokio::join!(mk.me_get("", &[]), mk.resolve_storefront());
+    let remote = remote.ok().and_then(|v| profile_user(&v));
     merge_profile(remote, wrapper_account())
 }
 
@@ -2908,31 +2912,40 @@ where
     Fut: std::future::Future<Output = Option<ApiResponse>>,
 {
     let parts: Vec<_> = context.split(':').collect();
-    let [scheme, kind, id] = parts.as_slice() else {
-        return Err("unsupported context shape".into());
+    let (kind, id) = match parts.as_slice() {
+        [scheme, "user", _uid, "collection"] if matches!(*scheme, "melba" | "spotify") => {
+            ("collection", "")
+        }
+        [scheme, kind, id] if matches!(*scheme, "melba" | "spotify") => (*kind, *id),
+        [scheme, ..] if !matches!(*scheme, "melba" | "spotify") => {
+            return Err("unsupported context scheme".into());
+        }
+        _ => return Err("unsupported context shape".into()),
     };
-    if !matches!(*scheme, "melba" | "spotify") {
-        return Err("unsupported context scheme".into());
-    }
-    if *kind == "track" {
+    if kind == "track" {
         return Ok(vec![context.to_owned()]);
     }
     let mut offset = 0u32;
     let mut uris = Vec::new();
     let mut next_pages = std::collections::HashSet::new();
     loop {
-        let request = match *kind {
+        let request = match kind {
             "playlist" => ApiRequest::PlaylistItems {
-                id: (*id).into(),
+                id: id.into(),
                 offset,
                 generation: 0,
             },
             "album" => ApiRequest::AlbumTracks {
-                id: (*id).into(),
+                id: id.into(),
                 offset,
                 generation: 0,
             },
-            "artist" => ApiRequest::ArtistTopTracks { id: (*id).into() },
+            "artist" => ApiRequest::ArtistTopTracks { id: id.into() },
+            "collection" => ApiRequest::SavedTracks {
+                offset,
+                generation: 0,
+                account_id: None,
+            },
             _ => return Err("unsupported context kind".into()),
         };
         let response = fetch(request)
@@ -2980,18 +2993,33 @@ where
                     None,
                 )
             }
+            ApiResponse::SavedTracks { result, .. } => {
+                let page = result.map_err(|_| "liked songs context request failed")?;
+                let count = page.items.len();
+                (
+                    page.items
+                        .into_iter()
+                        .map(|s| s.track.uri)
+                        .filter(|u| !u.trim().is_empty())
+                        .collect(),
+                    count,
+                    page.next,
+                )
+            }
             _ => return Err("context request returned an unexpected response".into()),
         };
         uris.extend(items);
         let Some(next) = next else {
             break;
         };
-        if count == 0 || !next_pages.insert(next) {
+        if count == 0 || !next_pages.insert(next.clone()) {
             return Err("context pagination made no progress".into());
         }
-        offset = offset
-            .checked_add(u32::try_from(count).map_err(|_| "context page too large")?)
-            .ok_or("context offset overflow")?;
+        offset = next_offset_from_url(&next).unwrap_or(
+            offset
+                .checked_add(u32::try_from(count).map_err(|_| "context page too large")?)
+                .ok_or("context offset overflow")?,
+        );
     }
     if uris.is_empty() {
         Err("context contains no playable items".into())
@@ -3147,6 +3175,65 @@ mod tests {
         assert_eq!(tracks.len(), 2);
         let first = crate::mk::song(&tracks[0]);
         assert_eq!(first.image(300), Some("https://img/1/300x300.jpg"));
+    }
+
+    #[test]
+    fn resolve_context_plays_liked_songs_collection_and_uses_next_offset() {
+        use crate::api::models::{Page, SavedTrack, Track};
+        use crate::backend::{ApiRequest, ApiResponse};
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let mut seen_offsets = Vec::new();
+        let uris = rt
+            .block_on(super::resolve_context("melba:user:u1:collection", |req| {
+                let offset = match req {
+                    ApiRequest::SavedTracks { offset, .. } => offset,
+                    other => panic!("unexpected request: {other:?}"),
+                };
+                seen_offsets.push(offset);
+                let resp = if offset == 0 {
+                    ApiResponse::SavedTracks {
+                        offset: 0,
+                        generation: 0,
+                        account_id: None,
+                        result: Ok(Page {
+                            items: vec![SavedTrack {
+                                added_at: None,
+                                track: Track {
+                                    uri: "melba:track:1".into(),
+                                    ..Track::default()
+                                },
+                            }],
+                            total: 2,
+                            limit: 100,
+                            offset: 0,
+                            next: Some("/v1/me/library/songs?offset=100".into()),
+                        }),
+                    }
+                } else {
+                    ApiResponse::SavedTracks {
+                        offset,
+                        generation: 0,
+                        account_id: None,
+                        result: Ok(Page {
+                            items: vec![SavedTrack {
+                                added_at: None,
+                                track: Track {
+                                    uri: "melba:track:2".into(),
+                                    ..Track::default()
+                                },
+                            }],
+                            total: 2,
+                            limit: 100,
+                            offset,
+                            next: None,
+                        }),
+                    }
+                };
+                async move { Some(resp) }
+            }))
+            .expect("collection context resolves");
+        assert_eq!(seen_offsets, vec![0, 100]);
+        assert_eq!(uris, vec!["melba:track:1", "melba:track:2"]);
     }
 
     /// A queue row the player could name but not cover used to draw the

@@ -12,12 +12,47 @@
 use serde_json::{json, Value};
 
 /// Catalog storefront for app-originated requests (search, preview,
-/// `melbad mk`). `MELBA_STORE` overrides; default `jp` for this client. Deep-links
+/// `melbad mk`). `MELBA_STORE` overrides; otherwise the signed-in account's
+/// storefront from `/v1/me/storefront` is used, falling back to `jp`. Deep-links
 /// carry their own storefront and use the `*_in` variants — catalog IDs are
 /// storefront-scoped, so a `/us/` link resolved against `/jp/` 404s.
 pub fn storefront() -> &'static str {
     static S: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    S.get_or_init(|| std::env::var("MELBA_STORE").unwrap_or_else(|_| "jp".into()))
+    S.get_or_init(|| {
+        if let Some(s) = std::env::var("MELBA_STORE")
+            .ok()
+            .and_then(|v| normalize_storefront(&v))
+        {
+            return s;
+        }
+        #[cfg(not(test))]
+        if let Some(s) = fetch_account_storefront() {
+            return s;
+        }
+        "jp".into()
+    })
+}
+
+fn normalize_storefront(raw: &str) -> Option<String> {
+    let trimmed = raw.trim().to_ascii_lowercase();
+    (trimmed.len() == 2 && trimmed.bytes().all(|b| b.is_ascii_lowercase())).then_some(trimmed)
+}
+
+#[cfg(not(test))]
+fn fetch_account_storefront() -> Option<String> {
+    let ut = crate::auth::get()?;
+    let dt = dev_token().ok()?;
+    let mut res = melba_cdm::operation::agent(agent())
+        .get("https://api.music.apple.com/v1/me/storefront")
+        .header("Authorization", &format!("Bearer {dt}"))
+        .header("Origin", "https://music.apple.com")
+        .header("Music-User-Token", &ut)
+        .call()
+        .ok()?;
+    let body = res.body_mut().read_to_string().ok()?;
+    let v: Value = serde_json::from_str(&body).ok()?;
+    let id = v["data"][0]["id"].as_str()?;
+    normalize_storefront(id)
 }
 const TOKEN_PAGE: &str = "https://music.apple.com/us";
 const API: &str = "https://api.music.apple.com/v1/catalog";
@@ -695,9 +730,11 @@ pub struct LyricLine {
     pub words: Vec<(i64, i64, String)>,
 }
 
-/// "17.509" | "1:06.776" | "1:23:45.5" → milliseconds
+/// "17.509" | "75.5s" | "1:06.776" | "1:23:45.5" → milliseconds
 fn ttml_ms(s: &str) -> Option<i64> {
-    let mut parts = s.trim().split(':');
+    let s = s.trim();
+    let s = s.strip_suffix('s').unwrap_or(s);
+    let mut parts = s.split(':');
     let secs: f64 = parts.next_back()?.parse().ok()?;
     let mut total = secs;
     if let Some(m) = parts.next_back() {
@@ -705,6 +742,9 @@ fn ttml_ms(s: &str) -> Option<i64> {
     }
     if let Some(h) = parts.next_back() {
         total += h.parse::<f64>().ok()? * 3600.0;
+    }
+    if parts.next().is_some() || !total.is_finite() || total < 0.0 {
+        return None;
     }
     Some((total * 1000.0) as i64)
 }
@@ -1339,5 +1379,14 @@ mod tests {
         assert_eq!(lines.len(), 1);
         assert_eq!(lines[0].words.len(), 2);
         assert_eq!(lines[0].words[0], (10_000, 11_000, "hel".to_string()));
+        assert_eq!(ttml_ms("75.5s"), Some(75_500));
+        assert_eq!(ttml_ms("NaN"), None);
+        assert_eq!(ttml_ms("inf"), None);
+        assert_eq!(ttml_ms("-1.0"), None);
+        assert_eq!(ttml_ms("1:2:3:4"), None);
+        assert_eq!(normalize_storefront(" US "), Some("us".into()));
+        assert_eq!(normalize_storefront("jp"), Some("jp".into()));
+        assert_eq!(normalize_storefront("usa"), None);
+        assert_eq!(normalize_storefront(""), None);
     }
 }
