@@ -64,9 +64,12 @@ fn musickit_live() {
         user_token_path: session.user_token_path.clone(),
         dev_token_path: tmp.join("dev-token"),
     };
-    let storefront = std::env::var("MELBA_STORE").unwrap_or_else(|_| "jp".into());
+    let storefront_override = std::env::var("MELBA_STORE")
+        .ok()
+        .and_then(|s| crate::musickit::normalize_storefront(&s));
     // read_only: any non-GET request fails before the wire.
-    let mk = MusicKit::new(Hosts::apple(), live_session, &storefront, true);
+    let mk = MusicKit::new_auto(Hosts::apple(), live_session, storefront_override, true);
+    println!("storefront (resolved): {}", mk.storefront());
     let mut backend = Melbad::with_musickit(None, mk);
 
     let user_hash = sha256(&session.user_token_path);
@@ -110,6 +113,7 @@ fn musickit_live() {
         let id = a.id.clone();
         report("artist top songs", &count!(backend.artist_top_songs(&id)));
         report("artist albums", &count!(backend.artist_albums(&id)));
+        report("similar artists", &count!(backend.similar_artists(&id)));
     }
     let albums = backend
         .search("a", SearchScope::Catalog, SearchKind::Albums)

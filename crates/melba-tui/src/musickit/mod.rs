@@ -109,7 +109,10 @@ pub struct MusicKit {
     hosts: Hosts,
     session: Session,
     dev: Mutex<Option<String>>,
-    storefront: String,
+    /// Explicit storefront override (`MELBA_STORE` or test constructor).
+    storefront_override: Option<String>,
+    /// Auto-detected account storefront from `/v1/me/storefront`.
+    storefront_cache: Mutex<Option<String>>,
     /// Live-smoke guard: when set, non-GET requests fail before the wire.
     read_only: bool,
 }
@@ -119,7 +122,7 @@ impl fmt::Debug for MusicKit {
         f.debug_struct("MusicKit")
             .field("hosts", &self.hosts)
             .field("session", &self.session)
-            .field("storefront", &self.storefront)
+            .field("storefront_override", &self.storefront_override)
             .field("read_only", &self.read_only)
             .finish_non_exhaustive()
     }
@@ -127,8 +130,35 @@ impl fmt::Debug for MusicKit {
 
 type MResult<T> = anyhow::Result<T>;
 
+/// Validate a two-letter Apple Music storefront code (e.g. `jp`, `us`, `gb`).
+pub(crate) fn normalize_storefront(raw: &str) -> Option<String> {
+    let s = raw.trim();
+    if s.len() == 2 && s.bytes().all(|b| b.is_ascii_alphabetic()) {
+        Some(s.to_ascii_lowercase())
+    } else {
+        None
+    }
+}
+
+/// Truncate `s` to at most `max_bytes` without splitting a UTF-8 codepoint.
+fn truncate_utf8(s: &str, max_bytes: usize) -> &str {
+    if s.len() <= max_bytes {
+        return s;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
+}
+
 fn err(path: &str, code: u16, body: &str) -> anyhow::Error {
-    anyhow::anyhow!("{path}: HTTP {code} {}", &body[..body.len().min(200)])
+    if let Ok(v) = serde_json::from_str::<Value>(body)
+        && let Some(title) = v["errors"][0]["title"].as_str().filter(|s| !s.is_empty())
+    {
+        return anyhow::anyhow!("{path}: HTTP {code} {title}");
+    }
+    anyhow::anyhow!("{path}: HTTP {code} {}", truncate_utf8(body, 200))
 }
 
 fn http_err(e: ureq::Error) -> anyhow::Error {
@@ -136,16 +166,35 @@ fn http_err(e: ureq::Error) -> anyhow::Error {
 }
 
 impl MusicKit {
-    /// Production client: env storefront (`MELBA_STORE`, default `jp`),
-    /// env proxy, real session paths.
+    /// Production client: explicit `MELBA_STORE` when valid, otherwise
+    /// auto-detects from `/v1/me/storefront` (falling back to `jp`).
     pub fn from_env() -> Self {
-        let storefront = std::env::var("MELBA_STORE").unwrap_or_else(|_| "jp".into());
-        Self::new(Hosts::apple(), Session::from_env(), &storefront, false)
+        let storefront_override = std::env::var("MELBA_STORE")
+            .ok()
+            .and_then(|v| normalize_storefront(&v));
+        Self::new_auto(
+            Hosts::apple(),
+            Session::from_env(),
+            storefront_override,
+            false,
+        )
     }
 
-    /// Crate-visible constructor for tests: explicit endpoints and session
-    /// paths; `read_only` fails any non-GET request (live-smoke guard).
+    /// Crate-visible constructor for tests: explicit storefront, endpoints and
+    /// session paths; `read_only` fails any non-GET request (live-smoke guard).
+    #[cfg(test)]
     pub(crate) fn new(hosts: Hosts, session: Session, storefront: &str, read_only: bool) -> Self {
+        Self::new_auto(hosts, session, normalize_storefront(storefront), read_only)
+    }
+
+    /// Crate-visible constructor allowing storefront auto-detection when
+    /// `storefront_override` is `None`.
+    pub(crate) fn new_auto(
+        hosts: Hosts,
+        session: Session,
+        storefront_override: Option<String>,
+        read_only: bool,
+    ) -> Self {
         let config = ureq::config::Config::builder()
             .timeout_global(Some(Duration::from_secs(30)))
             .user_agent(concat!(
@@ -161,9 +210,31 @@ impl MusicKit {
             hosts,
             session,
             dev: Mutex::new(None),
-            storefront: storefront.to_owned(),
+            storefront_override,
+            storefront_cache: Mutex::new(None),
             read_only,
         }
+    }
+
+    /// Effective catalog storefront: explicit `MELBA_STORE` override, else
+    /// cached signed-in account storefront from `/v1/me/storefront`, else `jp`.
+    pub(crate) fn storefront(&self) -> String {
+        if let Some(sf) = &self.storefront_override {
+            return sf.clone();
+        }
+        if let Some(sf) = self.storefront_cache.lock().ok().and_then(|c| c.clone()) {
+            return sf;
+        }
+        if self.user_token().is_some()
+            && let Ok(v) = self.me_get("/storefront", &[])
+            && let Some(sf) = v["data"][0]["id"].as_str().and_then(normalize_storefront)
+        {
+            if let Ok(mut cache) = self.storefront_cache.lock() {
+                *cache = Some(sf.clone());
+            }
+            return sf;
+        }
+        "jp".to_owned()
     }
 
     // ---- tokens -----------------------------------------------------------
@@ -287,11 +358,12 @@ impl MusicKit {
     /// Catalog GET. Retries once on 401 with a refetched developer token.
     pub(crate) fn get(&self, path: &str, query: &[(&str, &str)]) -> MResult<Value> {
         let mut retried = false;
+        let storefront = self.storefront();
         let mut dt = self.dev_token()?;
         loop {
             let mut req = self
                 .http
-                .get(format!("{}/{}{path}", self.hosts.catalog, self.storefront))
+                .get(format!("{}/{storefront}{path}", self.hosts.catalog))
                 .header("Authorization", format!("Bearer {dt}"))
                 .header("Origin", ORIGIN);
             if let Some(ut) = self.user_token() {
@@ -460,14 +532,14 @@ impl MusicKit {
 
     // ---- library membership / favorites -----------------------------------
 
-    /// Like/dislike value per song id, from `/me/ratings/songs`. Missing ids
+    /// Like/dislike value per catalog id, from `/me/ratings/{kind}`. Missing ids
     /// are unrated; a refused rating read only means the library answer
     /// stands alone.
-    fn ratings(&self, ids: &[String]) -> std::collections::HashMap<String, i64> {
+    fn ratings(&self, kind: &str, ids: &[String]) -> std::collections::HashMap<String, i64> {
         let mut out = std::collections::HashMap::new();
         for chunk in ids.chunks(RATINGS_BATCH) {
             let joined = chunk.join(",");
-            match self.me_get("/ratings/songs", &[("ids", joined.as_str())]) {
+            match self.me_get(&format!("/ratings/{kind}"), &[("ids", joined.as_str())]) {
                 Ok(v) => {
                     for item in v["data"].as_array().into_iter().flatten() {
                         if let (Some(id), Some(value)) =
@@ -477,21 +549,62 @@ impl MusicKit {
                         }
                     }
                 }
-                Err(error) => log::warn!("ratings read failed: {error}"),
+                Err(error) => log::warn!("ratings/{kind} read failed: {error}"),
             }
         }
         out
     }
 
-    /// Per-uri saved flags (in library or rated 1), batched per kind.
-    /// Unmapped uris report false.
+    /// Catalog GET returning `Ok(None)` on HTTP 404 (e.g. a loved song with no
+    /// library copy on `/songs/{id}/library`).
+    fn get_optional(&self, path: &str, query: &[(&str, &str)]) -> MResult<Option<Value>> {
+        let mut retried = false;
+        let storefront = self.storefront();
+        let mut dt = self.dev_token()?;
+        loop {
+            let mut req = self
+                .http
+                .get(format!("{}/{storefront}{path}", self.hosts.catalog))
+                .header("Authorization", format!("Bearer {dt}"))
+                .header("Origin", ORIGIN);
+            if let Some(ut) = self.user_token() {
+                req = req.header("Music-User-Token", ut);
+            }
+            let mut res = req
+                .query_pairs(query.iter().copied())
+                .call()
+                .map_err(http_err)?;
+            let status = res.status().as_u16();
+            if status == 404 {
+                return Ok(None);
+            }
+            let body = res.body_mut().read_to_string().map_err(http_err)?;
+            if status == 401 && !retried {
+                retried = true;
+                self.invalidate_dev();
+                dt = self.dev_token_inner(true)?;
+                continue;
+            }
+            if !(200..300).contains(&status) {
+                return Err(err(path, status, &body));
+            }
+            return serde_json::from_str(&body)
+                .map(Some)
+                .map_err(|e| anyhow::anyhow!("{path}: json: {e}"));
+        }
+    }
+
+    /// Per-uri saved flags (in library or rated 1), batched per kind in chunks
+    /// of `RATINGS_BATCH`. Unmapped and library-only uris report false.
     pub(crate) fn contains(&self, uris: &[String]) -> MResult<Vec<bool>> {
         let mut flags = vec![false; uris.len()];
         for kind in ["songs", "albums", "artists", "playlists"] {
             let idx: Vec<usize> = uris
                 .iter()
                 .enumerate()
-                .filter(|(_, u)| apple_ref(u).map(|r| r.0) == Some(kind))
+                .filter(|(_, u)| {
+                    apple_ref(u).is_some_and(|(k, id)| k == kind && !is_library_id(id))
+                })
                 .map(|(i, _)| i)
                 .collect();
             if idx.is_empty() {
@@ -502,55 +615,51 @@ impl MusicKit {
                 .filter_map(|&i| apple_ref(&uris[i]).map(|r| r.1.to_string()))
                 .collect();
             let fields = format!("fields[{kind}]");
-            let v = self.get(
-                &format!("/{kind}"),
-                &[
-                    ("ids", ids.join(",").as_str()),
-                    (fields.as_str(), "inLibrary"),
-                ],
-            )?;
             let mut by_id = std::collections::HashMap::new();
-            for item in v["data"].as_array().into_iter().flatten() {
-                if let (Some(id), Some(flag)) = (
-                    item["id"].as_str(),
-                    item["attributes"]["inLibrary"].as_bool(),
-                ) {
-                    by_id.insert(id.to_string(), flag);
+            for chunk in ids.chunks(RATINGS_BATCH) {
+                let joined = chunk.join(",");
+                let v = self.get(
+                    &format!("/{kind}"),
+                    &[("ids", joined.as_str()), (fields.as_str(), "inLibrary")],
+                )?;
+                for item in v["data"].as_array().into_iter().flatten() {
+                    if let (Some(id), Some(flag)) = (
+                        item["id"].as_str(),
+                        item["attributes"]["inLibrary"].as_bool(),
+                    ) {
+                        by_id.insert(id.to_string(), flag);
+                    }
                 }
             }
+            let ratings = self.ratings(kind, &ids);
             for (n, &i) in idx.iter().enumerate() {
-                flags[i] = *by_id.get(&ids[n]).unwrap_or(&false);
-            }
-            if kind == "songs" {
-                let ratings = self.ratings(&ids);
-                for (n, &i) in idx.iter().enumerate() {
-                    flags[i] = saved_flag(flags[i], ratings.get(&ids[n]).copied());
-                }
+                let in_lib = *by_id.get(&ids[n]).unwrap_or(&false);
+                flags[i] = saved_flag(in_lib, ratings.get(&ids[n]).copied());
             }
         }
         Ok(flags)
     }
 
-    /// Record or clear the like/dislike rating for a song.
-    fn set_rating(&self, id: &str, value: Option<i64>) -> MResult<()> {
+    /// Record or clear the like/dislike rating for a catalog resource.
+    fn set_rating(&self, kind: &str, id: &str, value: Option<i64>) -> MResult<()> {
         match value {
             Some(value) => {
                 let body = rating_body(value);
-                self.me_send("PUT", &format!("/ratings/songs/{id}"), &[], Some(&body))
+                self.me_send("PUT", &format!("/ratings/{kind}/{id}"), &[], Some(&body))
                     .map(|_| ())
             }
-            None => self.me_write("DELETE", &format!("/ratings/songs/{id}"), &[]),
+            None => self.me_write("DELETE", &format!("/ratings/{kind}/{id}"), &[]),
         }
     }
 
     /// Save catalog uris to the user library — one POST per kind. A single
-    /// song is also rated 1; a bulk save sends no ratings (mk.rs contract).
+    /// item is also rated 1; a bulk save sends no ratings (mk.rs contract).
     pub(crate) fn save(&self, uris: &[String]) -> MResult<()> {
         for kind in ["songs", "albums", "artists", "playlists"] {
             let ids: Vec<String> = uris
                 .iter()
                 .filter_map(|u| apple_ref(u))
-                .filter(|(k, _)| *k == kind)
+                .filter(|(k, id)| *k == kind && !is_library_id(id))
                 .map(|(_, id)| id.to_string())
                 .collect();
             if ids.is_empty() {
@@ -561,30 +670,32 @@ impl MusicKit {
                 "/library",
                 &[(format!("ids[{kind}]"), ids.join(","))],
             )?;
-            if kind == "songs"
-                && let [id] = ids.as_slice()
-                && let Err(error) = self.set_rating(id, Some(1))
+            if let [id] = ids.as_slice()
+                && let Err(error) = self.set_rating(kind, id, Some(1))
             {
-                log::warn!("could not rate {id}: {error}");
+                log::warn!("could not rate {kind}/{id}: {error}");
             }
         }
         Ok(())
     }
 
-    /// Remove catalog uris: clear the song rating first (a loved song may
-    /// have no library copy), then DELETE the library copy resolved through
-    /// the catalog `/library` relationship; absent copies are a no-op.
+    /// Remove catalog uris: clear the rating first (a loved item may have no
+    /// library copy), then DELETE the library copy resolved through the catalog
+    /// `/library` relationship; HTTP 404 / absent copies are a no-op.
     pub(crate) fn unsave(&self, uris: &[String]) -> MResult<()> {
         for uri in uris {
             let Some((kind, id)) = apple_ref(uri) else {
                 continue;
             };
-            if kind == "songs"
-                && let Err(error) = self.set_rating(id, None)
-            {
-                log::warn!("could not clear the rating for {id}: {error}");
+            if is_library_id(id) {
+                continue;
             }
-            let v = self.get(&format!("/{kind}/{id}/library"), &[])?;
+            if let Err(error) = self.set_rating(kind, id, None) {
+                log::warn!("could not clear the rating for {kind}/{id}: {error}");
+            }
+            let Some(v) = self.get_optional(&format!("/{kind}/{id}/library"), &[])? else {
+                continue;
+            };
             let Some(lib) = v["data"]
                 .as_array()
                 .and_then(|a| a.first())
@@ -631,19 +742,70 @@ impl MusicKit {
         .map(|_| ())
     }
 
-    /// DELETE {pid}?ids[library-songs]={i.*}&mode=all — each uri resolves
-    /// its library-song `i.*` id through the catalog relationship first.
+    /// DELETE {pid}?ids[library-songs]={i.*}&mode=all — resolves each track's
+    /// library-song `i.*` id from the playlist's paginated tracks first (so
+    /// reportingId/catalogId mismatches work cleanly), falling back to the
+    /// catalog `/songs/{id}/library` relationship.
     pub(crate) fn playlist_remove(&self, playlist_id: &str, uris: &[String]) -> MResult<()> {
+        let targets: Vec<String> = uris
+            .iter()
+            .filter_map(|u| apple_ref(u))
+            .filter(|(kind, _)| *kind == "songs")
+            .map(|(_, id)| id.to_string())
+            .collect();
+        if targets.is_empty() {
+            return Ok(());
+        }
+        let mut by_catalog: std::collections::HashMap<String, Vec<String>> =
+            std::collections::HashMap::new();
+        if let Ok(tracks) = self.me_get_all(
+            &format!("/library/playlists/{playlist_id}/tracks"),
+            &[("limit", "100")],
+        ) {
+            for t in &tracks {
+                let Some(lib_id) = t["id"].as_str().filter(|s| !s.is_empty()) else {
+                    continue;
+                };
+                let pp = &t["attributes"]["playParams"];
+                for key in [
+                    pp["reportingId"].as_str(),
+                    pp["catalogId"].as_str(),
+                    Some(lib_id),
+                ]
+                .into_iter()
+                .flatten()
+                .filter(|s| !s.is_empty())
+                {
+                    by_catalog
+                        .entry(key.to_string())
+                        .or_default()
+                        .push(lib_id.to_string());
+                }
+            }
+        }
+        let mut seen = std::collections::HashSet::new();
         let mut lib_ids = Vec::new();
-        for uri in uris {
-            let Some(("songs", id)) = apple_ref(uri) else {
+        for id in &targets {
+            if let Some(found) = by_catalog.get(id) {
+                for lib in found {
+                    if seen.insert(lib.clone()) {
+                        lib_ids.push(lib.clone());
+                    }
+                }
                 continue;
-            };
-            let v = self.get(&format!("/songs/{id}/library"), &[])?;
-            if let Some(lib) = v["data"]
-                .as_array()
-                .and_then(|a| a.first())
-                .and_then(|d| d["id"].as_str())
+            }
+            if is_library_id(id) {
+                if seen.insert(id.clone()) {
+                    lib_ids.push(id.clone());
+                }
+                continue;
+            }
+            if let Some(v) = self.get_optional(&format!("/songs/{id}/library"), &[])?
+                && let Some(lib) = v["data"]
+                    .as_array()
+                    .and_then(|a| a.first())
+                    .and_then(|d| d["id"].as_str())
+                && seen.insert(lib.to_string())
             {
                 lib_ids.push(lib.to_string());
             }
@@ -651,39 +813,45 @@ impl MusicKit {
         if lib_ids.is_empty() {
             return Ok(());
         }
-        self.me_write(
-            "DELETE",
-            &format!("/library/playlists/{playlist_id}"),
-            &[
-                ("ids[library-songs]".to_string(), lib_ids.join(",")),
-                ("mode".to_string(), "all".to_string()),
-            ],
-        )
+        for chunk in lib_ids.chunks(RATINGS_BATCH) {
+            self.me_write(
+                "DELETE",
+                &format!("/library/playlists/{playlist_id}"),
+                &[
+                    ("ids[library-songs]".to_string(), chunk.join(",")),
+                    ("mode".to_string(), "all".to_string()),
+                ],
+            )?;
+        }
+        Ok(())
     }
 
-    /// Which `uris` the playlist already contains, by catalog id.
+    /// Which `uris` the playlist already contains, paginating all tracks and
+    /// matching `reportingId`, `catalogId`, or resource `id`.
     pub(crate) fn playlist_duplicates(
         &self,
         playlist_id: &str,
         uris: &[String],
     ) -> MResult<Vec<String>> {
-        let v = self.me_get(
+        let tracks = self.me_get_all(
             &format!("/library/playlists/{playlist_id}/tracks"),
             &[("limit", "100")],
         )?;
-        let have: std::collections::HashSet<String> = v["data"]
-            .as_array()
-            .map(|d| {
-                d.iter()
-                    .filter_map(|t| {
-                        t["attributes"]["playParams"]["catalogId"]
-                            .as_str()
-                            .or_else(|| t["id"].as_str())
-                            .map(str::to_string)
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
+        let mut have = std::collections::HashSet::new();
+        for t in &tracks {
+            let pp = &t["attributes"]["playParams"];
+            for key in [
+                pp["reportingId"].as_str(),
+                pp["catalogId"].as_str(),
+                t["id"].as_str(),
+            ]
+            .into_iter()
+            .flatten()
+            .filter(|s| !s.is_empty())
+            {
+                have.insert(key.to_string());
+            }
+        }
         Ok(uris
             .iter()
             .filter(|u| apple_ref(u).is_some_and(|(_, id)| have.contains(id)))
@@ -704,12 +872,13 @@ impl MusicKit {
         let Some(ut) = self.user_token() else {
             return Err(SignInRequired { expired: false }.into());
         };
+        let storefront = self.storefront();
         let dt = self.dev_token()?;
         let mut res = self
             .http
             .get(format!(
-                "{}/{}/songs/{id}/lyrics",
-                self.hosts.amp_catalog, self.storefront
+                "{}/{storefront}/songs/{id}/lyrics",
+                self.hosts.amp_catalog
             ))
             .header("Authorization", format!("Bearer {dt}"))
             .header("Music-User-Token", ut)
@@ -774,6 +943,12 @@ pub(crate) fn rating_body(value: i64) -> Value {
         "type": "rating",
         "attributes": { "value": value },
     })
+}
+
+/// Apple library resource ids (`i.*`, `l.*`, `r.*`, `p.*`) cannot be sent to
+/// catalog endpoints directly.
+fn is_library_id(id: &str) -> bool {
+    id.starts_with("i.") || id.starts_with("l.") || id.starts_with("r.") || id.starts_with("p.")
 }
 
 /// Only an https CDN URL may be fetched as artwork.

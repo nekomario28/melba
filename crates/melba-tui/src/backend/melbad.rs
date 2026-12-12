@@ -853,6 +853,10 @@ impl Backend for Melbad {
         self.catalog.artist_albums(artist_id)
     }
 
+    fn similar_artists(&mut self, artist_id: &str) -> Result<Vec<ArtistSummary>> {
+        self.catalog.similar_artists(artist_id)
+    }
+
     fn playlist_duplicates(&mut self, playlist_id: &str, uris: &[String]) -> Result<Vec<String>> {
         self.catalog.mk.playlist_duplicates(playlist_id, uris)
     }

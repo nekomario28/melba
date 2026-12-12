@@ -207,7 +207,7 @@ fn home_made_for_you_and_top_artists() {
     pane.open(false, &ctx).unwrap();
     assert_eq!(
         item_names(&pane.stack().current().items),
-        ["Top songs", "Albums"]
+        ["Top songs", "Albums", "Similar artists"]
     );
     // "Albums" group -> catalog albums -> album songs.
     let mut down: ActionEvent = Arc::new(vec![CommonAction::Down.into()]).into();
@@ -224,6 +224,24 @@ fn home_made_for_you_and_top_artists() {
     assert_eq!(
         item_names(&pane.stack().current().items),
         ["Noise Garden", "Choir Static"]
+    );
+
+    // Back to artist groups -> "Similar artists" -> recursive artist page.
+    pane.stack_mut().leave();
+    pane.stack_mut().leave();
+    let mut down: ActionEvent = Arc::new(vec![CommonAction::Down.into()]).into();
+    pane.handle_action(&mut down, &mut ctx).unwrap();
+    pump(&app_rx, &mut pane, &ctx);
+    pane.open(false, &ctx).unwrap();
+    let similar = item_names(&pane.stack().current().items);
+    assert!(
+        !similar.is_empty() && !similar.contains(&"Static Choir".to_owned()),
+        "similar artists should list other catalog artists: {similar:?}"
+    );
+    pane.open(false, &ctx).unwrap();
+    assert_eq!(
+        item_names(&pane.stack().current().items),
+        ["Top songs", "Albums", "Similar artists"]
     );
 }
 
@@ -252,7 +270,10 @@ fn search_catalog_artist_shows_groups() {
             "Noise Garden",
             "Choir Static",
             "Albums",
-            "Static Choir -- Noise Garden (2025)"
+            "Static Choir -- Noise Garden (2025)",
+            "Similar artists",
+            "Cassia Vale",
+            "The Quiet Array",
         ]
     );
 

@@ -6,5 +6,5 @@ cd "$(dirname "$0")/.."
 # policy-checked in CI but is not a release input until plan slice 5.
 python3 packaging/licenses.py "${1:-target/third-party}"
 if [ -f crates/melba-tui/Cargo.toml ]; then
-    python3 packaging/licenses.py --graphs melba-tui target/third-party-tui
+    python3 packaging/licenses.py --graphs melba-tui "${2:-target/third-party-tui}"
 fi

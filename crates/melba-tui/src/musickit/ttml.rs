@@ -3,22 +3,35 @@
 // TUI's Lyrics type.
 use crate::model::{LyricLine, Lyrics};
 
-/// `mm:ss.mmm` / `h:mm:ss.mmm` → ms.
+/// `s(.mmm)[s]` / `mm:ss(.mmm)` / `h:mm:ss(.mmm)` → ms.
 fn ttml_ms(t: &str) -> Option<u32> {
     let t = t.trim();
+    let t = t.strip_suffix('s').unwrap_or(t);
+    if t.is_empty() || t.starts_with('-') {
+        return None;
+    }
     let (hms, frac) = t.split_once('.').unwrap_or((t, ""));
     let parts: Vec<&str> = hms.split(':').collect();
     let (h, m, s): (u32, u32, u32) = match parts.as_slice() {
+        [s] => (0, 0, s.parse().ok()?),
         [m, s] => (0, m.parse().ok()?, s.parse().ok()?),
         [h, m, s] => (h.parse().ok()?, m.parse().ok()?, s.parse().ok()?),
         _ => return None,
     };
+    if !frac.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
     let ms: u32 = match frac.len() {
         0 => 0,
         1..=3 => frac.parse::<u32>().ok()? * 10u32.pow(3 - frac.len() as u32),
-        _ => frac[..3].parse().ok()?,
+        _ => frac.get(..3)?.parse().ok()?,
     };
-    Some(((h * 60 + m) * 60 + s) * 1000 + ms)
+    let total_secs = h
+        .checked_mul(60)?
+        .checked_add(m)?
+        .checked_mul(60)?
+        .checked_add(s)?;
+    total_secs.checked_mul(1000)?.checked_add(ms)
 }
 
 fn ttml_attr<'a>(tag: &'a str, name: &str) -> Option<&'a str> {

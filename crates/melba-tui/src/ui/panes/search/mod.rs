@@ -401,7 +401,10 @@ impl SearchPane {
         if let SearchItem::Artist(artist) = item
             && self.last_scope == SearchScope::Catalog
         {
-            let id = artist.id.clone();
+            let id = artist
+                .catalog_id
+                .clone()
+                .unwrap_or_else(|| artist.id.clone());
             ctx.query()
                 .id(DRILL)
                 .replace_id(DRILL)
@@ -411,16 +414,25 @@ impl SearchPane {
                     Ok(QueryResult::ArtistPage {
                         top_songs: client.artist_top_songs(&id)?,
                         albums: client.artist_albums(&id)?,
+                        similar_artists: client.similar_artists(&id).unwrap_or_default(),
                         path: None,
                     })
                 });
             return;
         }
 
-        let (id, kind) = match item {
-            SearchItem::Album(album) => (album.id.clone(), SearchKind::Albums),
-            SearchItem::Artist(artist) => (artist.id.clone(), SearchKind::Artists),
-            SearchItem::Playlist(playlist) => (playlist.id.clone(), SearchKind::Playlists),
+        let (id, kind, catalog_id) = match item {
+            SearchItem::Album(album) => (
+                album.id.clone(),
+                SearchKind::Albums,
+                album.catalog_id.clone(),
+            ),
+            SearchItem::Artist(artist) => (
+                artist.id.clone(),
+                SearchKind::Artists,
+                artist.catalog_id.clone(),
+            ),
+            SearchItem::Playlist(playlist) => (playlist.id.clone(), SearchKind::Playlists, None),
             SearchItem::Song(_) | SearchItem::Section(_) => return,
         };
 
@@ -436,6 +448,7 @@ impl SearchPane {
                         let artist = ArtistSummary {
                             id: id.clone(),
                             name: String::new(),
+                            catalog_id,
                         };
                         let mut songs = Vec::new();
                         for album in client.library_artist_albums(&artist)? {
@@ -1050,13 +1063,20 @@ impl Pane for SearchPane {
             (
                 DRILL,
                 QueryResult::ArtistPage {
-                    top_songs, albums, ..
+                    top_songs,
+                    albums,
+                    similar_artists,
+                    ..
                 },
             ) => {
                 let mut items = vec![SearchItem::Section("Top songs".to_owned())];
                 items.extend(top_songs.into_iter().map(SearchItem::Song));
                 items.push(SearchItem::Section("Albums".to_owned()));
                 items.extend(albums.into_iter().map(SearchItem::Album));
+                if !similar_artists.is_empty() {
+                    items.push(SearchItem::Section("Similar artists".to_owned()));
+                    items.extend(similar_artists.into_iter().map(SearchItem::Artist));
+                }
                 self.songs_dir = Dir::new(items);
                 ctx.render()?;
             }

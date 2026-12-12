@@ -45,6 +45,9 @@ def bundles(graphs):
     return tuple(f"{name}-THIRD-PARTY.txt" for name in graphs)
 
 
+BUNDLES = bundles(parse_graphs(DEFAULT_GRAPHS))
+
+
 def digest(data):
     return hashlib.sha256(data).hexdigest()
 
@@ -177,7 +180,9 @@ def render(report, supplements, data_dir=DATA):
     return "\n".join(chunks) + "\n"
 
 
-def inputs(graphs):
+def inputs(graphs=None):
+    if graphs is None:
+        graphs = parse_graphs(DEFAULT_GRAPHS)
     paths = {ROOT / "Cargo.toml", ROOT / "Cargo.lock", Path(__file__).resolve()}
     paths.update(p for p in ROOT.iterdir() if p.is_file() and notice_name(p))
     paths.update(p for p in walk(ROOT / "crates")
@@ -188,7 +193,9 @@ def inputs(graphs):
     return {str(p.relative_to(ROOT)): digest(p.read_bytes()) for p in sorted(paths)}
 
 
-def check(output, graphs):
+def check(output, graphs=None):
+    if graphs is None:
+        graphs = parse_graphs(DEFAULT_GRAPHS)
     receipt = json.loads((output / RECEIPT).read_text())
     # Receipts from before the flag existed cover the shipped default set.
     recorded = receipt.get("graphs", parse_graphs(DEFAULT_GRAPHS))

@@ -277,8 +277,13 @@ fn melbad_e2e() {
     assert!(melbad.exists(), "{melbad:?} does not exist");
 
     status_log(); // install the capture logger before any warn can fire
-    let real_state = sha256(Path::new("/home/yuu/.local/state/melba/queue.json"));
-    let real_config = sha256(Path::new("/home/yuu/.config/melba/config.json"));
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let real_state_path = home
+        .as_ref()
+        .map(|h| h.join(".local/state/melba/queue.json"));
+    let real_config_path = home.as_ref().map(|h| h.join(".config/melba/config.json"));
+    let real_state = real_state_path.as_deref().and_then(sha256);
+    let real_config = real_config_path.as_deref().and_then(sha256);
 
     let bus = TestBus::spawn();
     let sandbox = Sandbox::new();
@@ -541,12 +546,12 @@ fn melbad_e2e() {
 
     drop(proc); // kills melbad; sandbox removes the temp dirs
     assert_eq!(
-        sha256(Path::new("/home/yuu/.local/state/melba/queue.json")),
+        real_state_path.as_deref().and_then(sha256),
         real_state,
         "real queue.json changed"
     );
     assert_eq!(
-        sha256(Path::new("/home/yuu/.config/melba/config.json")),
+        real_config_path.as_deref().and_then(sha256),
         real_config,
         "real config.json changed"
     );

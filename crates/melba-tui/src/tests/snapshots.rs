@@ -249,6 +249,8 @@ fn invented_album(
         artist: artist.to_owned(),
         year: Some(year),
         track_count: tracks,
+        catalog_id: Some(id.to_owned()),
+        release_kind: None,
     }
 }
 
@@ -285,14 +287,17 @@ fn artists_drilled_120x40(ctx: Ctx, terminal: ratatui::Terminal<ratatui::backend
                 ArtistSummary {
                     id: "ar-1".into(),
                     name: "Cassia".into(),
+                    catalog_id: Some("ar-1".into()),
                 },
                 ArtistSummary {
                     id: "ar-2".into(),
                     name: "The Quiet Meridian".into(),
+                    catalog_id: Some("ar-2".into()),
                 },
                 ArtistSummary {
                     id: "ar-3".into(),
                     name: "Vesper Alder".into(),
+                    catalog_id: Some("ar-3".into()),
                 },
             ],
             path: None,

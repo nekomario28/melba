@@ -150,6 +150,11 @@ pub trait Backend {
     fn artist_top_songs(&mut self, artist_id: &str) -> Result<Vec<Song>>;
     /// Catalog artist page, albums group (`ArtistAlbums`, catalog).
     fn artist_albums(&mut self, artist_id: &str) -> Result<Vec<AlbumSummary>>;
+    /// Similar catalog artists (`/artists/{id}/view/similar-artists`).
+    fn similar_artists(&mut self, artist_id: &str) -> Result<Vec<ArtistSummary>> {
+        let _ = artist_id;
+        Ok(Vec::new())
+    }
 
     /// Which of `uris` are already present in the playlist
     /// (`CheckPlaylistDuplicates`); order of the input is preserved.
@@ -332,11 +337,12 @@ pub enum QueryResult {
         path: Option<crate::ui::dirstack::Path>,
     },
     RecentlyPlayedList(Vec<Song>),
-    /// Catalog artist page groups: top songs + catalog albums (`ArtistTopTracks`
-    /// + `ArtistAlbums` fetched in one query).
+    /// Catalog artist page groups: top songs + catalog albums + similar artists
+    /// fetched in one query.
     ArtistPage {
         top_songs: Vec<Song>,
         albums: Vec<AlbumSummary>,
+        similar_artists: Vec<ArtistSummary>,
         path: Option<crate::ui::dirstack::Path>,
     },
     SearchList(Box<SearchResults>),

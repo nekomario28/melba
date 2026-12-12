@@ -490,6 +490,7 @@ fn artists_config_sorts_and_formats_album_level(
     let artist = crate::model::ArtistSummary {
         id: "a-1".to_owned(),
         name: "Test Artist".to_owned(),
+        catalog_id: Some("a-1".to_owned()),
     };
     pane.on_query_finished(
         "init",
@@ -509,6 +510,8 @@ fn artists_config_sorts_and_formats_album_level(
             artist: "Test Artist".to_owned(),
             year: Some(2020),
             track_count: 4,
+            catalog_id: Some("al-1".to_owned()),
+            release_kind: None,
         },
         AlbumSummary {
             id: "al-2".to_owned(),
@@ -516,6 +519,8 @@ fn artists_config_sorts_and_formats_album_level(
             artist: "Test Artist".to_owned(),
             year: Some(2019),
             track_count: 4,
+            catalog_id: Some("al-2".to_owned()),
+            release_kind: None,
         },
     ];
     pane.on_query_finished(

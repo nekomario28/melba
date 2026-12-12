@@ -91,26 +91,37 @@ impl HomePane {
         )
     }
 
-    /// The two groups of the catalog artist page ("Top songs", "Albums").
+    /// The three groups of the Apple Music catalog artist page
+    /// ("Top songs", "Albums", "Similar artists").
     fn artist_group_dirs(artist: &ArtistSummary) -> Vec<DirOrSong> {
+        let id = artist.catalog_id.as_ref().unwrap_or(&artist.id);
         vec![
             DirOrSong::name_display_name_with_metadata(
-                format!("{}:top_songs", artist.id),
+                format!("{id}:top_songs"),
                 "Top songs".to_owned(),
-                HashMap::from([("artist_top_id".to_owned(), artist.id.clone())]),
+                HashMap::from([("artist_top_id".to_owned(), id.clone())]),
             ),
             DirOrSong::name_display_name_with_metadata(
-                format!("{}:albums", artist.id),
+                format!("{id}:albums"),
                 "Albums".to_owned(),
-                HashMap::from([("artist_albums_id".to_owned(), artist.id.clone())]),
+                HashMap::from([("artist_albums_id".to_owned(), id.clone())]),
+            ),
+            DirOrSong::name_display_name_with_metadata(
+                format!("{id}:similar"),
+                "Similar artists".to_owned(),
+                HashMap::from([("artist_similar_id".to_owned(), id.clone())]),
             ),
         ]
     }
 
     fn album_dir(album: &AlbumSummary) -> DirOrSong {
-        let display = match album.year {
+        let base = match album.year {
             Some(year) => format!("{} ({year})", album.name),
             None => album.name.clone(),
+        };
+        let display = match album.release_kind.as_deref() {
+            Some(kind) => format!("{base} [{kind}]"),
+            None => base,
         };
         DirOrSong::name_display_name_with_metadata(
             album.id.clone(),
@@ -346,6 +357,18 @@ impl BrowserPane<DirOrSong> for HomePane {
                 .query(move |client| {
                     Ok(QueryResult::AlbumList {
                         data: client.artist_albums(&artist_id)?,
+                        path: Some(dir_path),
+                    })
+                });
+        } else if let Some(artist_id) = metadata.get("artist_similar_id").cloned() {
+            ctx.query()
+                .id(FETCH_LIST)
+                .replace_id(FETCH_LIST)
+                .target(target)
+                .lane(crate::backend::Lane::Catalog)
+                .query(move |client| {
+                    Ok(QueryResult::ArtistList {
+                        data: client.similar_artists(&artist_id)?,
                         path: Some(dir_path),
                     })
                 });

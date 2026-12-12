@@ -78,20 +78,30 @@ impl Catalog {
     }
 
     pub(crate) fn library_artists(&self) -> Result<Vec<ArtistSummary>> {
+        let mut seen = std::collections::HashSet::new();
         Ok(self
             .mk
-            .me_get_all("/library/artists", &[("limit", "100")])?
+            .me_get_all(
+                "/library/artists",
+                &[("limit", "100"), ("include", "catalog")],
+            )?
             .iter()
             .map(map::artist_summary)
+            .filter(|a| !a.id.is_empty() && seen.insert(a.id.clone()))
             .collect())
     }
 
     pub(crate) fn library_albums(&self) -> Result<Vec<AlbumSummary>> {
+        let mut seen = std::collections::HashSet::new();
         Ok(self
             .mk
-            .me_get_all("/library/albums", &[("limit", "100")])?
+            .me_get_all(
+                "/library/albums",
+                &[("limit", "100"), ("include", "catalog")],
+            )?
             .iter()
             .map(map::album_summary)
+            .filter(|a| !a.id.is_empty() && seen.insert(a.id.clone()))
             .collect())
     }
 
@@ -120,7 +130,7 @@ impl Catalog {
     }
 
     /// `l.` album ids read their library tracks; catalog albums embed
-    /// theirs (`extend=audioVariants`, like `catalog_answer`).
+    /// theirs (`extend=audioVariants`) and follow `relationships.tracks.next`.
     pub(crate) fn album_songs(&self, album_id: &str) -> Result<Vec<Song>> {
         if album_id.starts_with("l.") {
             return Ok(map::songs(&self.mk.me_get_all(
@@ -132,10 +142,25 @@ impl Catalog {
             &format!("/albums/{album_id}"),
             &[("extend", "audioVariants")],
         )?;
-        let tracks = v["data"][0]["relationships"]["tracks"]["data"]
+        let mut tracks = v["data"][0]["relationships"]["tracks"]["data"]
             .as_array()
             .cloned()
             .unwrap_or_default();
+        let mut next = v["data"][0]["relationships"]["tracks"]["next"]
+            .as_str()
+            .filter(|s| s.starts_with("/v1/"))
+            .map(str::to_string);
+        for _ in 1..crate::musickit::MAX_PAGES {
+            let Some(path) = next.take() else {
+                break;
+            };
+            let page = self.mk.get_abs(&path)?;
+            tracks.extend(page["data"].as_array().cloned().unwrap_or_default());
+            next = page["next"]
+                .as_str()
+                .filter(|s| s.starts_with("/v1/"))
+                .map(str::to_string);
+        }
         Ok(map::songs(&tracks))
     }
 
@@ -159,7 +184,12 @@ impl Catalog {
                 };
                 let v = self.mk.get(
                     "/search",
-                    &[("term", query), ("types", types), ("limit", "25")],
+                    &[
+                        ("term", query),
+                        ("types", types),
+                        ("limit", "25"),
+                        ("extend", "audioVariants"),
+                    ],
                 )?;
                 let r = &v["results"];
                 if matches!(kind, SearchKind::Songs) {
@@ -262,6 +292,7 @@ impl Catalog {
 
     pub(crate) fn made_for_you(&self) -> Result<Vec<PlaylistSummary>> {
         let v = self.mk.me_get("/recommendations", &[("limit", "10")])?;
+        let mut seen = std::collections::HashSet::new();
         Ok(v["data"]
             .as_array()
             .map(|recs| {
@@ -274,6 +305,7 @@ impl Catalog {
                     })
                     .filter(|d| d["type"].as_str() == Some("playlists"))
                     .map(|d| map::playlist_summary(&d))
+                    .filter(|p| !p.id.is_empty() && seen.insert(p.id.clone()))
                     .collect()
             })
             .unwrap_or_default())
@@ -291,9 +323,10 @@ impl Catalog {
     }
 
     /// Personalized artist stations carry `ra.<artist-id>` ids; the numeric
-    /// suffix is the catalog artist id.
+    /// suffix is the catalog artist id (deduplicated and capped at 50).
     pub(crate) fn top_artists(&self) -> Result<Vec<ArtistSummary>> {
         let v = self.mk.me_get("/recommendations", &[])?;
+        let mut seen = std::collections::HashSet::new();
         let ids: Vec<String> = v["data"]
             .as_array()
             .map(|groups| {
@@ -308,6 +341,8 @@ impl Catalog {
                     .filter(|c| c["type"] == "stations")
                     .filter_map(|c| c["id"].as_str()?.strip_prefix("ra.").map(str::to_string))
                     .filter(|id| id.chars().all(|c| c.is_ascii_digit()))
+                    .filter(|id| seen.insert(id.clone()))
+                    .take(50)
                     .collect()
             })
             .unwrap_or_default();
@@ -365,14 +400,49 @@ impl Catalog {
         ))
     }
 
+    /// Full Apple Music artist discography across full albums, singles/EPs,
+    /// live albums, and compilations, deduplicated by album id.
     pub(crate) fn artist_albums(&self, artist_id: &str) -> Result<Vec<AlbumSummary>> {
         let v = self.mk.get(
             &format!("/artists/{artist_id}"),
-            &[("views", "full-albums")],
+            &[(
+                "views",
+                "full-albums,singles,live-albums,compilation-albums",
+            )],
         )?;
-        Ok(v["data"][0]["views"]["full-albums"]["data"]
+        let views = &v["data"][0]["views"];
+        let mut seen = std::collections::HashSet::new();
+        let mut out = Vec::new();
+        for (view_key, kind) in [
+            ("full-albums", None),
+            ("singles", Some("Single")),
+            ("live-albums", Some("Live")),
+            ("compilation-albums", Some("Compilation")),
+        ] {
+            for d in views[view_key]["data"].as_array().into_iter().flatten() {
+                let album = map::album_summary_with_kind(d, kind);
+                if !album.id.is_empty() && seen.insert(album.id.clone()) {
+                    out.push(album);
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// Related artists on Apple Music (`/artists/{id}/view/similar-artists`).
+    pub(crate) fn similar_artists(&self, artist_id: &str) -> Result<Vec<ArtistSummary>> {
+        let v = self
+            .mk
+            .get(&format!("/artists/{artist_id}/view/similar-artists"), &[])?;
+        let mut seen = std::collections::HashSet::new();
+        Ok(v["data"]
             .as_array()
-            .map(|d| d.iter().map(map::album_summary).collect())
+            .map(|d| {
+                d.iter()
+                    .map(map::artist_summary)
+                    .filter(|a| !a.id.is_empty() && seen.insert(a.id.clone()))
+                    .collect()
+            })
             .unwrap_or_default())
     }
 
@@ -550,6 +620,9 @@ impl Backend for CatalogLane {
     }
     fn artist_albums(&mut self, artist_id: &str) -> Result<Vec<AlbumSummary>> {
         self.catalog.artist_albums(artist_id)
+    }
+    fn similar_artists(&mut self, artist_id: &str) -> Result<Vec<ArtistSummary>> {
+        self.catalog.similar_artists(artist_id)
     }
 
     fn delete_from_queue(&mut self, _: Vec<u32>) -> Result<()> {

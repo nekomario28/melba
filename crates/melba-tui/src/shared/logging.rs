@@ -31,6 +31,7 @@ fn init_release(tx: Sender<AppEvent>) -> Result<LoggerHandle, FlexiLoggerError> 
         .start()
 }
 
+#[cfg(debug_assertions)]
 fn init_debug(tx: Sender<AppEvent>) -> Result<LoggerHandle, FlexiLoggerError> {
     let uid = rustix::process::geteuid();
     flexi_logger::Logger::try_with_env_or_str("debug")?
@@ -99,6 +100,7 @@ impl flexi_logger::writers::LogWriter for StatusBarWriter {
     }
 }
 
+#[cfg(debug_assertions)]
 impl AppEventChannelWriter {
     pub(crate) fn new(tx: Sender<AppEvent>) -> Self {
         Self {

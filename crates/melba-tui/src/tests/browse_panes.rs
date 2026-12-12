@@ -55,15 +55,32 @@ pub(crate) fn pump<P: Pane>(
     pane: &mut P,
     ctx: &Ctx,
 ) -> Vec<Box<dyn crate::ui::modals::Modal + Send + Sync>> {
-    std::thread::sleep(Duration::from_millis(120));
     let mut modals = Vec::new();
-    while let Ok(event) = app_rx.try_recv() {
-        match event {
-            AppEvent::WorkDone(Ok(WorkDone::CommandFinished { id, data, .. })) => {
+    let deadline = std::time::Instant::now() + Duration::from_millis(600);
+    let mut saw_any = false;
+    loop {
+        let wait = if saw_any {
+            Duration::from_millis(40)
+        } else {
+            Duration::from_millis(120)
+        };
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        match app_rx.recv_timeout(wait.min(remaining)) {
+            Ok(AppEvent::WorkDone(Ok(WorkDone::CommandFinished { id, data, .. }))) => {
+                saw_any = true;
                 pane.on_query_finished(id, data, true, ctx).unwrap();
             }
-            AppEvent::UiAppEvent(crate::ui::UiAppEvent::Modal(modal)) => modals.push(modal),
-            _ => {}
+            Ok(AppEvent::UiAppEvent(crate::ui::UiAppEvent::Modal(modal))) => {
+                saw_any = true;
+                modals.push(modal);
+            }
+            Ok(_) => {
+                saw_any = true;
+            }
+            Err(_) => break,
         }
     }
     modals
@@ -437,6 +454,8 @@ mod playlists_reinit {
         PlaylistSummary {
             id: id.to_owned(),
             name: id.to_owned(),
+            can_edit: true,
+            curator: None,
         }
     }
 

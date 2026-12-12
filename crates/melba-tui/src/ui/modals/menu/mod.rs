@@ -501,9 +501,14 @@ fn build_add_to_playlist_modal(
 ) {
     use crate::ui::modals::{input_modal::InputModal, select_modal::SelectModal};
 
-    let mut options: Vec<String> = playlists.iter().map(|p| p.name.clone()).collect();
+    // Only editable Apple Music playlists can receive tracks; read-only
+    // editorial/followed playlists are excluded so users cannot pick a
+    // guaranteed HTTP 403/405 target.
+    let editable: Vec<crate::model::PlaylistSummary> =
+        playlists.into_iter().filter(|p| p.can_edit).collect();
+    let mut options: Vec<String> = editable.iter().map(|p| p.name.clone()).collect();
     options.push(NEW_PLAYLIST_LABEL.to_owned());
-    let playlist_count = playlists.len();
+    let playlist_count = editable.len();
 
     let modal = SelectModal::builder()
         .ctx(ctx)
@@ -537,7 +542,7 @@ fn build_add_to_playlist_modal(
                 return Ok(());
             }
 
-            let Some(playlist) = playlists.get(idx) else {
+            let Some(playlist) = editable.get(idx) else {
                 return Ok(());
             };
             let playlist = playlist.clone();

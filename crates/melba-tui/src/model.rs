@@ -405,6 +405,10 @@ impl RepeatMode {
 pub struct PlaylistSummary {
     pub id: String,
     pub name: String,
+    /// Whether Apple Music allows editing tracks in this playlist (`attributes.canEdit`).
+    pub can_edit: bool,
+    /// Optional curator / owner display name (`attributes.curatorName`).
+    pub curator: Option<String>,
 }
 
 #[derive(Debug, Serialize, Default, PartialEq, derive_more::AsRef, Clone, Copy)]
@@ -590,14 +594,16 @@ pub enum Delete {
     },
 }
 
-/// A library artist (`/me/library/artists`, worker `FollowedArtists`).
+/// A library or catalog artist (`/me/library/artists` or catalog artist).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ArtistSummary {
     pub id: String,
     pub name: String,
+    /// Catalog artist id when known (resolved from `relationships.catalog` for `r.` library ids).
+    pub catalog_id: Option<String>,
 }
 
-/// A library album (`/me/library/albums`, worker `SavedAlbums`).
+/// A library or catalog album (`/me/library/albums` or catalog album).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AlbumSummary {
     pub id: String,
@@ -605,6 +611,10 @@ pub struct AlbumSummary {
     pub artist: String,
     pub year: Option<u16>,
     pub track_count: usize,
+    /// Catalog album id when known (resolved from `relationships.catalog` for `l.` library ids).
+    pub catalog_id: Option<String>,
+    /// Optional discography kind badge (`"Single"`, `"Live"`, `"Compilation"`).
+    pub release_kind: Option<String>,
 }
 
 /// Search scope: Apple Music catalog vs the user's library (worker `Search`).

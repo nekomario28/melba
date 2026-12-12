@@ -45,13 +45,30 @@ const FETCH_DATA: &str = "fetch_data";
 const PLAYLIST_INFO: &str = "preview";
 
 fn playlist_dir(playlist: &crate::model::PlaylistSummary) -> DirOrSong {
+    let display = if playlist.can_edit {
+        playlist.name.clone()
+    } else if let Some(curator) = playlist.curator.as_deref() {
+        format!("{} [RO · {curator}]", playlist.name)
+    } else {
+        format!("{} [RO]", playlist.name)
+    };
+    let mut metadata = HashMap::from([
+        ("playlist_id".to_owned(), playlist.id.clone()),
+        (
+            "can_edit".to_owned(),
+            if playlist.can_edit { "1" } else { "0" }.to_owned(),
+        ),
+    ]);
+    if let Some(curator) = &playlist.curator {
+        metadata.insert("curator".to_owned(), curator.clone());
+    }
     DirOrSong::Dir {
         name: playlist.id.clone(),
-        display_name: Some(playlist.name.clone()),
+        display_name: Some(display),
         full_path: String::new(),
         last_modified: chrono::DateTime::from_timestamp(0, 0).unwrap_or_default(),
         playlist: true,
-        metadata: HashMap::from([("playlist_id".to_owned(), playlist.id.clone())]),
+        metadata,
     }
 }
 
@@ -62,6 +79,24 @@ impl PlaylistsPane {
             browser: Browser::new(),
             initialized: false,
         }
+    }
+
+    fn current_playlist_is_editable(&self) -> bool {
+        let [playlist_id] = self.stack.path().as_slice() else {
+            return true;
+        };
+        let Some(parent) = self.stack.previous() else {
+            return true;
+        };
+        parent
+            .items
+            .iter()
+            .find(|item| item.as_path() == playlist_id.as_str())
+            .and_then(|item| match item {
+                DirOrSong::Dir { metadata, .. } => metadata.get("can_edit"),
+                DirOrSong::Song(_) => None,
+            })
+            .is_none_or(|flag| flag == "1")
     }
 
     fn fetch_playlists(&self, id: &'static str, ctx: &Ctx) {
@@ -294,6 +329,10 @@ impl BrowserPane<DirOrSong> for PlaylistsPane {
     fn delete<'a>(&self, items: impl Iterator<Item = (usize, &'a DirOrSong)>) -> Vec<Delete> {
         match self.stack().path().as_slice() {
             [playlist_id] => {
+                if !self.current_playlist_is_editable() {
+                    crate::status_warn!("This Apple Music playlist is read-only");
+                    return Vec::new();
+                }
                 let playlist_id = playlist_id.clone();
                 items
                     .filter_map(|(_, item)| match item {
@@ -322,10 +361,14 @@ impl BrowserPane<DirOrSong> for PlaylistsPane {
         false
     }
 
-    /// Inside a playlist, `DeleteFromPlaylist` removes the selected songs.
+    /// Inside an editable playlist, `DeleteFromPlaylist` removes the selected songs.
     fn current_playlist_id(&self) -> Option<String> {
         match self.stack().path().as_slice() {
-            [playlist_id] => Some(playlist_id.clone()),
+            [playlist_id] if self.current_playlist_is_editable() => Some(playlist_id.clone()),
+            [..] if !self.stack().path().as_slice().is_empty() => {
+                crate::status_warn!("This Apple Music playlist is read-only");
+                None
+            }
             _ => None,
         }
     }

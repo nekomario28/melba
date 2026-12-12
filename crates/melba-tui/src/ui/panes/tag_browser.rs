@@ -64,14 +64,14 @@ impl TagBrowserPane {
     }
 
     fn artist_dir(artist: &ArtistSummary) -> DirOrSong {
-        DirOrSong::name_display_name_with_metadata(
-            artist.id.clone(),
-            artist.name.clone(),
-            HashMap::from([
-                ("artist_id".to_owned(), artist.id.clone()),
-                ("artist_name".to_owned(), artist.name.clone()),
-            ]),
-        )
+        let mut metadata = HashMap::from([
+            ("artist_id".to_owned(), artist.id.clone()),
+            ("artist_name".to_owned(), artist.name.clone()),
+        ]);
+        if let Some(cid) = &artist.catalog_id {
+            metadata.insert("catalog_id".to_owned(), cid.clone());
+        }
+        DirOrSong::name_display_name_with_metadata(artist.id.clone(), artist.name.clone(), metadata)
     }
 
     fn album_dir(album: &AlbumSummary, display_mode: AlbumDisplayMode) -> DirOrSong {
@@ -259,6 +259,7 @@ impl BrowserPane<DirOrSong> for TagBrowserPane {
         if let DirOrSong::Dir { metadata, .. } = selected {
             if let Some(artist_id) = metadata.get("artist_id").cloned() {
                 let name = selected.format(&[], "", ctx);
+                let catalog_id = metadata.get("catalog_id").cloned();
                 ctx.query()
                     .id(FETCH_ALBUMS)
                     .replace_id(FETCH_ALBUMS)
@@ -268,6 +269,7 @@ impl BrowserPane<DirOrSong> for TagBrowserPane {
                         let artist = ArtistSummary {
                             id: artist_id,
                             name,
+                            catalog_id,
                         };
                         Ok(QueryResult::AlbumList {
                             data: client.library_artist_albums(&artist)?,
@@ -306,9 +308,11 @@ impl BrowserPane<DirOrSong> for TagBrowserPane {
                     client.album_songs(album_id)
                 } else if let Some(artist_id) = metadata.get("artist_id") {
                     let artist_name = metadata.get("artist_name").cloned().unwrap_or_default();
+                    let catalog_id = metadata.get("catalog_id").cloned();
                     let artist = ArtistSummary {
                         id: artist_id.clone(),
                         name: artist_name,
+                        catalog_id,
                     };
                     let mut songs = Vec::new();
                     for album in client.library_artist_albums(&artist)? {

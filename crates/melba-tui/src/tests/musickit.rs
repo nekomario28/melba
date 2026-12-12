@@ -367,3 +367,149 @@ fn contains_reports_in_library_or_loved() {
     // 1 loved-but-not-in-library → true; 2 in-library → true; 3 absent → false.
     assert_eq!(flags, vec![true, true, false]);
 }
+
+#[test]
+fn storefront_auto_detects_from_me_storefront_and_caches() {
+    let fake = Fake::start();
+    let dir = tempdir("storefront-auto");
+    std::fs::write(dir.join("dev-token"), fake_jwt(now() + 3600)).unwrap();
+    std::fs::write(dir.join("music-user-token"), "t").unwrap();
+    fake.on("GET", "/v1/me/storefront", 200, r#"{"data":[{"id":"US"}]}"#);
+    fake.on("GET", "/v1/catalog/us/search", 200, r#"{"results":{}}"#);
+    fake.on("GET", "/v1/catalog/us/search", 200, r#"{"results":{}}"#);
+    let mk = crate::musickit::MusicKit::new_auto(
+        crate::tests::musickit_fake::hosts(&fake.base),
+        crate::tests::musickit_fake::session(&dir),
+        None,
+        false,
+    );
+    mk.get("/search", &[("term", "a")]).unwrap();
+    mk.get("/search", &[("term", "b")]).unwrap();
+    assert_eq!(mk.storefront(), "us");
+    // Storefront lookup is cached after the first resolution.
+    assert_eq!(fake.hits("GET", "/v1/me/storefront").len(), 1);
+    assert_eq!(fake.hits("GET", "/v1/catalog/us/search").len(), 2);
+}
+
+#[test]
+fn ttml_handles_bare_seconds_suffix_and_multibyte_utf8() {
+    let ttml = r#"<tt><body><div>
+        <p begin="12.5s" end="15s">Bare with s</p>
+        <p begin="75.250" end="80.0">Bare seconds</p>
+        <p begin="01:02.日本語" end="01:05.0">Invalid frac no panic</p>
+    </div></body></tt>"#;
+    let l = ttml::ttml_to_lyrics(ttml);
+    assert_eq!(l.lines.len(), 3);
+    assert_eq!(l.lines[0].at_ms, Some(12_500));
+    assert_eq!(l.lines[1].at_ms, Some(75_250));
+    assert_eq!(l.lines[2].at_ms, None);
+    assert!(!l.synced);
+}
+
+#[test]
+fn http_error_extracts_title_and_truncates_utf8_safely() {
+    let fake = Fake::start();
+    let dir = tempdir("err-utf8");
+    std::fs::write(dir.join("dev-token"), fake_jwt(now() + 3600)).unwrap();
+    let jp_body = "あ".repeat(120); // 360 bytes, splits across 200-byte boundary
+    fake.on("GET", "/v1/catalog/jp/bad1", 500, &jp_body);
+    fake.on(
+        "GET",
+        "/v1/catalog/jp/bad2",
+        429,
+        r#"{"errors":[{"title":"Too Many Requests"}]}"#,
+    );
+    let mk = kit(&fake.base, &dir);
+    let e1 = mk.get("/bad1", &[]).unwrap_err().to_string();
+    assert!(e1.contains("HTTP 500"));
+    let e2 = mk.get("/bad2", &[]).unwrap_err().to_string();
+    assert!(e2.contains("HTTP 429 Too Many Requests"), "got {e2}");
+}
+
+#[test]
+fn unsave_tolerates_404_library_lookup_and_contains_skips_library_ids() {
+    let fake = Fake::start();
+    let dir = tempdir("unsave-404");
+    std::fs::write(dir.join("dev-token"), fake_jwt(now() + 3600)).unwrap();
+    std::fs::write(dir.join("music-user-token"), "t").unwrap();
+    fake.on("DELETE", "/v1/me/ratings/songs/42", 204, "");
+    // No /v1/catalog/jp/songs/42/library route registered → fake returns 404.
+    let mk = kit(&fake.base, &dir);
+    mk.unsave(&["stream:42".into()]).unwrap();
+    assert_eq!(fake.hits("DELETE", "/v1/me/ratings/songs/42").len(), 1);
+    // Library-only ids must never hit catalog /songs.
+    let flags = mk.contains(&["stream:i.libonly".into()]).unwrap();
+    assert_eq!(flags, vec![false]);
+    assert!(fake.hits("GET", "i.libonly").is_empty());
+    assert!(fake.hits("GET", "/v1/catalog/jp/songs?").is_empty());
+}
+
+#[test]
+fn playlist_summary_and_song_map_apple_music_metadata() {
+    let mut s = song_json("55");
+    s["attributes"]["audioTraits"] = json!(["lossless", "hi-res-lossless", "atmos"]);
+    s["attributes"]["contentRating"] = json!("explicit");
+    s["attributes"]["genreNames"] = json!(["Electronic"]);
+    s["attributes"]["discNumber"] = json!(2);
+    s["relationships"] = json!({
+        "artists": { "data": [{ "id": "ar99" }] },
+        "albums": { "data": [{ "id": "al88" }] }
+    });
+    let mapped = map::song(&s);
+    assert_eq!(
+        mapped.metadata["audio_traits"].first(),
+        "Hi-Res Lossless · Dolby Atmos"
+    );
+    assert_eq!(mapped.metadata["explicit"].first(), "Explicit");
+    assert_eq!(mapped.metadata["genre"].first(), "Electronic");
+    assert_eq!(mapped.metadata["disc"].first(), "2");
+    assert_eq!(mapped.metadata["artist_id"].first(), "ar99");
+    assert_eq!(mapped.metadata["album_id"].first(), "al88");
+
+    let ro = map::playlist_summary(&json!({
+        "id": "p.ro1",
+        "attributes": { "name": "Apple Curated", "canEdit": false, "curatorName": "Apple Music" }
+    }));
+    assert!(!ro.can_edit);
+    assert_eq!(ro.curator.as_deref(), Some("Apple Music"));
+    let rw = map::playlist_summary(&json!({
+        "id": "p.rw1",
+        "attributes": { "name": "My Mix", "canEdit": true }
+    }));
+    assert!(rw.can_edit);
+}
+
+#[test]
+fn artist_albums_merges_discography_views_and_similar_artists() {
+    let fake = Fake::start();
+    let dir = tempdir("discography");
+    std::fs::write(dir.join("dev-token"), fake_jwt(now() + 3600)).unwrap();
+    fake.on(
+        "GET",
+        "/v1/catalog/jp/artists/100/view/similar-artists",
+        200,
+        r#"{"data":[{"id":"200","attributes":{"name":"Peer One"}},{"id":"200","attributes":{"name":"Peer One"}}]}"#,
+    );
+    fake.on(
+        "GET",
+        "/v1/catalog/jp/artists/100",
+        200,
+        r#"{"data":[{"id":"100","views":{
+            "full-albums":{"data":[{"id":"a1","attributes":{"name":"LP One","artistName":"A","releaseDate":"2023-01-01","trackCount":10}}]},
+            "singles":{"data":[{"id":"a2","attributes":{"name":"Hit Single","artistName":"A","releaseDate":"2024-05-01","trackCount":1}}]},
+            "live-albums":{"data":[{"id":"a3","attributes":{"name":"Live Tokyo","artistName":"A","releaseDate":"2025-02-01","trackCount":12}}]}
+        }}]}"#,
+    );
+    let mk = std::sync::Arc::new(kit(&fake.base, &dir));
+    let catalog = crate::backend::Catalog::new(mk);
+    let albums = catalog.artist_albums("100").unwrap();
+    assert_eq!(albums.len(), 3);
+    assert_eq!(albums[0].release_kind, None);
+    assert_eq!(albums[1].release_kind.as_deref(), Some("Single"));
+    assert_eq!(albums[2].release_kind.as_deref(), Some("Live"));
+
+    let similar = catalog.similar_artists("100").unwrap();
+    assert_eq!(similar.len(), 1);
+    assert_eq!(similar[0].id, "200");
+    assert_eq!(similar[0].name, "Peer One");
+}

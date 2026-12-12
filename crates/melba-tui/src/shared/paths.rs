@@ -180,17 +180,17 @@ pub mod utils {
 
         use super::{tilde_expand, *};
 
-        #[test_case("~", "/home/some_user")]
+        #[test_case("~", "/srv/example_user")]
         #[test_case("~enene", "~enene")]
         #[test_case("~nope/", "~nope/")]
-        #[test_case("~/yes", "/home/some_user/yes")]
+        #[test_case("~/yes", "/srv/example_user/yes")]
         #[test_case("no/~/no", "no/~/no")]
         #[test_case("basic/path", "basic/path")]
         fn home_dir_present(input: &str, expected: &str) {
             let _lock = ENV.lock();
 
             ENV.clear();
-            ENV.set("HOME".to_string(), "/home/some_user".to_string());
+            ENV.set("HOME".to_string(), "/srv/example_user".to_string());
             assert_eq!(tilde_expand(input), expected);
         }
 
@@ -208,17 +208,17 @@ pub mod utils {
             assert_eq!(tilde_expand(input), expected);
         }
 
-        #[test_case("~", "/home/some_user")]
+        #[test_case("~", "/srv/example_user")]
         #[test_case("~enene", "~enene")]
         #[test_case("~nope/", "~nope/")]
-        #[test_case("~/yes", "/home/some_user/yes")]
+        #[test_case("~/yes", "/srv/example_user/yes")]
         #[test_case("no/~/no", "no/~/no")]
         #[test_case("basic/path", "basic/path")]
         fn home_dir_present_path(input: &str, expected: &str) {
             let _lock = ENV.lock();
 
             ENV.clear();
-            ENV.set("HOME".to_string(), "/home/some_user".to_string());
+            ENV.set("HOME".to_string(), "/srv/example_user".to_string());
 
             let got = tilde_expand_path(&PathBuf::from(input));
             assert_eq!(got, PathBuf::from(expected));
@@ -240,8 +240,8 @@ pub mod utils {
             assert_eq!(got, PathBuf::from(expected));
         }
 
-        #[test_case("$HOME", "/home/some_user")]
-        #[test_case("$HOME/yes", "/home/some_user/yes")]
+        #[test_case("$HOME", "/srv/example_user")]
+        #[test_case("$HOME/yes", "/srv/example_user/yes")]
         #[test_case("start/$VALUE/end", "start/path/end")]
         #[test_case("$EMPTY/path", "/path")]
         #[test_case("start/$EMPTY/end", "start//end")]
@@ -252,14 +252,14 @@ pub mod utils {
             let _lock = ENV.lock();
 
             ENV.clear();
-            ENV.set("HOME".to_string(), "/home/some_user".to_string());
+            ENV.set("HOME".to_string(), "/srv/example_user".to_string());
             ENV.set("VALUE".to_string(), "path".to_string());
             ENV.set("EMPTY".to_string(), String::new());
             assert_eq!(env_var_expand(input), expected);
         }
 
-        #[test_case("$HOME", "/home/some_user")]
-        #[test_case("$HOME/yes", "/home/some_user/yes")]
+        #[test_case("$HOME", "/srv/example_user")]
+        #[test_case("$HOME/yes", "/srv/example_user/yes")]
         #[test_case("/start/$VALUE/end", "/start/path/end")]
         #[test_case("$EMPTY/path", "/path")]
         #[test_case("/start/$EMPTY/end", "/start//end")]
@@ -269,7 +269,7 @@ pub mod utils {
             let _lock = ENV.lock();
 
             ENV.clear();
-            ENV.set("HOME".to_string(), "/home/some_user".to_string());
+            ENV.set("HOME".to_string(), "/srv/example_user".to_string());
             ENV.set("VALUE".to_string(), "path".to_string());
             ENV.set("EMPTY".to_string(), String::new());
             let got = absolute_env_var_expand_path(PathBuf::from(input).as_path())

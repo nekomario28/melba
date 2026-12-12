@@ -193,22 +193,8 @@ impl<'panes> PaneContainer<'panes> {
                 )?))
             }
             PaneType::Empty => Ok(Panes::Empty(&mut self.empty)),
-            unported => {
-                Self::warn_unported_once(unported);
-                Ok(Panes::Empty(&mut self.empty))
-            }
-        }
-    }
-
-    fn warn_unported_once(pane: &PaneType) {
-        use std::sync::{Mutex, OnceLock};
-
-        static WARNED: OnceLock<Mutex<std::collections::HashSet<String>>> = OnceLock::new();
-        let warned = WARNED.get_or_init(|| Mutex::new(std::collections::HashSet::new()));
-        if let Ok(mut warned) = warned.lock()
-            && warned.insert(format!("{pane:?}"))
-        {
-            log::warn!("Pane {pane:?} is not ported yet in melba-tui; rendering EmptyPane");
+            #[cfg(debug_assertions)]
+            PaneType::Logs | PaneType::FrameCount => Ok(Panes::Empty(&mut self.empty)),
         }
     }
 }

@@ -100,6 +100,8 @@ fn library_data() -> LibraryData {
                 artist: artist.name.clone(),
                 year: Some(year),
                 track_count: uris.len(),
+                catalog_id: Some(id.to_owned()),
+                release_kind: None,
             },
             artist.id.clone(),
             uris,
@@ -110,6 +112,7 @@ fn library_data() -> LibraryData {
     let cassia = ArtistSummary {
         id: "ar-1".into(),
         name: "Cassia Vale".into(),
+        catalog_id: Some("ar-1".into()),
     };
     push_album(
         &cassia,
@@ -217,6 +220,7 @@ fn library_data() -> LibraryData {
     let quiet = ArtistSummary {
         id: "ar-2".into(),
         name: "The Quiet Array".into(),
+        catalog_id: Some("ar-2".into()),
     };
     push_album(
         &quiet,
@@ -314,6 +318,7 @@ fn library_data() -> LibraryData {
     let vesper = ArtistSummary {
         id: "ar-3".into(),
         name: "Vesper Line".into(),
+        catalog_id: Some("ar-3".into()),
     };
     push_album(
         &vesper,
@@ -380,6 +385,7 @@ fn library_data() -> LibraryData {
     let maren = ArtistSummary {
         id: "ar-4".into(),
         name: "Maren Hollow".into(),
+        catalog_id: Some("ar-4".into()),
     };
     push_album(
         &maren,
@@ -449,6 +455,7 @@ fn library_data() -> LibraryData {
     let extra_artists = vec![ArtistSummary {
         id: "ar-9".to_owned(),
         name: "Static Choir".to_owned(),
+        catalog_id: Some("ar-9".to_owned()),
     }];
     let extra_albums = vec![(
         AlbumSummary {
@@ -457,6 +464,8 @@ fn library_data() -> LibraryData {
             artist: "Static Choir".to_owned(),
             year: Some(2025),
             track_count: 2,
+            catalog_id: Some("al-9".to_owned()),
+            release_kind: None,
         },
         "ar-9".to_owned(),
         vec!["stream:2001".to_owned(), "stream:2002".to_owned()],
@@ -586,6 +595,8 @@ impl Default for FixtureState {
                     PlaylistSummary {
                         id: "pl-1".to_owned(),
                         name: "Evening Rotation".to_owned(),
+                        can_edit: true,
+                        curator: None,
                     },
                     Vec::new(),
                 ),
@@ -593,6 +604,8 @@ impl Default for FixtureState {
                     PlaylistSummary {
                         id: "pl-2".to_owned(),
                         name: "Quiet Focus".to_owned(),
+                        can_edit: true,
+                        curator: None,
                     },
                     vec!["stream:1014".to_owned(), "stream:1015".to_owned()],
                 ),
@@ -600,6 +613,8 @@ impl Default for FixtureState {
                     PlaylistSummary {
                         id: "pl-3".to_owned(),
                         name: "Weekend Circuit".to_owned(),
+                        can_edit: true,
+                        curator: None,
                     },
                     vec!["stream:1016".to_owned(), "stream:1018".to_owned()],
                 ),
@@ -609,6 +624,8 @@ impl Default for FixtureState {
                     PlaylistSummary {
                         id: "mfy-1".to_owned(),
                         name: "Morning Blend".to_owned(),
+                        can_edit: false,
+                        curator: Some("Apple Music".to_owned()),
                     },
                     vec![
                         "stream:1002".to_owned(),
@@ -620,6 +637,8 @@ impl Default for FixtureState {
                     PlaylistSummary {
                         id: "mfy-2".to_owned(),
                         name: "Deep Focus Mix".to_owned(),
+                        can_edit: false,
+                        curator: Some("Apple Music".to_owned()),
                     },
                     vec![
                         "stream:1007".to_owned(),
@@ -990,6 +1009,8 @@ impl Backend for FixtureState {
         let summary = PlaylistSummary {
             id: format!("pl-{}", self.next_playlist_id),
             name: name.to_owned(),
+            can_edit: true,
+            curator: None,
         };
         self.next_playlist_id += 1;
         self.playlists.push((summary.clone(), Vec::new()));
@@ -1339,6 +1360,18 @@ impl Backend for FixtureState {
             .chain(&self.library.extra_albums)
             .filter(|(_, aid, _)| aid == artist_id)
             .map(|(a, _, _)| a.clone())
+            .collect())
+    }
+
+    fn similar_artists(&mut self, artist_id: &str) -> Result<Vec<ArtistSummary>> {
+        Ok(self
+            .library
+            .artists
+            .iter()
+            .chain(&self.library.extra_artists)
+            .filter(|a| a.id != artist_id)
+            .take(2)
+            .cloned()
             .collect())
     }
 
@@ -1766,6 +1799,13 @@ impl Backend for Fixture {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .artist_albums(artist_id)
+    }
+
+    fn similar_artists(&mut self, artist_id: &str) -> Result<Vec<ArtistSummary>> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .similar_artists(artist_id)
     }
 
     fn playlist_duplicates(&mut self, playlist_id: &str, uris: &[String]) -> Result<Vec<String>> {
