@@ -116,7 +116,7 @@ rfd = "0.18.0"
 rand = "0.10"
 open = "5"
 percent-encoding = "2"
-jiff = "0.2"
+jiff = "1.1"
 unicode-bidi = "0.3"
 
 [target.'cfg(target_os = "macos")'.dependencies]
