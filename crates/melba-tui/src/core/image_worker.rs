@@ -18,7 +18,12 @@ pub fn init(
     std::thread::Builder::new()
         .name("image-worker".to_owned())
         .spawn(move || {
-            while let Ok(req) = work_rx.recv() {
+            while let Ok(mut req) = work_rx.recv() {
+                // Coalesce back-to-back resize requests (e.g. rapid skips or
+                // window resizes) so only the newest image is decoded/encoded.
+                while let Ok(newer) = work_rx.try_recv() {
+                    req = newer;
+                }
                 let result = handle_work_request(req);
                 try_skip!(
                     event_tx.send(AppEvent::WorkDone(Ok(result))),

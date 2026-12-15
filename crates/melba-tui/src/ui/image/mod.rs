@@ -26,7 +26,6 @@ pub mod iterm2;
 pub mod kitty;
 pub mod sixel;
 
-#[allow(unused)]
 pub trait Backend {
     type EncodedData;
     fn hide(
@@ -35,7 +34,7 @@ pub trait Backend {
         size: Rect,
         bg_color: Option<crossterm::style::Color>,
     ) -> Result<()>;
-    fn cleanup(self: Box<Self>, rect: Rect) -> Result<()> {
+    fn cleanup(self: Box<Self>, _rect: Rect) -> Result<()> {
         Ok(())
     }
     fn display(&mut self, w: &mut impl Write, data: Self::EncodedData, ctx: &Ctx) -> Result<()>;
@@ -53,34 +52,31 @@ pub fn clear_area(
     bg_color: Option<crossterm::style::Color>,
     area: Rect,
 ) -> Result<()> {
+    let capacity: usize = 2usize * area.width as usize * area.height as usize + 64;
+    let mut buf = Vec::with_capacity(capacity);
     // Always reset SGR first when no explicit background color is configured:
     // `SetColors(Colors { background: None, .. })` is a no-op in crossterm,
     // which otherwise leaves Ratatui's last highlight/white background active
     // and paints solid white bands above/below Sixel artwork.
     match bg_color {
         Some(bg) => queue!(
-            w,
+            buf,
             SetColors(Colors {
                 background: Some(bg),
                 foreground: None,
             })
         )?,
-        None => queue!(w, ResetColor)?,
+        None => queue!(buf, ResetColor)?,
     }
-    queue!(w, SavePosition)?;
-    let capacity: usize = 2usize * area.width as usize * area.height as usize;
-    let mut buf = Vec::with_capacity(capacity);
+    queue!(buf, SavePosition)?;
     for y in area.top()..area.bottom() {
         csi_move!(buf, area.x, y)?;
-        for _ in 0..area.width {
-            write!(buf, " ")?;
-        }
+        buf.resize(buf.len() + usize::from(area.width), b' ');
     }
+    queue!(buf, RestorePosition, ResetColor)?;
 
     w.write_all(&buf)?;
     w.flush()?;
-    queue!(w, RestorePosition)?;
-    queue!(w, ResetColor)?;
 
     Ok(())
 }

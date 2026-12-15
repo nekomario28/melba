@@ -1,7 +1,7 @@
 // Derived from rmpc rmpc/src/ui/image/iterm2.rs @ 3f5bb1e5d47ad16caff0f43960a9319e0d209a58.
 // rmpc is BSD-3-Clause: (c) 2024 mierak and contributors; see licenses/LICENSE-rmpc.txt and PROVENANCE.md.
 // Adapted: `shared::tmux` -> `crate::tmux`; upstream logic unchanged
-use std::io::Write;
+use std::{io::Write, sync::Arc};
 
 use anyhow::{Result, bail};
 use base64::Engine;
@@ -20,10 +20,10 @@ use crate::{
     ui::image::clear_area,
 };
 
-#[derive(derive_more::Debug)]
+#[derive(Clone, derive_more::Debug)]
 pub struct EncodedData {
     #[debug(skip)]
-    content: String,
+    content: Arc<str>,
     aligned_area: Rect,
     size: usize,
     img_width_px: u32,
@@ -105,7 +105,7 @@ impl Backend for Iterm2 {
 
         log::debug!(compressed_bytes = data.len(), image_bytes = len, elapsed:? = start.elapsed(); "encoded data");
         Ok(EncodedData {
-            content: data,
+            content: data.into(),
             size: len,
             img_width_px: width_px,
             img_height_px: height_px,

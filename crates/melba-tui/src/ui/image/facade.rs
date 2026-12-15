@@ -9,10 +9,32 @@ use ratatui::{layout::Rect, prelude::IntoCrossterm};
 
 use super::{Backend, block::Block, iterm2::Iterm2, kitty::Kitty, sixel::Sixel};
 use crate::{
-    config::album_art::ImageMethod,
+    config::{
+        Size,
+        album_art::{HorizontalAlign, ImageMethod, VerticalAlign},
+    },
     ctx::Ctx,
     shared::{events::WorkRequest, macros::status_error, terminal::TERMINAL},
 };
+
+#[derive(Debug, Clone)]
+struct EncodeKey {
+    source: Arc<Vec<u8>>,
+    area: Rect,
+    max_size: Size,
+    halign: HorizontalAlign,
+    valign: VerticalAlign,
+}
+
+impl EncodeKey {
+    fn matches(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.source, &other.source)
+            && self.area == other.area
+            && self.max_size == other.max_size
+            && self.halign == other.halign
+            && self.valign == other.valign
+    }
+}
 
 #[derive(Debug)]
 pub struct AlbumArtFacade {
@@ -23,6 +45,8 @@ pub struct AlbumArtFacade {
     work_tx: Sender<WorkRequest>,
     is_showing: bool,
     request_queue: Vec<Arc<Vec<u8>>>,
+    in_flight: Option<EncodeKey>,
+    last_encoded: Option<(EncodeKey, EncodeData)>,
 }
 
 #[derive(Debug, Default)]
@@ -35,7 +59,7 @@ enum ImageBackend {
     None,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub enum EncodeData {
     Kitty(<Kitty as Backend>::EncodedData),
     Iterm2(<Iterm2 as Backend>::EncodedData),
@@ -64,6 +88,8 @@ impl AlbumArtFacade {
             work_tx: ctx.work_sender.clone(),
             is_showing: false,
             request_queue: Vec::new(),
+            in_flight: None,
+            last_encoded: None,
         }
     }
 
@@ -94,11 +120,28 @@ impl AlbumArtFacade {
         let data = data.into();
         self.current_album_art = Some(Arc::clone(&data));
 
+        let key = EncodeKey {
+            source: Arc::clone(&data),
+            area: size,
+            max_size,
+            halign,
+            valign,
+        };
+        if self.request_queue.is_empty()
+            && let Some((cached_key, cached_data)) = &self.last_encoded
+            && cached_key.matches(&key)
+        {
+            let encoded = cached_data.clone();
+            self.write_encoded(encoded, ctx);
+            return Ok(());
+        }
+
         self.request_queue.push(Arc::clone(&data));
         if self.request_queue.len() > 1 {
             log::debug!("Image encode request already in flight, queueing the new one.");
             return Ok(());
         }
+        self.in_flight = Some(key);
 
         match &mut self.image_backend {
             ImageBackend::Kitty(_kitty) => {
@@ -142,6 +185,7 @@ impl AlbumArtFacade {
 
     pub fn image_processing_failed(&mut self, err: &anyhow::Error, ctx: &Ctx) -> Result<()> {
         status_error!("Failed to process album art image: {err:?}");
+        self.in_flight = None;
 
         if let Some(req_data) = self.request_queue.pop()
             && !self.request_queue.is_empty()
@@ -154,6 +198,7 @@ impl AlbumArtFacade {
     }
 
     pub fn display(&mut self, data: EncodeData, ctx: &Ctx) -> Result<()> {
+        let finished_key = self.in_flight.take();
         if !self.is_showing {
             log::trace!("Not showing image because its not supposed to be displayed anymore");
             self.request_queue.clear();
@@ -170,7 +215,17 @@ impl AlbumArtFacade {
         }
 
         log::debug!(data:?, area:? = self.last_size; "Received encoded data");
+        if let Some(key) = finished_key
+            && !matches!(data, EncodeData::Empty)
+        {
+            self.last_encoded = Some((key, data.clone()));
+        }
+        self.write_encoded(data, ctx);
 
+        Ok(())
+    }
+
+    fn write_encoded(&mut self, data: EncodeData, ctx: &Ctx) {
         let w = TERMINAL.writer();
         let mut w = w.lock();
         let w = w.by_ref();
@@ -208,8 +263,6 @@ impl AlbumArtFacade {
         if let Err(err) = result {
             status_error!("Failed to display image {err:#}");
         }
-
-        Ok(())
     }
 
     pub fn hide(&mut self, ctx: &Ctx) -> Result<()> {
@@ -224,6 +277,7 @@ impl AlbumArtFacade {
             .map(|c| c.into_crossterm());
 
         self.request_queue.clear();
+        self.in_flight = None;
         match &mut self.image_backend {
             ImageBackend::Kitty(s) => s.hide(w, self.last_size, c)?,
             ImageBackend::Iterm2(s) => s.hide(w, self.last_size, c)?,

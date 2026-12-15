@@ -20,7 +20,6 @@ pub use crate::backend::BackendRequest;
 
 /// Request envelope to the client thread; counterpart of `ClientRequest`.
 /// Lives in `crate::backend` next to the types it wraps.
-#[allow(unused)]
 pub type ClientRequest = BackendRequest;
 
 /// Worker-thread request; upstream `WorkRequest` minus the excluded
@@ -83,18 +82,12 @@ pub enum AppEvent {
     UiEvent(UiEvent),
     Reconnected,
     LostConnection,
-    TmuxHook {
-        hook: String,
-    },
     ConfigChanged {
         config: Box<Config>,
         keep_old_theme: bool,
     },
     ThemeChanged {
         theme: Box<UiConfig>,
-    },
-    RemoteSwitchTab {
-        tab_name: String,
     },
     IgnoreBackendEvent(crate::model::BackendEvent),
     UnIgnoreBackendEvent(crate::model::BackendEvent),

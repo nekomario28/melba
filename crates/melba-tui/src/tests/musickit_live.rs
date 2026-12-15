@@ -155,9 +155,7 @@ fn musickit_live() {
     }
     report("recently played", &count!(backend.recently_played(10)));
     report("made for you", &count!(backend.made_for_you()));
-    report("top songs", &count!(backend.top_songs()));
     report("top artists", &count!(backend.top_artists()));
-    report("recommendations", &count!(backend.recommendations()));
     let uris: Vec<String> = songs.iter().take(3).map(|s| s.file.clone()).collect();
     if !uris.is_empty() {
         report("is_favorite", &backend.is_favorite(&uris).map(|f| f.len()));

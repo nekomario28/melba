@@ -139,13 +139,9 @@ pub trait Backend {
     /// Catalog "Made for you" playlists (`MadeForYou`). Their ids are
     /// accepted by `playlist_songs` like library playlist ids.
     fn made_for_you(&mut self) -> Result<Vec<PlaylistSummary>>;
-    /// The user's top songs (`TopTracks`).
-    fn top_songs(&mut self) -> Result<Vec<Song>>;
     /// The user's top artists (`TopArtists`); may include catalog artists
     /// that are not in the library.
     fn top_artists(&mut self) -> Result<Vec<ArtistSummary>>;
-    /// Catalog recommendations (`Recommendations`).
-    fn recommendations(&mut self) -> Result<Vec<Song>>;
     /// Catalog artist page, top-songs group (`ArtistTopTracks`).
     fn artist_top_songs(&mut self, artist_id: &str) -> Result<Vec<Song>>;
     /// Catalog artist page, albums group (`ArtistAlbums`, catalog).
@@ -417,7 +413,6 @@ pub struct BackendCommand {
 
 /// Request envelope to the client thread; counterpart of `ClientRequest`.
 #[derive(Debug)]
-#[allow(unused)]
 pub enum BackendRequest {
     Query(BackendQuery),
     QuerySync(BackendQuerySync),
@@ -538,7 +533,6 @@ pub fn surface_error(err: &anyhow::Error) -> ErrorSurface {
 }
 
 /// Track-state helpers shared by backends.
-#[allow(unused)]
 pub fn state_from_str(s: &str) -> State {
     match s {
         "Playing" => State::Play,

@@ -118,6 +118,7 @@ Local commits, unpublished until the slice-2 gates below all pass.
 | S3b | 3 | landed `dc96130` | evidence against a real `melbad serve` from this tree on a private bus (private PipeWire with only a null sink, temp HOME/XDG, generated WAV files, `unshare -rn`; ignored test `melbad_e2e`); default backend becomes `melbad` |
 | S4a | 4 | landed `6477435` | remove operations Apple Music does not have instead of warning about them: queue Shuffle (`X`) and queue sort (column, modal, header click), `config`/`theme` CLI stubs, unused external-command parser `shared/args.rs` |
 | S4b | 4 | landed | catalog lane + melba-tui's own MusicKit client; every Apple Music read/write in the `Backend` trait answered for real; `Unavailable` replaced by `SignInRequired`; UI-thread `query_sync` replaced by `catalog_then` (catalog-lane fetch, follow-up on the UI thread); loopback HTTP fake tests and a read-only live smoke (`musickit_live`) |
+| S4c | 4 | landed | shared zero-dep `crates/melba-core` (TTML, storefront validation, `track_uri`, `art_cache_filename` 640x640 shared with GUI); 4-worker `RwLock` catalog pool + startup pre-warm + single-flight token/storefront init; Queue-first default layout with clickable transport/mode icons & Up Next shuffle order; Konsole Sixel + 6-row band encoder + encoded art cache; mouse/seek optimism & non-Queue browser/search fixes |
 | — | 5 | last | audit, notices, evidence, release inclusion |
 
 ### Apple Music capability matrix (directive 2026-11-21)
@@ -274,15 +275,19 @@ does not have are removed, never kept as an action that only warns.
   lane and `then` runs on the UI thread through `AppEvent::RunOnUi`.
   `query_sync` is test-only, and a source guard bans it under `src/ui/`.
 - Catalog lane: Apple Music requests take hundreds of milliseconds, and the
-  backend thread also carries transport. A second backend thread serves
+  backend thread also carries transport. A 4-worker catalog thread pool serves
   queries and commands marked `Lane::Catalog` (pure Apple Music reads and
-  writes); queue mutations stay on the player lane even when they resolve
-  catalog items first, so daemon edits keep one order. The catalog-lane
+  writes) backed by an `RwLock` TTL cache, startup pre-warming, and
+  single-flight token/storefront initialization; queue mutations stay on the
+  single-threaded player lane so daemon edits keep one order. The catalog-lane
   backend refuses player operations (a routing bug, not a user state).
   Fixture serves both lanes from shared state so every UI test exercises
   the routing.
 - Artwork: `file://` from the daemon cover cache as before; `https` artwork
-  fetched without tokens, 8 MiB cap, `{w}x{h}` filled, as `mk.artwork_bytes`.
+  fetched at 640×640 without tokens (8 MiB cap) and shared directly with the
+  GUI through `~/.cache/melba/art/<sha1(url)>` via `melba-core`. The image
+  worker coalesces queued resize requests, Sixel encodes 6-row bands, and
+  `AlbumArtFacade` caches the last encoded artwork for instant tab/modal redraw.
 - Evidence: unit tests on synthetic JSON (invented names) and a loopback
   HTTP fake that records method, host, path, query, headers and body; a
   live smoke against the real account is read-only (GETs), prints counts

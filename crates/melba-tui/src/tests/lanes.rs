@@ -285,16 +285,8 @@ impl Backend for Gated {
         self.fixture.made_for_you()
     }
 
-    fn top_songs(&mut self) -> Result<Vec<Song>> {
-        self.fixture.top_songs()
-    }
-
     fn top_artists(&mut self) -> Result<Vec<ArtistSummary>> {
         self.fixture.top_artists()
-    }
-
-    fn recommendations(&mut self) -> Result<Vec<Song>> {
-        self.fixture.recommendations()
     }
 
     fn artist_top_songs(&mut self, artist_id: &str) -> Result<Vec<Song>> {

@@ -13,10 +13,10 @@ pub mod ttml;
 use std::{
     fmt,
     path::PathBuf,
-    sync::Mutex,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
+use parking_lot::{Mutex, RwLock};
 use serde_json::Value;
 
 use crate::backend::SignInRequired;
@@ -101,11 +101,16 @@ pub struct MusicKit {
     http: ureq::Agent,
     hosts: Hosts,
     session: Session,
-    dev: Mutex<Option<String>>,
+    dev: RwLock<Option<String>>,
+    /// Serializes cold developer-token fetches so the 4 catalog workers do not
+    /// redundantly download the storefront JS bundle in parallel.
+    dev_fetch: Mutex<()>,
     /// Explicit storefront override (`MELBA_STORE` or test constructor).
     storefront_override: Option<String>,
     /// Auto-detected account storefront from `/v1/me/storefront`.
-    storefront_cache: Mutex<Option<String>>,
+    storefront_cache: RwLock<Option<String>>,
+    /// Serializes the initial `/v1/me/storefront` lookup across workers.
+    storefront_fetch: Mutex<()>,
     /// Live-smoke guard: when set, non-GET requests fail before the wire.
     read_only: bool,
 }
@@ -190,9 +195,11 @@ impl MusicKit {
             http: ureq::Agent::new_with_config(config),
             hosts,
             session,
-            dev: Mutex::new(None),
+            dev: RwLock::new(None),
+            dev_fetch: Mutex::new(()),
             storefront_override,
-            storefront_cache: Mutex::new(None),
+            storefront_cache: RwLock::new(None),
+            storefront_fetch: Mutex::new(()),
             read_only,
         }
     }
@@ -211,16 +218,18 @@ impl MusicKit {
         if let Some(sf) = &self.storefront_override {
             return sf.clone();
         }
-        if let Some(sf) = self.storefront_cache.lock().ok().and_then(|c| c.clone()) {
+        if let Some(sf) = self.storefront_cache.read().clone() {
+            return sf;
+        }
+        let _guard = self.storefront_fetch.lock();
+        if let Some(sf) = self.storefront_cache.read().clone() {
             return sf;
         }
         if self.user_token().is_some()
             && let Ok(v) = self.me_get("/storefront", &[])
             && let Some(sf) = v["data"][0]["id"].as_str().and_then(normalize_storefront)
         {
-            if let Ok(mut cache) = self.storefront_cache.lock() {
-                *cache = Some(sf.clone());
-            }
+            *self.storefront_cache.write() = Some(sf.clone());
             return sf;
         }
         "jp".to_owned()
@@ -244,7 +253,11 @@ impl MusicKit {
     /// `force` skips both caches — used by the 401 retry, which must
     /// actually refetch rather than re-trust the rejected token.
     fn dev_token_inner(&self, force: bool) -> MResult<String> {
-        if !force && let Some(t) = self.dev.lock().ok().and_then(|d| d.clone()) {
+        if !force && let Some(t) = self.dev.read().clone() {
+            return Ok(t);
+        }
+        let _guard = self.dev_fetch.lock();
+        if !force && let Some(t) = self.dev.read().clone() {
             return Ok(t);
         }
         let cached = (!force)
@@ -264,9 +277,7 @@ impl MusicKit {
             }
             t
         };
-        if let Ok(mut d) = self.dev.lock() {
-            *d = Some(t.clone());
-        }
+        *self.dev.write() = Some(t.clone());
         Ok(t)
     }
 
@@ -293,9 +304,7 @@ impl MusicKit {
     /// Drop the in-memory token only; the shared cache file is overwritten
     /// by the successful refetch, never deleted by us.
     fn invalidate_dev(&self) {
-        if let Ok(mut d) = self.dev.lock() {
-            *d = None;
-        }
+        *self.dev.write() = None;
     }
 
     /// music.apple.com's storefront HTML links an app bundle embedding

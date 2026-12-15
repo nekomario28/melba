@@ -1,8 +1,6 @@
 // Derived from rmpc rmpc/src/ui/modals/menu/modal.rs @ 3f5bb1e5d47ad16caff0f43960a9319e0d209a58.
 // rmpc is BSD-3-Clause: (c) 2024 mierak and contributors; see licenses/LICENSE-rmpc.txt and PROVENANCE.md.
 // Adapted: `MpdQueryResult` -> `QueryResult`; otherwise verbatim.
-use std::borrow::Cow;
-
 use anyhow::Result;
 use itertools::Itertools;
 use ratatui::{
@@ -14,10 +12,7 @@ use ratatui::{
     widgets::{Block, Borders, Clear},
 };
 
-use super::{
-    Section, SectionType, input_section::InputSection, list_section::ListSection,
-    multi_action_section::MultiActionSection,
-};
+use super::{Section, SectionType, list_section::ListSection};
 use crate::{
     config::keys::CommonAction,
     ctx::Ctx,
@@ -34,8 +29,8 @@ use crate::{
 };
 
 #[derive(Debug)]
-pub struct MenuModal<'a> {
-    sections: Vec<SectionType<'a>>,
+pub struct MenuModal {
+    sections: Vec<SectionType>,
     sections_labels: Vec<Vec<String>>,
     current_section_idx: usize,
     areas: Vec<Rect>,
@@ -46,7 +41,7 @@ pub struct MenuModal<'a> {
     filter_buffer_id: BufferId,
 }
 
-impl Modal for MenuModal<'_> {
+impl Modal for MenuModal {
     fn id(&self) -> Id {
         self.id
     }
@@ -286,7 +281,7 @@ impl Modal for MenuModal<'_> {
     }
 }
 
-impl<'a> MenuModal<'a> {
+impl MenuModal {
     pub fn new(_ctx: &Ctx) -> Self {
         Self {
             sections: Vec::default(),
@@ -436,40 +431,6 @@ impl<'a> MenuModal<'a> {
         if let Some(mut section) = section {
             section.state.set_content_len(Some(section.items.len()));
             self.sections.push(SectionType::Menu(section));
-            self.areas.push(Rect::default());
-        }
-        self
-    }
-
-    pub fn multi_section(
-        mut self,
-        ctx: &Ctx,
-        cb: impl FnOnce(MultiActionSection) -> Option<MultiActionSection<'_>>,
-    ) -> Self {
-        let section = MultiActionSection::new(
-            ctx.config
-                .as_text_style()
-                .patch(ctx.config.theme.current_item_style),
-        );
-        let section = cb(section);
-        if let Some(mut section) = section {
-            section.build();
-            self.sections.push(SectionType::Multi(section));
-            self.areas.push(Rect::default());
-        }
-        self
-    }
-
-    pub fn input_section(
-        mut self,
-        _ctx: &Ctx,
-        label: impl Into<Cow<'a, str>>,
-        cb: impl FnOnce(InputSection) -> Option<InputSection<'_>>,
-    ) -> Self {
-        let section = InputSection::new(label);
-        let section = cb(section);
-        if let Some(section) = section {
-            self.sections.push(SectionType::Input(section));
             self.areas.push(Rect::default());
         }
         self

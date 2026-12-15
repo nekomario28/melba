@@ -69,9 +69,6 @@ struct LibraryData {
     extra_artists: Vec<ArtistSummary>,
     extra_albums: Vec<(AlbumSummary, String, Vec<String>)>,
     recently: Vec<String>,
-    /// Home sections: uris resolved through `catalog`.
-    top_songs: Vec<String>,
-    recommended: Vec<String>,
     top_artists: Vec<ArtistSummary>,
 }
 
@@ -500,20 +497,8 @@ fn library_data() -> LibraryData {
         "stream:1006".to_owned(),
     ];
 
-    // Home sections: invented picks from the same catalog. `recommended`
-    // includes a catalog-only song; `top_artists` mixes a library artist
-    // with the catalog-only Static Choir.
-    let top_songs = vec![
-        "stream:1003".to_owned(),
-        "stream:1011".to_owned(),
-        "stream:1017".to_owned(),
-        "stream:1024".to_owned(),
-    ];
-    let recommended = vec![
-        "stream:1005".to_owned(),
-        "stream:1015".to_owned(),
-        "stream:2001".to_owned(),
-    ];
+    // Home sections: `top_artists` mixes library artists with the catalog-only
+    // Static Choir.
     let top_artists = vec![
         artists[0].clone(),
         artists[1].clone(),
@@ -528,8 +513,6 @@ fn library_data() -> LibraryData {
         extra_artists,
         extra_albums,
         recently,
-        top_songs,
-        recommended,
         top_artists,
     }
 }
@@ -1301,38 +1284,8 @@ impl Backend for FixtureState {
         Ok(self.made_for_you.iter().map(|(p, _)| p.clone()).collect())
     }
 
-    fn top_songs(&mut self) -> Result<Vec<Song>> {
-        Ok(self
-            .library
-            .top_songs
-            .iter()
-            .filter_map(|uri| {
-                self.library
-                    .catalog
-                    .iter()
-                    .find(|s| &s.file == uri)
-                    .cloned()
-            })
-            .collect())
-    }
-
     fn top_artists(&mut self) -> Result<Vec<ArtistSummary>> {
         Ok(self.library.top_artists.clone())
-    }
-
-    fn recommendations(&mut self) -> Result<Vec<Song>> {
-        Ok(self
-            .library
-            .recommended
-            .iter()
-            .filter_map(|uri| {
-                self.library
-                    .catalog
-                    .iter()
-                    .find(|s| &s.file == uri)
-                    .cloned()
-            })
-            .collect())
     }
 
     fn artist_top_songs(&mut self, artist_id: &str) -> Result<Vec<Song>> {
@@ -1772,25 +1725,11 @@ impl Backend for Fixture {
             .made_for_you()
     }
 
-    fn top_songs(&mut self) -> Result<Vec<Song>> {
-        self.inner
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .top_songs()
-    }
-
     fn top_artists(&mut self) -> Result<Vec<ArtistSummary>> {
         self.inner
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .top_artists()
-    }
-
-    fn recommendations(&mut self) -> Result<Vec<Song>> {
-        self.inner
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .recommendations()
     }
 
     fn artist_top_songs(&mut self, artist_id: &str) -> Result<Vec<Song>> {

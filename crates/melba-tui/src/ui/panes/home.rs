@@ -260,20 +260,15 @@ impl BrowserPane<DirOrSong> for HomePane {
 
         if let Some(section) = metadata.get("home_section").cloned() {
             match section.as_str() {
-                "liked" | "topsongs" | "reco" => {
+                "liked" => {
                     ctx.query()
                         .id(FETCH_SONGS)
                         .replace_id(FETCH_SONGS)
                         .target(target)
                         .lane(crate::backend::Lane::Catalog)
                         .query(move |client| {
-                            let data = match section.as_str() {
-                                "liked" => client.liked_songs()?,
-                                "topsongs" => client.top_songs()?,
-                                _ => client.recommendations()?,
-                            };
                             Ok(QueryResult::SongsList {
-                                data,
+                                data: client.liked_songs()?,
                                 path: Some(dir_path),
                             })
                         });
@@ -395,8 +390,6 @@ impl BrowserPane<DirOrSong> for HomePane {
                 if let Some(section) = metadata.get("home_section") {
                     match section.as_str() {
                         "liked" => client.liked_songs(),
-                        "topsongs" => client.top_songs(),
-                        "reco" => client.recommendations(),
                         "recent" => client.recently_played(RECENTLY_PLAYED_LIMIT),
                         "mfy" => Ok(client
                             .made_for_you()?

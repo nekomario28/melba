@@ -2292,20 +2292,7 @@ fn player_status(shared: &Shared) -> String {
 
 /// URI a media controller can display for the current queue entry.
 fn track_uri(orig: &str) -> String {
-    if orig.contains("://") || orig.starts_with("preview:") || orig.starts_with("stream:") {
-        orig.to_string()
-    } else {
-        let mut u = String::from("file://");
-        for b in orig.as_bytes() {
-            match b {
-                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'/' | b'.' | b'-' | b'_' | b'~' => {
-                    u.push(*b as char)
-                }
-                _ => u.push_str(&format!("%{b:02X}")),
-            }
-        }
-        u
-    }
+    melba_core::track_uri(orig)
 }
 
 /// Full MPRIS `Metadata` dict for the current track — shared by the property

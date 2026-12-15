@@ -96,15 +96,22 @@ fn format_line(at_ms: Option<u32>, text: &str, show_timestamp: bool) -> String {
 }
 
 impl LyricsPane {
-    fn render_synced(&mut self, lyrics: &Lyrics, frame: &mut Frame, area: Rect, ctx: &Ctx) {
+    fn render_synced(
+        rendered_line_ms: &mut Vec<Option<u32>>,
+        last_requested_line_idx: &mut usize,
+        lyrics: &Lyrics,
+        frame: &mut Frame,
+        area: Rect,
+        ctx: &Ctx,
+    ) {
         let position_ms = Self::position_ms(ctx);
         let (current_line_idx, first_line_reached) = lyrics
             .active_line(position_ms)
             .map_or((0, false), |idx| (idx, true));
 
         let rows = area.height;
-        self.rendered_line_ms.clear();
-        self.rendered_line_ms.resize(usize::from(rows), None);
+        rendered_line_ms.clear();
+        rendered_line_ms.resize(usize::from(rows), None);
         let areas = Layout::vertical((0..rows).map(|_| Constraint::Length(1))).split(area);
         let middle_row = rows.saturating_sub(1) / 2;
 
@@ -135,7 +142,7 @@ impl LyricsPane {
             let Some(area) = areas.get(current_area) else {
                 break;
             };
-            if let Some(slot) = self.rendered_line_ms.get_mut(current_area) {
+            if let Some(slot) = rendered_line_ms.get_mut(current_area) {
                 *slot = current_line.at_ms;
             }
             let text = Text::from(l).style(middle_style);
@@ -144,7 +151,7 @@ impl LyricsPane {
         }
 
         let mut before_lyrics_cursor = current_line_idx;
-        let mut before_area_cursor = active_lyric_start_row as usize;
+        let mut before_area_cursor = active_lyric_start_row;
         while before_lyrics_cursor > 0 && before_area_cursor > 0 {
             before_lyrics_cursor -= 1;
             let Some(line) = lyrics.lines.get(before_lyrics_cursor) else {
@@ -161,7 +168,7 @@ impl LyricsPane {
                 let Some(area) = areas.get(before_area_cursor - 1) else {
                     break;
                 };
-                if let Some(slot) = self.rendered_line_ms.get_mut(before_area_cursor - 1) {
+                if let Some(slot) = rendered_line_ms.get_mut(before_area_cursor - 1) {
                     *slot = line.at_ms;
                 }
                 let text = Text::from(l.as_ref()).style(default_style);
@@ -185,7 +192,7 @@ impl LyricsPane {
                 let Some(area) = areas.get(after_area_cursor + 1) else {
                     break;
                 };
-                if let Some(slot) = self.rendered_line_ms.get_mut(after_area_cursor + 1) {
+                if let Some(slot) = rendered_line_ms.get_mut(after_area_cursor + 1) {
                     *slot = line.at_ms;
                 }
                 let text = Text::from(l).style(default_style);
@@ -195,11 +202,11 @@ impl LyricsPane {
         }
 
         // Schedule a status update so the next line lights up on time.
-        if self.last_requested_line_idx != current_line_idx + 1
+        if *last_requested_line_idx != current_line_idx + 1
             && let Some(line) = lyrics.lines.get(current_line_idx + 1)
             && let Some(at_ms) = line.at_ms
         {
-            self.last_requested_line_idx = current_line_idx + 1;
+            *last_requested_line_idx = current_line_idx + 1;
             let wait = std::time::Duration::from_millis(
                 u64::from(at_ms).saturating_sub(u64::from(position_ms)),
             );
@@ -269,10 +276,16 @@ impl Pane for LyricsPane {
                 Ok(())
             }
             Mode::Synced => {
-                let Some(lyrics) = self.current_lyrics.clone() else {
-                    return Ok(());
-                };
-                self.render_synced(&lyrics, frame, area, ctx);
+                if let Some(lyrics) = self.current_lyrics.as_ref() {
+                    Self::render_synced(
+                        &mut self.rendered_line_ms,
+                        &mut self.last_requested_line_idx,
+                        lyrics,
+                        frame,
+                        area,
+                        ctx,
+                    );
+                }
                 Ok(())
             }
             Mode::Plain => {

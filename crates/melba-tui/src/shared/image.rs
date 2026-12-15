@@ -208,11 +208,13 @@ pub fn resize_image(
         valign,
     );
 
-    let result = image.resize(
-        result_area.size_px.width.into(),
-        result_area.size_px.height.into(),
-        image::imageops::FilterType::Lanczos3,
-    );
+    let target_w = u32::from(result_area.size_px.width);
+    let target_h = u32::from(result_area.size_px.height);
+    let result = if image.width() == target_w && image.height() == target_h {
+        image
+    } else {
+        image.resize(target_w, target_h, image::imageops::FilterType::CatmullRom)
+    };
 
     Ok((result, result_area))
 }

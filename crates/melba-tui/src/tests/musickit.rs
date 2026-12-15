@@ -315,7 +315,7 @@ fn artwork_request_is_unauthenticated() {
     let dir = tempdir("art");
     std::fs::write(dir.join("dev-token"), fake_jwt(now() + 3600)).unwrap();
     std::fs::write(dir.join("music-user-token"), "t").unwrap();
-    fake.on("GET", "/img/600x600bb.jpg", 200, "JPEGDATA");
+    fake.on("GET", "/img/640x640bb.jpg", 200, "JPEGDATA");
     let mk = kit(&fake.base, &dir);
     // artwork requires https — loopback is http, so refusal is also pinned.
     assert!(mk.artwork_bytes("http://img.example/x.jpg").is_err());

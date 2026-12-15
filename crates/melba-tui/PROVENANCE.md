@@ -20,7 +20,7 @@ ledger" section of `specs/melba-tui/plan.md`, not here.
 | `src/config/album_art.rs` | `rmpc/src/config/album_art.rs` | ported |
 | `src/config/artists.rs` | `rmpc/src/config/artists.rs` | ported |
 | `src/config/cli.rs` | `rmpc/src/config/cli.rs` | ported |
-| `src/config/defaults.rs` | `rmpc/src/config/defaults.rs` | `[zxcv]` block drops Consume/Single; `RepeatV2` gains `one_label` |
+| `src/config/defaults.rs` | `rmpc/src/config/defaults.rs` | clickable transport (`⏮`/`⏸`/`▶`/`⏭`) & mode icons (`↻`/`↻1`/`⇄`), Queue-first layout, `melbad` quality/verdict header |
 | `src/config/keys/actions.rs` | `rmpc/src/config/keys/actions.rs` | removed actions drop to `None` via `Option` with config warnings |
 | `src/config/keys/key.rs` | `rmpc/src/config/keys/key.rs` | ported |
 | `src/config/keys/mod.rs` | `rmpc/src/config/keys/mod.rs` | default keybinds drop removed actions; `r` = `ToggleFavorite` |
@@ -47,15 +47,14 @@ ledger" section of `specs/melba-tui/plan.md`, not here.
 | `src/core/scheduler/repeated_job.rs` | `rmpc/src/core/scheduler/repeated_job.rs` | ported |
 | `src/core/scheduler/time_provider.rs` | `rmpc/src/core/scheduler/time_provider.rs` | ported |
 | `src/ctx.rs` | `rmpc/src/ctx.rs` | MPD client -> `Backend`; stickers/partitions/lrc/ytdlp removed |
-| `src/main.rs` | `rmpc/src/main.rs` | MPD connect/IPC/remote/cli_config removed; interactive shell on `Backend` (fixture only) |
+| `src/main.rs` | `rmpc/src/main.rs` | MPD connect/IPC/remote/cli_config removed; interactive shell on `Backend` (`melbad` default, `--fixture` demo) + 4-worker catalog pool |
 | `src/shared/clipboard.rs` | `rmpc/src/shared/clipboard.rs` | ported |
 | `src/shared/cmp.rs` | `rmpc/src/shared/cmp.rs` | ported |
 | `src/shared/config_read.rs` | `rmpc/src/shared/config_read.rs` | ported |
 | `src/shared/duration_format.rs` | `rmpc/src/shared/duration_format.rs` | ported |
 | `src/shared/events.rs` | `rmpc/src/shared/events.rs` | Mpd* types -> crate::backend envelopes |
 | `src/shared/exit_code.rs` | `rmpc/src/shared/exit_code.rs` | ported |
-| `src/shared/ext.rs` | `rmpc/src/shared/ext.rs` | ported |
-| `src/shared/geometry.rs` | `rmpc/src/shared/geometry.rs` | ported |
+| `src/shared/ext.rs` | `rmpc/src/shared/ext.rs` | ported; dead `mpsc` helper removed |
 | `src/shared/id.rs` | `rmpc/src/shared/id.rs` | ported |
 | `src/shared/album_art.rs` | `rmpc/src/shared/album_art.rs` | `Backend::album_art` query; MPD loader/order paths removed |
 | `src/shared/image.rs` | `rmpc/src/shared/image.rs` | ported |
@@ -95,19 +94,17 @@ ledger" section of `specs/melba-tui/plan.md`, not here.
 | `src/ui/modals/info_modal.rs` | `rmpc/src/ui/modals/info_modal.rs` | `QueryResult` rename |
 | `src/ui/modals/input_modal.rs` | `rmpc/src/ui/modals/input_modal.rs` | `crate::model` types |
 | `src/ui/modals/keybinds.rs` | `rmpc/src/ui/modals/keybinds.rs` | `QueryResult` rename |
-| `src/ui/modals/menu/input_section.rs` | `rmpc/src/ui/modals/menu/input_section.rs` | `crate::model` types |
 | `src/ui/modals/menu/list_section.rs` | `rmpc/src/ui/modals/menu/list_section.rs` | `crate::model` types |
-| `src/ui/modals/menu/mod.rs` | `rmpc/src/ui/modals/menu/mod.rs` | sticker/server-playlist constructors dropped; `add_to_playlist_or_show_modal` adapted to library playlists |
-| `src/ui/modals/menu/modal.rs` | `rmpc/src/ui/modals/menu/modal.rs` | `QueryResult` rename |
-| `src/ui/modals/menu/multi_action_section.rs` | `rmpc/src/ui/modals/menu/multi_action_section.rs` | `crate::model` types |
+| `src/ui/modals/menu/mod.rs` | `rmpc/src/ui/modals/menu/mod.rs` | sticker/server-playlist/multi/input sections dropped; `add_to_playlist_or_show_modal` adapted to editable library playlists |
+| `src/ui/modals/menu/modal.rs` | `rmpc/src/ui/modals/menu/modal.rs` | `QueryResult` rename; single-click menu confirm + outside-click dismiss |
 | `src/ui/modals/menu/select_section.rs` | `rmpc/src/ui/modals/menu/select_section.rs` | `crate::model` types |
 | `src/ui/modals/mod.rs` | `rmpc/src/ui/modals/mod.rs` | module list drops add_random/decoders/downloads/outputs |
-| `src/ui/image/block.rs` | `rmpc/src/ui/image/block.rs` | `ansi_colours` dep replaced with local rgb->ansi256 lookup |
-| `src/ui/image/facade.rs` | `rmpc/src/ui/image/facade.rs` | ueberzug backend excluded |
-| `src/ui/image/iterm2.rs` | `rmpc/src/ui/image/iterm2.rs` | `shared::tmux` -> `crate::tmux` |
-| `src/ui/image/kitty.rs` | `rmpc/src/ui/image/kitty.rs` | `shared::tmux` -> `crate::tmux` |
-| `src/ui/image/mod.rs` | `rmpc/src/ui/image/mod.rs` | ueberzug module excluded |
-| `src/ui/image/sixel.rs` | `rmpc/src/ui/image/sixel.rs` | `shared::tmux` -> `crate::tmux` |
+| `src/ui/image/block.rs` | `rmpc/src/ui/image/block.rs` | `ansi_colours` dep replaced with local rgb->ansi256 lookup; cached `COLORTERM` check and buffered writes |
+| `src/ui/image/facade.rs` | `rmpc/src/ui/image/facade.rs` | ueberzug backend excluded; caches last encoded artwork for instant tab/modal redraw |
+| `src/ui/image/iterm2.rs` | `rmpc/src/ui/image/iterm2.rs` | `shared::tmux` -> `crate::tmux`; `Arc<str>` payload |
+| `src/ui/image/kitty.rs` | `rmpc/src/ui/image/kitty.rs` | `shared::tmux` -> `crate::tmux`; `Arc` payload |
+| `src/ui/image/mod.rs` | `rmpc/src/ui/image/mod.rs` | ueberzug module excluded; `clear_area` resets SGR before fill and flushes cursor restore |
+| `src/ui/image/sixel.rs` | `rmpc/src/ui/image/sixel.rs` | `shared::tmux` -> `crate::tmux`; 6-row band-packed Sixel encoder with fast RLE and `Arc<[u8]>` zero-copy display |
 | `src/ui/panes/album_art.rs` | `rmpc/src/ui/panes/album_art.rs` | `Backend::album_art` source; `UiEvent::Displayed` arm dropped (no tmux emitter) |
 | `src/ui/panes/lyrics.rs` | `rmpc/src/ui/panes/lyrics.rs` | `Lrc` -> `model::Lyrics` (Apple synced lyrics), backend query instead of lrc index |
 | `src/ui/browser.rs` | `rmpc/src/ui/browser.rs` | `Client` -> `dyn Backend`; `Enqueue::Song/Album/Playlist`, `Delete::{Playlist,PlaylistItems}`; rename/sticker/external removed; trait widened to `pub(crate)` for tests |
@@ -155,10 +152,13 @@ ledger" section of `specs/melba-tui/plan.md`, not here.
   `Melba*` queue verbs); slice 3's real playback backend, extended in
   slice 4 to delegate Apple Music calls to a shared `musickit::MusicKit`.
 - `src/backend/catalog.rs` — the Apple Music half of the `Backend` surface,
-  shared by `Melbad` and the `CatalogLane` backend (slice 4 lanes).
+  shared by `Melbad` and the 4-worker `CatalogLane` pool (`RwLock` TTL cache,
+  queue metadata batch hydration, and shared `~/.cache/melba/art/` +
+  `accounts/` disk cache via `melba-core`).
 - `src/musickit/` (`mod.rs`, `map.rs`, `ttml.rs`) — synchronous Apple Music
-  (MusicKit) client on ureq, ported from `crates/melba/src/mk.rs`'s
-  endpoints/shared session files onto the TUI's model; slice 4.
+  (MusicKit) client on ureq sharing core helpers/TTML/storefront validation
+  from `crates/melba-core`, with auto-storefront detection (`/v1/me/storefront`)
+  and single-flight token/storefront initialization.
 - `src/tests/melbad_backend.rs` — private `dbus-daemon` + fake
   `org.mpris.MediaPlayer2.melba` service the melbad backend tests run
   against.
@@ -182,18 +182,18 @@ ledger" section of `specs/melba-tui/plan.md`, not here.
   logged once each by the loaders.
 - `src/tests/apple_music.rs` — Apple Music capability-matrix checks (config
   compat warnings, default surface guard, repeat cycle, favorites, playlists).
-- `src/core/backend_thread.rs` — backend driver thread replacing upstream
-  `core/client.rs` (replace_id coalescing + `Backend::take_events` drain).
-- `src/core/image_worker.rs` — image decode/resize/encode worker thread;
-  replaces upstream `core/work.rs` (whose yt-dlp/lrc/MPD-command arms are
-  excluded scope).
+- `src/core/backend_thread.rs` — player backend thread + 4-worker catalog
+  pool replacing upstream `core/client.rs` (replace_id coalescing on the
+  player lane + `Backend::take_events` drain).
+- `src/core/image_worker.rs` — image decode/resize/encode worker thread with
+  queued-request coalescing; replaces upstream `core/work.rs` (whose
+  yt-dlp/lrc/MPD-command arms are excluded scope).
 - `src/tests/lyrics_and_art.rs` — lyrics/album-art behavior tests (line
   boundaries, render modes, query replace, encoders, worker roundtrip,
   stale-image ordering, artists config).
-- `src/ui/panes/home.rs` — Home pane mirroring `crates/melba/src/ui/home.rs`
-  sections (Liked Songs, Made for you, Recently played, Your top songs,
-  Your top artists, Recommended for you) on the ported `BrowserPane`/`DirStack`;
-  top artists drill into the catalog artist page (`Top songs`/`Albums`).
+- `src/ui/panes/home.rs` — Home pane (`Liked Songs`, `Recently played`,
+  `Made for you`, `Your top artists`) on the ported `BrowserPane`/`DirStack`;
+  top artists drill into the catalog artist page (`Top songs`/`Albums`/`Similar artists`).
 - `src/tests/home_and_favorites.rs` — tranche-4d behavior tests: favorite
   map population/optimism/stale-answer ordering, Home sections + drill,
   catalog artist page, playlist duplicate strategies + Ask modal.

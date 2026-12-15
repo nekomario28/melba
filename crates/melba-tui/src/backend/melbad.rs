@@ -917,16 +917,8 @@ impl Backend for Melbad {
         self.catalog.made_for_you()
     }
 
-    fn top_songs(&mut self) -> Result<Vec<Song>> {
-        self.catalog.top_songs()
-    }
-
     fn top_artists(&mut self) -> Result<Vec<ArtistSummary>> {
         self.catalog.top_artists()
-    }
-
-    fn recommendations(&mut self) -> Result<Vec<Song>> {
-        self.catalog.recommendations()
     }
 
     fn artist_top_songs(&mut self, artist_id: &str) -> Result<Vec<Song>> {

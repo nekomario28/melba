@@ -16,11 +16,8 @@ pub(crate) use crate::shared::macros::{modal, status_error, status_info, status_
 
 // Root re-exports mirroring upstream main.rs (`crate::AppEvent` etc. paths
 // in ported code resolve unchanged).
-#[allow(unused_imports)]
-pub(crate) use crate::backend::{BackendCommand, BackendQuery, BackendQuerySync, QueryResult};
-#[allow(unused_imports)]
+pub(crate) use crate::backend::{BackendCommand, BackendQuery, QueryResult};
 pub use crate::ctx::Ctx;
-#[allow(unused_imports)]
 pub use crate::shared::events::{AppEvent, WorkDone, WorkRequest};
 
 #[cfg(test)]

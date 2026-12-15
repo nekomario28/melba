@@ -1,7 +1,7 @@
 // Derived from rmpc rmpc/src/ui/image/kitty.rs @ 3f5bb1e5d47ad16caff0f43960a9319e0d209a58.
 // rmpc is BSD-3-Clause: (c) 2024 mierak and contributors; see licenses/LICENSE-rmpc.txt and PROVENANCE.md.
 // Adapted: `shared::tmux` -> `crate::tmux`; upstream logic unchanged
-use std::{io::Write, time::Instant};
+use std::{io::Write, sync::Arc, time::Instant};
 
 use anyhow::{Context, Result};
 use base64::Engine;
@@ -114,7 +114,7 @@ impl Backend for Kitty {
                 create_aligned_area(area, (width, height), max_size, halign, valign).area;
 
             Ok(Data::AnimationData(AnimationData {
-                frames,
+                frames: Arc::from(frames),
                 is_compressed: false,
                 img_width: width,
                 img_height: height,
@@ -127,10 +127,12 @@ impl Backend for Kitty {
             e.write_all(image.to_rgba8().as_raw())
                 .context("Error occurred when writing image bytes to zlib encoder")?;
 
-            let content = base64::engine::general_purpose::STANDARD.encode(
-                e.finish()
-                    .context("Error occurred when flushing image bytes to zlib encoder")?,
-            );
+            let content: Arc<str> = base64::engine::general_purpose::STANDARD
+                .encode(
+                    e.finish()
+                        .context("Error occurred when flushing image bytes to zlib encoder")?,
+                )
+                .into();
 
             log::debug!(input_bytes = image_data.len(), compressed_bytes = content.len(), duration:? = start_time.elapsed(); "Image data compression finished");
             Ok(Data::ImageData(ImageData {
@@ -267,32 +269,32 @@ fn transfer_image_data(
     Ok(())
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum Data {
     ImageData(ImageData),
     AnimationData(AnimationData),
 }
 
-#[derive(derive_more::Debug)]
+#[derive(Clone, derive_more::Debug)]
 pub struct ImageData {
     #[debug(skip)]
-    content: String,
+    content: Arc<str>,
     img_width: u32,
     img_height: u32,
     aligned_area: Rect,
 }
 
-#[derive(derive_more::Debug)]
+#[derive(Clone, derive_more::Debug)]
 pub struct AnimationFrame {
     #[debug(skip)]
     content: String,
     delay: u32,
 }
 
-#[derive(derive_more::Debug)]
+#[derive(Clone, derive_more::Debug)]
 pub struct AnimationData {
     #[debug(skip)]
-    frames: Vec<AnimationFrame>,
+    frames: Arc<[AnimationFrame]>,
     is_compressed: bool,
     img_width: u32,
     img_height: u32,

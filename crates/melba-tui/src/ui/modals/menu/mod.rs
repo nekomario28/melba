@@ -3,11 +3,9 @@
 // Adapted: dropped `create_rating_modal`, `create_save_modal`, `create_duplicate_songs_modal`, `create_delete_modal`, `delete_from_playlist_or_show_confirmation` (stickers/server playlists); `add_to_playlist_or_show_modal` re-added adapted to Apple Music library playlists (`library_playlists`/`create_playlist`/`add_to_playlist`, "New playlist..." entry, duplicate check via `playlist_duplicates` + `duplicates_strategy`/`Ask` confirm modal); `MpdClientExt::resolve_and_enqueue` -> `crate::backend::resolve_and_enqueue`, `Enqueue` -> `crate::model`.
 
 use anyhow::Result;
-use input_section::InputSection;
 use itertools::Itertools;
 use list_section::ListSection;
 use modal::MenuModal;
-use multi_action_section::MultiActionSection;
 use ratatui::{
     buffer::Buffer,
     layout::{Position, Rect},
@@ -26,10 +24,8 @@ use crate::{
     ui::{dirstack::DirStackItem, modals::menu::select_section::SelectSection},
 };
 
-mod input_section;
 mod list_section;
 pub mod modal;
-mod multi_action_section;
 mod select_section;
 
 trait Section {
@@ -63,19 +59,15 @@ trait Section {
 }
 
 #[derive(Debug)]
-enum SectionType<'a> {
+enum SectionType {
     Menu(ListSection),
     Select(SelectSection),
-    Multi(MultiActionSection<'a>),
-    Input(InputSection<'a>),
 }
 
-impl Section for SectionType<'_> {
+impl Section for SectionType {
     fn down(&mut self) -> bool {
         match self {
             SectionType::Menu(s) => s.down(),
-            SectionType::Multi(s) => s.down(),
-            SectionType::Input(s) => s.down(),
             SectionType::Select(s) => s.down(),
         }
     }
@@ -83,8 +75,6 @@ impl Section for SectionType<'_> {
     fn up(&mut self) -> bool {
         match self {
             SectionType::Menu(s) => s.up(),
-            SectionType::Multi(s) => s.up(),
-            SectionType::Input(s) => s.up(),
             SectionType::Select(s) => s.up(),
         }
     }
@@ -92,8 +82,6 @@ impl Section for SectionType<'_> {
     fn right(&mut self) -> bool {
         match self {
             SectionType::Menu(s) => s.right(),
-            SectionType::Multi(s) => s.right(),
-            SectionType::Input(s) => s.right(),
             SectionType::Select(s) => s.right(),
         }
     }
@@ -101,8 +89,6 @@ impl Section for SectionType<'_> {
     fn left(&mut self) -> bool {
         match self {
             SectionType::Menu(s) => s.left(),
-            SectionType::Multi(s) => s.left(),
-            SectionType::Input(s) => s.left(),
             SectionType::Select(s) => s.left(),
         }
     }
@@ -110,8 +96,6 @@ impl Section for SectionType<'_> {
     fn selected(&self) -> Option<usize> {
         match self {
             SectionType::Menu(s) => s.selected(),
-            SectionType::Multi(s) => s.selected(),
-            SectionType::Input(s) => s.selected(),
             SectionType::Select(s) => s.selected(),
         }
     }
@@ -119,8 +103,6 @@ impl Section for SectionType<'_> {
     fn select(&mut self, idx: usize) {
         match self {
             SectionType::Menu(s) => s.select(idx),
-            SectionType::Multi(s) => s.select(idx),
-            SectionType::Input(s) => s.select(idx),
             SectionType::Select(s) => s.select(idx),
         }
     }
@@ -128,8 +110,6 @@ impl Section for SectionType<'_> {
     fn unselect(&mut self, ctx: &Ctx) {
         match self {
             SectionType::Menu(s) => s.unselect(ctx),
-            SectionType::Multi(s) => s.unselect(ctx),
-            SectionType::Input(s) => s.unselect(ctx),
             SectionType::Select(s) => s.unselect(ctx),
         }
     }
@@ -137,8 +117,6 @@ impl Section for SectionType<'_> {
     fn unfocus(&mut self, ctx: &Ctx) {
         match self {
             SectionType::Menu(s) => s.unfocus(ctx),
-            SectionType::Multi(s) => s.unfocus(ctx),
-            SectionType::Input(s) => s.unfocus(ctx),
             SectionType::Select(s) => s.unfocus(ctx),
         }
     }
@@ -146,8 +124,6 @@ impl Section for SectionType<'_> {
     fn confirm(&mut self, ctx: &Ctx) -> Result<bool> {
         match self {
             SectionType::Menu(s) => s.confirm(ctx),
-            SectionType::Multi(s) => s.confirm(ctx),
-            SectionType::Input(s) => s.confirm(ctx),
             SectionType::Select(s) => s.confirm(ctx),
         }
     }
@@ -155,8 +131,6 @@ impl Section for SectionType<'_> {
     fn on_close(&mut self, ctx: &Ctx) -> Result<()> {
         match self {
             SectionType::Menu(s) => s.on_close(ctx),
-            SectionType::Multi(s) => s.on_close(ctx),
-            SectionType::Input(s) => s.on_close(ctx),
             SectionType::Select(s) => s.on_close(ctx),
         }
     }
@@ -164,8 +138,6 @@ impl Section for SectionType<'_> {
     fn len(&self) -> usize {
         match self {
             SectionType::Menu(s) => s.len(),
-            SectionType::Multi(s) => s.len(),
-            SectionType::Input(s) => s.len(),
             SectionType::Select(s) => s.len(),
         }
     }
@@ -173,8 +145,6 @@ impl Section for SectionType<'_> {
     fn preferred_height(&self) -> u16 {
         match self {
             SectionType::Menu(s) => s.preferred_height(),
-            SectionType::Multi(s) => s.preferred_height(),
-            SectionType::Input(s) => s.preferred_height(),
             SectionType::Select(s) => s.preferred_height(),
         }
     }
@@ -182,8 +152,6 @@ impl Section for SectionType<'_> {
     fn render(&mut self, area: Rect, buf: &mut Buffer, filter: Option<&str>, ctx: &Ctx) {
         match self {
             SectionType::Menu(s) => s.render(area, buf, filter, ctx),
-            SectionType::Multi(s) => s.render(area, buf, filter, ctx),
-            SectionType::Input(s) => s.render(area, buf, filter, ctx),
             SectionType::Select(s) => s.render(area, buf, filter, ctx),
         }
     }
@@ -191,8 +159,6 @@ impl Section for SectionType<'_> {
     fn left_click(&mut self, pos: Position, ctx: &Ctx) {
         match self {
             SectionType::Menu(s) => s.left_click(pos, ctx),
-            SectionType::Multi(s) => s.left_click(pos, ctx),
-            SectionType::Input(s) => s.left_click(pos, ctx),
             SectionType::Select(s) => s.left_click(pos, ctx),
         }
     }
@@ -200,8 +166,6 @@ impl Section for SectionType<'_> {
     fn double_click(&mut self, pos: Position, ctx: &Ctx) -> Result<bool> {
         match self {
             SectionType::Menu(s) => s.double_click(pos, ctx),
-            SectionType::Multi(s) => s.double_click(pos, ctx),
-            SectionType::Input(s) => s.double_click(pos, ctx),
             SectionType::Select(s) => s.double_click(pos, ctx),
         }
     }
@@ -209,17 +173,15 @@ impl Section for SectionType<'_> {
     fn item_labels_iter(&self) -> Box<dyn Iterator<Item = &str> + '_> {
         match self {
             SectionType::Menu(s) => s.item_labels_iter(),
-            SectionType::Multi(s) => s.item_labels_iter(),
-            SectionType::Input(s) => s.item_labels_iter(),
             SectionType::Select(s) => s.item_labels_iter(),
         }
     }
 }
 
-pub fn create_add_modal<'a>(
+pub fn create_add_modal(
     opts: Vec<(String, AddOpts, (Vec<Enqueue>, Option<usize>))>,
     ctx: &Ctx,
-) -> MenuModal<'a> {
+) -> MenuModal {
     MenuModal::new(ctx)
         .list_section(ctx, |section| {
             let current_song_idx = ctx.current_song_index();
@@ -246,7 +208,7 @@ pub fn create_add_modal<'a>(
         .build()
 }
 
-pub fn create_copy_to_clipboard_modal<'a, I>(
+pub fn create_copy_to_clipboard_modal<I>(
     opts: &Vec<(String, CopyContents)>,
     column_formats: Vec<Property<SongProperty>>,
     items: Vec<I>,
@@ -254,7 +216,7 @@ pub fn create_copy_to_clipboard_modal<'a, I>(
     display_value_sep: &'static str,
     sep: &'static str,
     ctx: &Ctx,
-) -> MenuModal<'a>
+) -> MenuModal
 where
     I: DirStackItem + Send + Sync + 'static,
 {

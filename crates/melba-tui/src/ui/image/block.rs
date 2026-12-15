@@ -1,7 +1,10 @@
 // Derived from rmpc rmpc/src/ui/image/block.rs @ 3f5bb1e5d47ad16caff0f43960a9319e0d209a58.
 // rmpc is BSD-3-Clause: (c) 2024 mierak and contributors; see licenses/LICENSE-rmpc.txt and PROVENANCE.md.
 // Adapted: `ansi_colours` dep replaced with a local rgb->ansi256 lookup (same xterm palette formula)
-use std::io::Write;
+use std::{
+    io::Write,
+    sync::{Arc, LazyLock},
+};
 
 use anyhow::Result;
 use crossterm::{
@@ -26,10 +29,10 @@ use crate::{
 #[derive(Debug)]
 pub struct Block;
 
-#[derive(derive_more::Debug)]
+#[derive(Clone, derive_more::Debug)]
 pub struct Data {
     #[debug(skip)]
-    image: DynamicImage,
+    image: Arc<DynamicImage>,
     aligned_area: AlignedArea,
 }
 
@@ -46,7 +49,6 @@ impl Backend for Block {
     }
 
     fn display(&mut self, w: &mut impl Write, data: Self::EncodedData, _ctx: &Ctx) -> Result<()> {
-        queue!(w, SavePosition)?;
         let img = data.image;
         let resized_area = data.aligned_area;
 
@@ -56,9 +58,13 @@ impl Backend for Block {
         let (img_width, img_height) = img_buffer.dimensions();
         let cell_width = resized_area.cell_width_px;
         let cell_height = resized_area.cell_height_px / 2.0;
+        let truecolor = *TRUECOLOR_AVAILABLE;
+
+        let mut buf = Vec::with_capacity(usize::from(area.width) * usize::from(area.height) * 24);
+        queue!(buf, SavePosition)?;
 
         for term_y in 0..area.height {
-            queue!(w, MoveTo(area.x, area.y + term_y))?;
+            queue!(buf, MoveTo(area.x, area.y + term_y))?;
 
             for term_x in 0..area.width {
                 let pixel_x = term_x as f64 * cell_width;
@@ -85,22 +91,23 @@ impl Backend for Block {
                     img_height,
                 );
 
-                let top_color = color_from_pixel(top_pixel);
-                let bottom_color = color_from_pixel(bottom_pixel);
+                let top_color = color_from_pixel(top_pixel, truecolor);
+                let bottom_color = color_from_pixel(bottom_pixel, truecolor);
 
                 queue!(
-                    w,
+                    buf,
                     SetForegroundColor(bottom_color),
                     SetBackgroundColor(top_color),
                     Print(LOWER_HALF_BLOCK)
                 )?;
             }
 
-            queue!(w, ResetColor)?;
+            queue!(buf, ResetColor)?;
         }
 
+        queue!(buf, RestorePosition)?;
+        w.write_all(&buf)?;
         w.flush()?;
-        queue!(w, RestorePosition)?;
 
         Ok(())
     }
@@ -114,7 +121,7 @@ impl Backend for Block {
     ) -> Result<Self::EncodedData> {
         let (img, resized_area) = resize_image(image_data, area, max_size, halign, valign)?;
         Ok(Data {
-            image: img,
+            image: Arc::new(img),
             aligned_area: resized_area,
         })
     }
@@ -184,18 +191,14 @@ fn get_pixel_safe(
     }
 }
 
-#[inline]
-fn truecolor_available() -> bool {
-    if let Ok(value) = std::env::var("COLORTERM") {
-        value.contains("truecolor") || value.contains("24bit")
-    } else {
-        false
-    }
-}
+static TRUECOLOR_AVAILABLE: LazyLock<bool> = LazyLock::new(|| {
+    std::env::var("COLORTERM")
+        .is_ok_and(|value| value.contains("truecolor") || value.contains("24bit"))
+});
 
 #[inline]
-fn color_from_pixel(pixel: image::Rgba<u8>) -> Color {
-    if truecolor_available() {
+fn color_from_pixel(pixel: image::Rgba<u8>, truecolor: bool) -> Color {
+    if truecolor {
         Color::Rgb {
             r: pixel[0],
             g: pixel[1],

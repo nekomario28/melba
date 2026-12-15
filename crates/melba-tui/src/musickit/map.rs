@@ -117,8 +117,10 @@ pub(crate) fn song(d: &Value) -> Song {
         .filter(|u| !u.is_empty())
         .or_else(|| attrs["artwork"]["url"].as_str().filter(|u| !u.is_empty()));
     if let Some(url) = art {
+        // Match Melba GUI's primary 640x640 artwork rendition (`crates/melba/src/mk.rs`)
+        // so both frontends hit the exact same `~/.cache/melba/art/<sha1>` file.
         s.metadata
-            .insert("art_url".to_owned(), artwork_url(url, 600, 600).into());
+            .insert("art_url".to_owned(), artwork_url(url, 640, 640).into());
     }
     s
 }
