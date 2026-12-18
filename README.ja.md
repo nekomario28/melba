@@ -75,7 +75,9 @@ Apple Inc. の非公式クライアントであり、提携・承認は受けて
 
 - [インストール](docs/installation.md) · [音声と再生](docs/audio.md) · [認証](docs/authentication.md)
 - [更新](docs/updates.md) · [外部連携](docs/integrations.md) · [開発](docs/development.md)
-- [Wrapper の制御](docs/wrapper.ja.md) · [Roadmap](docs/roadmap.md)
+- [Wrapper の制御](docs/wrapper.ja.md) · [English](docs/wrapper.md) · [セキュリティと脅威モデル](docs/security.md)
+- [環境変数](docs/environment.md) · [セキュリティポリシー](SECURITY.md) · [ターミナル UI (`melba-tui`)](crates/melba-tui/README.md)
+- [Roadmap](docs/roadmap.md)
 - [公開範囲](PUBLICATION.md) · [第三者ライセンス](NOTICE.md) · [Agent-facing specs](specs/README.md)
 
 ## 開発参加と Issue（Contributing）

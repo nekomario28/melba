@@ -6,60 +6,70 @@ across this repository.
 
 ## Repository layout
 
-- `src/` — `melbad` playback daemon (ALSA/PipeWire output, Symphonia decoding,
-  MPRIS/D-Bus control, Apple Music auth & MusicKit session handling).
-- `crates/melba-core/` — zero-dependency shared crate (TTML synced lyrics
-  parser, storefront normalization, Apple Music URI/artwork helpers, shared
-  disk cache paths) used by `melbad`, `melba`, and `melba-tui`.
-- `crates/melba/` — native egui desktop frontend (`melba`), own Cargo workspace
-  and `Cargo.lock`.
+Three independent Cargo workspaces (each with its own `Cargo.lock` and pinned
+`rust-toolchain.toml`, kept in sync with `crates/melba/mise.toml` by
+`test_desktop_toolchains_match_the_release_pin`):
+
+- Root (`Cargo.toml`, `src/`, `crates/melba-core/`, `crates/melba-auth/`,
+  `crates/melba-cdm/`):
+  - `src/` — `melbad` playback daemon (ALSA/PipeWire output, Symphonia
+    decoding, MPRIS/D-Bus control, Apple Music auth & MusicKit session).
+  - `crates/melba-core/` — zero-dependency shared library (TTML synced lyrics
+    parser, storefront normalization, Apple Music URI/artwork helpers, shared
+    `~/.cache/melba/` cache paths) used by `melbad`, `melba`, and `melba-tui`.
+  - `crates/melba-auth/`, `crates/melba-cdm/` — auth prompt helpers and
+    Widevine CDM bridge for `melbad`.
+- `crates/melba/` — native egui desktop frontend (`melba`).
 - `crates/melba-tui/` — optional rmpc-derived Ratatui terminal frontend
-  (`melba-tui`), own Cargo workspace and `Cargo.lock`.
-- `crates/melba-auth/`, `crates/melba-cdm/` — auth prompt helpers and Widevine
-  CDM bridge for `melbad`.
+  (`melba-tui`); see [crates/melba-tui/README.md](crates/melba-tui/README.md).
+
+Supporting directories:
+
 - `packaging/` — installers (`install.sh`, `install-release.sh`), portable
-  packager, Arch `PKGBUILD`, and source-backed third-party notice collector
-  (`packaging/licenses.py`).
+  packager (`package-portable.sh`), Arch `PKGBUILD`, and source-backed
+  third-party notice collector (`packaging/licenses.py`).
 - `ci/` — contract gates (`ci/check.sh`, `ci/licenses.sh`, `ci/test_*.py`,
   `ci/models/`).
-- `docs/` — user and developer documentation (`docs/installation.md`,
-  `docs/audio.md`, `docs/updates.md`, `docs/development.md`, etc.).
+- `docs/` — user and developer guides (`installation.md`, `audio.md`,
+  `updates.md`, `development.md`, `security.md`, `environment.md`,
+  `releases/`).
+- `specs/` — active design plans (`specs/README.md`, `specs/melba-tui/plan.md`,
+  `specs/unified-signin.md`) and archived completed specs under `specs/done/`.
 
 ## Product boundaries
 
-- Keep Melba a native Apple Music client on the `melbad` daemon. Do not replace
-  the native interfaces (`melba` / `melba-tui`) with a web app, add telemetry,
-  a hosted backend, or alternate sources for Apple Music audio. The daemon's
-  existing sign-in-only webview is not a general browser or playback frontend.
-- Playback capabilities come from `melbad`. What `melbad` can play (local
-  files, `preview:`, `stream:` AAC via `melba-cdm`, `stream:` ALAC via a
-  user-supplied wrapper) is described in [README.md](README.md) and
-  [docs/audio.md](docs/audio.md). Do not advertise or implement a capability
-  merely because an API field or enum names it, and never pursue DRM
-  circumvention.
-- Do not broaden a task into adjacent features or a general refactor. Preserve
-  existing user behaviour unless the task explicitly changes it.
+- Keep Melba a native Apple Music client on `melbad`. Do not replace `melba` or
+  `melba-tui` with a web app, add telemetry, a hosted backend, or alternate
+  audio sources. The daemon's sign-in-only webview is not a general browser or
+  playback frontend.
+- Playback capabilities come from `melbad` (local files, `preview:`, `stream:`
+  AAC via `melba-cdm`, `stream:` ALAC via a user-supplied wrapper; see
+  [README.md](README.md) and [docs/audio.md](docs/audio.md)). Never advertise
+  or implement a capability merely because an API field or enum names it, and
+  never pursue DRM circumvention.
+- Keep changes focused; preserve existing user behaviour unless explicitly
+  changed.
 - Do not add a GUI setting without maintainer approval in an issue first;
-  prefer a good default, a shortcut, or a command ([CONTRIBUTING.md](CONTRIBUTING.md#settings)).
+  prefer a good default, shortcut, or command ([CONTRIBUTING.md](CONTRIBUTING.md#settings)).
 
 ## Architecture
 
 ### Daemon (`src/` + `crates/melba-core`)
-- Every `.lock()` in `src/` must recover via `into_inner()` rather than
-  `.unwrap()` (enforced by `lock.poison` in `ci/check.sh`).
-- XDG paths must resolve through `config::xdg_dir` (`Option`), never
-  cwd-relative fallbacks (enforced by `xdg.cwd-relative` in `ci/check.sh`).
+- Every `.lock()` in `src/` must recover via `into_inner()`, never `.unwrap()`
+  (enforced by `lock.poison` in `ci/check.sh`).
+- Resolve XDG paths through `config::xdg_dir` (`Option`), never cwd-relative
+  fallbacks (enforced by `xdg.cwd-relative` in `ci/check.sh`).
 - Keep D-Bus/MPRIS methods and `ApiRequest`/`ApiResponse` variants in sync with
   `ci/models/mpris.py`, `ci/models/deps.py`, and `ci/models/daemon_api.py`
   (enforced by `gx.drift`).
 
 ### Desktop GUI (`crates/melba`)
 - `crates/melba/src/ui/` draws views and emits `Action`s; apply actions after
-  drawing in `crates/melba/src/app.rs`. Do not mutate app state inside a
+  drawing in `crates/melba/src/app.rs`. Never mutate app state inside a
   borrowed view.
-- Network, disk, and playback work belong off the UI thread (`backend.rs`,
-  `daemon_worker.rs`, `fastframe_file::Writer`). `fastframe_file`'s UI-thread
-  guard panics in debug builds.
+- Keep network, disk, and playback work off the UI thread (`backend.rs`,
+  `daemon_worker.rs`, `fastframe_file::Writer`; `fastframe_file` panics on UI
+  thread writes in debug builds).
 - Keep platform integrations behind target-specific modules or `cfg` blocks so
   Linux and Windows targets stay compiling (`windows-check` in CI).
 - Preserve the pinned `crmne/egui`, `crmne/winit`, `crmne/fastframe` revisions
@@ -75,31 +85,36 @@ across this repository.
 ### Terminal UI (`crates/melba-tui`)
 - `melba-tui` attaches to `melbad` over D-Bus/MPRIS and reads Apple Music data
   through its own MusicKit client using `melba-core` and the shared artwork
-  cache (`~/.cache/melba/art/<sha1>`). It never owns a second bus name or
-  embeds MPD code.
+  cache (`~/.cache/melba/art/<sha1>`). It never owns a second bus name,
+  autostarts `melbad`, or embeds MPD code.
 - Keep `crates/melba-tui/PROVENANCE.md` and BSD-3-Clause headers on
   rmpc-derived files in sync (`provenance_ledger_matches_derived_headers`).
 - Keep playback/transport on `Lane::Player` and Apple Music HTTP/cache work on
-  the parallel `Lane::Catalog` pool so transport and seeking stay instant.
+  the parallel `Lane::Catalog` pool (`ctx.catalog_then`, never `query_sync` in
+  `src/ui/`) so transport and seeking stay instant.
 
 ### Shared rules
 - Settings and state files must stay readable, backward compatible, and
   atomically written. Never log credentials, tokens, or authorization
   responses.
-- The interface is optimistic: show user actions immediately and hold optimistic
-  state against lagging backend snapshots so controls never flicker back.
+- Keep UI interactions optimistic: reflect user actions immediately and hold
+  optimistic state against lagging backend snapshots so controls never flicker.
 - Prefer existing dependencies and crates.io. Explain non-obvious new crates in
   `Cargo.toml`, and update pinned license supplements in
-  `packaging/licenses/supplements.json` if `packaging/licenses.py` requires one.
+  `packaging/licenses/supplements.json` when `packaging/licenses.py` requires
+  one.
 
 ## Verification
 
-Run the checks relevant to the crates you touched before pushing:
+Run the checks covering every workspace you touched (note that each of the
+three Cargo workspaces has its own `rustfmt`, `clippy`, and `Cargo.lock`):
 
 ```sh
 cargo fmt --check
+cargo fmt --check --manifest-path crates/melba/Cargo.toml
 cargo fmt --check --manifest-path crates/melba-tui/Cargo.toml
 cargo clippy --locked --all-targets -- -D warnings
+cargo clippy --locked --manifest-path crates/melba/Cargo.toml --all-features --all-targets -- -D warnings
 cargo clippy --locked --manifest-path crates/melba-tui/Cargo.toml --all-targets -- -D warnings
 cargo test --locked
 cargo test --locked --manifest-path crates/melba/Cargo.toml --all-features --lib --tests
@@ -108,6 +123,9 @@ MELBA_BIN=./target/debug/melbad ./ci/check.sh
 ```
 
 - For `melba-tui`, also run `python3 crates/melba-tui/tests/pty_smoke.py <binary>`.
+- Documentation links, EN/JA parity, and publication scope are enforced by
+  `ci/test_readme_docs.py` and `ci/test_publication_scope.py` (run inside
+  `./ci/check.sh`).
 - Use `melba` CLI/IPC and `melbad now` for runtime verification; do not inject
   desktop mouse/keyboard events unless explicitly asked.
 - A successful command or changed title is not playback proof; check the opened
@@ -124,7 +142,9 @@ and PR, squash-merging with contributor credit. Never create merge commits to
 bypass linear history. A request to edit locally is not authorization to push,
 create a PR, merge, tag, or publish a release. Use fast-forward-only pulls and
 rebase unpublished local commits when needed; rewriting published history
-requires explicit approval and `--force-with-lease`.
+requires explicit approval and `--force-with-lease`. Note that HTTPS pushes
+cannot modify `.github/workflows/*.yml` unless the token carries `workflow`
+scope (use SSH when workflow edits are required).
 
 ## Issue and PR communication
 

@@ -191,7 +191,7 @@
 
               meta = {
                 description = "Fast native Apple Music client for Linux";
-                homepage = "https://melba.rocks";
+                homepage = "https://github.com/nekomario28/melba";
                 license = pkgs.lib.licenses.mit;
                 mainProgram = "melba";
               };

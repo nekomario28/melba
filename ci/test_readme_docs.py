@@ -49,6 +49,8 @@ class ReadmeDocs(unittest.TestCase):
             'docs/security.md', 'docs/environment.md', 'SECURITY.md',
             'CONTRIBUTING.md', 'AGENTS.md',
             'crates/melba/PACKAGING.md', 'crates/melba/README.md',
+            'crates/melba-tui/README.md',
+            'specs/README.md',
         )
         for name in documents:
             for link in re.findall(r'\]\(([^)]+)\)', read(name)):

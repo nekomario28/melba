@@ -118,8 +118,13 @@ payload="$work/$folder"
 # runtime packages if the verified release is missing shared libraries.
 missing_runtime() {
     command -v ldd >/dev/null 2>&1 || return 0
-    (ldd "$payload/melba" 2>&1 || true; ldd "$payload/melbad" 2>&1 || true) |
-        grep 'not found' || true
+    (
+        ldd "$payload/melba" 2>&1 || true
+        ldd "$payload/melbad" 2>&1 || true
+        if [ -x "$payload/melba-tui" ]; then
+            ldd "$payload/melba-tui" 2>&1 || true
+        fi
+    ) | grep 'not found' || true
 }
 missing_libs=$(missing_runtime)
 if printf '%s\n' "$missing_libs" | grep -Eq 'GLIBC_[0-9]+\.[0-9]+.*not found'; then
@@ -213,26 +218,47 @@ fi
     fail "invalid GUI release version"
 [ "$("$payload/melbad" --version)" = "melbad $version" ] ||
     fail "invalid daemon release version"
+has_tui=0
+if [ -x "$payload/melba-tui" ]; then
+    case "$("$payload/melba-tui" --version 2>/dev/null || true)" in
+        "melba-tui "*) has_tui=1;;
+        *) fail "invalid TUI release binary";;
+    esac
+fi
 
 root=${MELBA_PORTABLE_DIR:-$HOME/.local/opt/melba}
 mkdir -p "$root"
 root=$(cd "$root" && pwd -P)
 backup="$work/previous"
 mkdir -p "$backup"
-for file in melba melbad melba-portable.txt; do
+for file in melba melbad melba-tui melba-portable.txt; do
     if [ -f "$root/$file" ]; then cp -p "$root/$file" "$backup/$file"; fi
 done
 
-# Swap the pair only after both binaries are verified.
+# Swap the binaries only after all payload binaries are verified.
 install -m755 "$payload/melba" "$root/.melba.new"
 install -m755 "$payload/melbad" "$root/.melbad.new"
+if [ "$has_tui" -eq 1 ]; then
+    install -m755 "$payload/melba-tui" "$root/.melba-tui.new"
+fi
 mv -f "$root/.melba.new" "$root/melba"
 mv -f "$root/.melbad.new" "$root/melbad"
+if [ "$has_tui" -eq 1 ]; then
+    mv -f "$root/.melba-tui.new" "$root/melba-tui"
+fi
 install -m644 "$payload/melba-portable.txt" "$root/melba-portable.txt"
+tui_ok=1
+if [ "$has_tui" -eq 1 ]; then
+    case "$("$root/melba-tui" --version 2>/dev/null || true)" in
+        "melba-tui "*) ;;
+        *) tui_ok=0;;
+    esac
+fi
 if [ "$("$root/melba" --version 2>/dev/null || true)" != "melba $version" ] ||
-   [ "$("$root/melbad" --version 2>/dev/null || true)" != "melbad $version" ]; then
-    echo "Installed binary verification failed; restoring previous pair" >&2
-    for file in melba melbad melba-portable.txt; do
+   [ "$("$root/melbad" --version 2>/dev/null || true)" != "melbad $version" ] ||
+   [ "$tui_ok" -ne 1 ]; then
+    echo "Installed binary verification failed; restoring previous binaries" >&2
+    for file in melba melbad melba-tui melba-portable.txt; do
         if [ -f "$backup/$file" ]; then cp -p "$backup/$file" "$root/$file"
         else rm -f "$root/$file"; fi
     done
@@ -243,7 +269,7 @@ for file in NOTICE.md LICENSE-MIT LICENSE-APACHE; do
     [ ! -f "$payload/$file" ] || install -m644 "$payload/$file" "$root/$file"
 done
 mkdir -p "$root/share/licenses/melba"
-for file in SPOTIFAST-LICENSE melba-THIRD-PARTY.txt melbad-THIRD-PARTY.txt receipt.json; do
+for file in SPOTIFAST-LICENSE MELBA-TUI-LICENSE RMPC-LICENSE melba-THIRD-PARTY.txt melbad-THIRD-PARTY.txt melba-tui-THIRD-PARTY.txt receipt.json; do
     [ ! -f "$payload/$file" ] ||
         install -m644 "$payload/$file" "$root/share/licenses/melba/$file"
 done
@@ -252,6 +278,9 @@ bin_dir=${XDG_BIN_HOME:-$HOME/.local/bin}
 mkdir -p "$bin_dir"
 ln -sfn "$root/melba" "$bin_dir/melba"
 ln -sfn "$root/melbad" "$bin_dir/melbad"
+if [ "$has_tui" -eq 1 ]; then
+    ln -sfn "$root/melba-tui" "$bin_dir/melba-tui"
+fi
 case "${SHELL:-}" in
     fish|*/fish)
         if command -v fish >/dev/null 2>&1; then

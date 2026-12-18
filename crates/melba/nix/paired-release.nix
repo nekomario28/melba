@@ -31,7 +31,10 @@ stdenv.mkDerivation {
     runHook preInstall
     install -Dm755 melba "$out/bin/melba"
     install -Dm755 melbad "$out/bin/melbad"
-    for file in NOTICE.md LICENSE-MIT LICENSE-APACHE SPOTIFAST-LICENSE melba-THIRD-PARTY.txt melbad-THIRD-PARTY.txt receipt.json; do
+    if test -x melba-tui; then
+      install -Dm755 melba-tui "$out/bin/melba-tui"
+    fi
+    for file in NOTICE.md LICENSE-MIT LICENSE-APACHE SPOTIFAST-LICENSE MELBA-TUI-LICENSE RMPC-LICENSE melba-THIRD-PARTY.txt melbad-THIRD-PARTY.txt melba-tui-THIRD-PARTY.txt receipt.json; do
       if test -f "$file"; then
         install -Dm644 "$file" "$out/share/licenses/melba/$file"
       fi
@@ -43,6 +46,9 @@ stdenv.mkDerivation {
   postFixup = ''
     wrapProgram "$out/bin/melba" --prefix LD_LIBRARY_PATH : "${lib.makeLibraryPath runtimeLibraries}"
     wrapProgram "$out/bin/melbad" --prefix LD_LIBRARY_PATH : "${lib.makeLibraryPath runtimeLibraries}"
+    if test -x "$out/bin/melba-tui"; then
+      wrapProgram "$out/bin/melba-tui" --prefix LD_LIBRARY_PATH : "${lib.makeLibraryPath runtimeLibraries}"
+    fi
   '';
   meta = {
     description = "Melba GUI and matching playback daemon from a checksum-pinned release";

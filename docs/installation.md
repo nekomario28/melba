@@ -2,14 +2,14 @@
 
 [README](../README.md) · [日本語](../README.ja.md) · [Updates](updates.md)
 
-Melba comprises a desktop app (`melba`) and a playback daemon (`melbad`). Source installation installs both; the default portable layout is compatible with the signed GUI updater.
+Melba comprises a desktop app (`melba`), a playback daemon (`melbad`), and an optional terminal UI (`melba-tui`). Source and Arch builds install all three (`--no-tui` skips `melba-tui` in `packaging/install.sh`); the default portable layout is compatible with the signed GUI updater.
 
 ## Requirements
 
 The toolchain and development headers below are required **only for source builds**, not for the signed prebuilt installer. The prebuilt installer needs `curl`, `openssl`, `tar`, `sha256sum` and standard Unix tools; it provisions known missing runtime libraries on supported distributions. ALAC staging tools are checked separately and installed only if ALAC is selected. `sudo` is requested only for missing system packages.
 
 - Linux x86_64 or aarch64.
-- Rust 1.98+ and Cargo; Python 3.9+.
+- Rust 1.98+ and Cargo (CI and release builds pin `1.99.0` via `rust-toolchain.toml`); Python 3.9+.
 - C/C++ toolchain, CMake, `pkg-config`, and development headers for D-Bus, ALSA and WebKitGTK 4.1 (used by the `auth open` webview).
 - `xdg-utils` for browser sign-in. The egui app loads Wayland, X11, xkbcommon and GL at runtime; those are not additional build-time development packages.
 - `cargo-about` 0.8.4 for the source-backed third-party notice collector.
@@ -143,7 +143,7 @@ melba
 
 By default, the installer builds `melba`, `melbad`, and `melba-tui`, installs a portable copy under `~/.local/opt/melba`, creates stable links in `~/.local/bin`, and adds a desktop entry. Make sure `~/.local/bin` is on your `PATH`. When invoked from fish, the installer sets a persistent fish universal path automatically; otherwise use `fish_add_path ~/.local/bin` if needed. On supported distributions the installer provisions only missing OS build packages, initializes an existing `rustup` with `rustup default stable` when no working toolchain exists, bootstraps Rust via the official rustup-init HTTPS installer if absent, and installs `cargo-about` when missing. Set `MELBA_INSTALL_AUTO_DEPS=0` to disable this provisioning and fail with an actionable error instead. The source installer offers the optional ALAC service only after an explicit default-yes `[Y/n]` confirmation on a terminal; `--no-alac` skips it and `--with-alac` opts in non-interactively. A companion user unit may be installed, but is not enabled automatically; the desktop starts its own daemon when needed. The installation contains `melba-portable.txt`, required by the GUI updater, plus the project and third-party notices under `share/licenses/melba/`.
 
-Release archives carry `NOTICE.md`, `LICENSE-MIT`, `LICENSE-APACHE`, `SPOTIFAST-LICENSE`, the generated `melba-THIRD-PARTY.txt` / `melbad-THIRD-PARTY.txt` and `receipt.json`. `packaging/package-portable.sh` refuses to package without the generated notices.
+Release archives carry `NOTICE.md`, `LICENSE-MIT`, `LICENSE-APACHE`, `SPOTIFAST-LICENSE`, the generated `melba-THIRD-PARTY.txt` / `melbad-THIRD-PARTY.txt` and `receipt.json` (plus `melba-tui`, `MELBA-TUI-LICENSE`, `RMPC-LICENSE`, and `melba-tui-THIRD-PARTY.txt` when packaged with `MELBA_TUI_BIN`). `packaging/package-portable.sh` refuses to package without the generated notices.
 
 Installer variants:
 
@@ -206,7 +206,7 @@ cd packaging
 makepkg -si
 ```
 
-This VCS recipe builds the repository's **remote default branch**, not necessarily your local checkout. It uses an explicit makepkg source alias (`melba::git+…`) so the downloaded checkout lands in `$srcdir/melba`, which its prepare/build/check/package hooks use. It installs the binaries under `/usr/bin` and a user unit under `/usr/lib/systemd/user`. Only enable the unit if you want a standalone daemon independent of the desktop's lifetime. `makepkg -si` by itself is not a system package repository; to receive VCS package upgrades automatically, publish/subscribe to an AUR package and use an AUR helper such as `paru` or `yay`. Plain `pacman -Syu` does not update AUR packages.
+This VCS recipe builds the repository's **remote default branch**, not necessarily your local checkout. It uses an explicit makepkg source alias (`melba::git+…`) so the downloaded checkout lands in `$srcdir/melba`, which its prepare/build/check/package hooks use. It installs `melba`, `melbad`, and `melba-tui` under `/usr/bin`, their license bundles under `/usr/share/licenses/melba-git`, and a user unit under `/usr/lib/systemd/user`. Only enable the unit if you want a standalone daemon independent of the desktop's lifetime. `makepkg -si` by itself is not a system package repository; to receive VCS package upgrades automatically, publish/subscribe to an AUR package and use an AUR helper such as `paru` or `yay`. Plain `pacman -Syu` does not update AUR packages.
 
 ### Nix and NixOS
 
@@ -234,11 +234,13 @@ The default Cargo install layout is not GUI-updatable. For manual installation a
 ```sh
 cargo install --path . --bin melbad --locked
 cargo install --path crates/melba --locked
+cargo install --path crates/melba-tui --locked   # optional terminal UI
 cargo fetch --locked
 cargo fetch --locked --manifest-path crates/melba/Cargo.toml
+cargo fetch --locked --manifest-path crates/melba-tui/Cargo.toml
 ./ci/licenses.sh
 install -d ~/.cargo/share/licenses/melba
-install -m644 target/third-party/*.txt target/third-party/receipt.json ~/.cargo/share/licenses/melba/
+install -m644 target/third-party/*.txt target/third-party/receipt.json target/third-party-tui/melba-tui-THIRD-PARTY.txt ~/.cargo/share/licenses/melba/
 install -Dm644 crates/melba/packaging/melba.desktop ~/.local/share/applications/melba.desktop
 install -Dm644 crates/melba/packaging/icons/melba.svg ~/.local/share/icons/hicolor/scalable/apps/melba.svg
 install -Dm644 packaging/melbad.service ~/.config/systemd/user/melbad.service

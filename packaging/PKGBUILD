@@ -3,9 +3,9 @@
 # Builds the source repository's default branch, not this local checkout.
 
 pkgname=melba-git
-pkgver=0.3.12
+pkgver=0.4.4
 pkgrel=1
-pkgdesc="Apple Music, native and fast — melbad playback daemon + egui client"
+pkgdesc="Apple Music, native and fast — melbad playback daemon + egui client + optional terminal UI"
 arch=('x86_64' 'aarch64')
 url="https://github.com/nekomario28/melba"
 # Component terms are preserved separately in the generated notice bundles.
@@ -39,6 +39,7 @@ prepare() {
     cd "$srcdir/melba"
     cargo fetch --locked
     cargo fetch --locked --manifest-path crates/melba/Cargo.toml
+    cargo fetch --locked --manifest-path crates/melba-tui/Cargo.toml
 }
 
 build() {
@@ -47,7 +48,8 @@ build() {
     export CARGO_TARGET_DIR="$srcdir/target"
     cargo build --release --frozen --target "$_rust_target" --bin melbad
     cargo build --release --frozen --target "$_rust_target" --manifest-path crates/melba/Cargo.toml --bin melba
-    python3 packaging/licenses.py "$srcdir/third-party"
+    cargo build --release --frozen --target "$_rust_target" --manifest-path crates/melba-tui/Cargo.toml --bin melba-tui
+    python3 packaging/licenses.py --graphs melbad,melba,melba-tui "$srcdir/third-party"
 }
 
 check() {
@@ -55,20 +57,24 @@ check() {
     export CARGO_TARGET_DIR="$srcdir/target"
     cargo test --release --frozen --target "$_rust_target" -p melbad --lib
     cargo test --release --frozen --target "$_rust_target" --manifest-path crates/melba/Cargo.toml --lib
+    cargo test --release --frozen --target "$_rust_target" --manifest-path crates/melba-tui/Cargo.toml --lib
 }
 
 package() {
     cd "$srcdir/melba"
     # Refuse missing, stale or corrupted notices even with --repackage/--nocheck.
-    python3 packaging/licenses.py --check "$srcdir/third-party"
+    python3 packaging/licenses.py --check --graphs melbad,melba,melba-tui "$srcdir/third-party"
     install -Dm644 "$srcdir/third-party/melbad-THIRD-PARTY.txt" \
         "$pkgdir/usr/share/licenses/$pkgname/melbad-THIRD-PARTY.txt"
     install -Dm644 "$srcdir/third-party/melba-THIRD-PARTY.txt" \
         "$pkgdir/usr/share/licenses/$pkgname/melba-THIRD-PARTY.txt"
+    install -Dm644 "$srcdir/third-party/melba-tui-THIRD-PARTY.txt" \
+        "$pkgdir/usr/share/licenses/$pkgname/melba-tui-THIRD-PARTY.txt"
     install -Dm644 "$srcdir/third-party/receipt.json" \
         "$pkgdir/usr/share/licenses/$pkgname/receipt.json"
     install -Dm755 "$srcdir/target/$_rust_target/release/melbad" "$pkgdir/usr/bin/melbad"
     install -Dm755 "$srcdir/target/$_rust_target/release/melba" "$pkgdir/usr/bin/melba"
+    install -Dm755 "$srcdir/target/$_rust_target/release/melba-tui" "$pkgdir/usr/bin/melba-tui"
     install -Dm644 crates/melba/packaging/melba.desktop \
         "$pkgdir/usr/share/applications/melba.desktop"
     install -Dm644 crates/melba/packaging/icons/melba.svg \
@@ -81,6 +87,9 @@ package() {
     install -Dm644 LICENSE-APACHE "$pkgdir/usr/share/licenses/$pkgname/LICENSE-APACHE"
     install -Dm644 NOTICE.md "$pkgdir/usr/share/licenses/$pkgname/NOTICE.md"
     install -Dm644 crates/melba/LICENSE "$pkgdir/usr/share/licenses/$pkgname/melba-LICENSE"
+    install -Dm644 crates/melba-tui/LICENSE "$pkgdir/usr/share/licenses/$pkgname/melba-tui-LICENSE"
+    install -Dm644 crates/melba-tui/licenses/LICENSE-rmpc.txt \
+        "$pkgdir/usr/share/licenses/$pkgname/RMPC-LICENSE"
     install -Dm644 crates/melba-cdm/third_party/cdm-api/LICENSE \
         "$pkgdir/usr/share/licenses/$pkgname/cdm-api-LICENSE"
     install -Dm644 crates/melba/assets/fonts/Inter-LICENSE.txt \
