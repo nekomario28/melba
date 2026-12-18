@@ -6,6 +6,8 @@ on:
       - ".github/workflows/portable-baseline.yml"
       - ".github/actions/setup-rust/**"
       - "ci/install-build-deps.sh"
+      - "ci/licenses.sh"
+      - "ci/prepare_signed_release.sh"
       - "ci/check_glibc_abi.py"
       - "ci/test_glibc_abi.py"
       - "packaging/package-portable.sh"
@@ -60,22 +62,29 @@ jobs:
       - uses: ./.github/actions/setup-rust
         with:
           cargo-about: "true"
-      - name: Build both binaries and verify glibc floor
+      - name: Build binaries and verify glibc floor
         run: |
           set -eu
           python3 -m unittest discover -s ci -p 'test_glibc_abi.py'
           cargo build --release --locked --bin melbad
           cargo build --release --locked --manifest-path crates/melba/Cargo.toml --bin melba
-          python3 ci/check_glibc_abi.py "$GLIBC_FLOOR" target/release/melbad crates/melba/target/release/melba
+          cargo build --release --locked --manifest-path crates/melba-tui/Cargo.toml --bin melba-tui
+          python3 ci/check_glibc_abi.py "$GLIBC_FLOOR" \
+            target/release/melbad \
+            crates/melba/target/release/melba \
+            crates/melba-tui/target/release/melba-tui
       - name: Collect mandatory license notices
         run: |
           set -eu
           cargo fetch --locked
           cargo fetch --locked --manifest-path crates/melba/Cargo.toml
-          ./ci/licenses.sh target/third-party
+          cargo fetch --locked --manifest-path crates/melba-tui/Cargo.toml
+          ./ci/licenses.sh target/third-party target/third-party-tui
       - name: Package complete unsigned candidate archives
         env:
           RELEASE_TARGET: ${{ matrix.target }}
+          MELBA_TUI_BIN: crates/melba-tui/target/release/melba-tui
+          MELBA_TUI_NOTICES: target/third-party-tui
         run: |
           set -eu
           version=$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -1)
@@ -162,10 +171,13 @@ jobs:
           test "$(find extracted -name melba-portable.txt | wc -l)" -eq 1
           binary=$(find extracted -name melba -type f -print -quit)
           daemon=$(find extracted -name melbad -type f -print -quit)
+          tui=$(find extracted -name melba-tui -type f -print -quit)
           test -x "$binary"
           test -x "$daemon"
+          test -x "$tui"
           "$binary" --version
           "$daemon" --version
-          { ldd "$binary"; ldd "$daemon"; } | tee /tmp/melba-ldd.log
+          "$tui" --version
+          { ldd "$binary"; ldd "$daemon"; ldd "$tui"; } | tee /tmp/melba-ldd.log
           ! grep -q 'not found' /tmp/melba-ldd.log
           ! grep -Eq 'GLIBC_[0-9]+\\.[0-9]+.*not found' /tmp/melba-ldd.log

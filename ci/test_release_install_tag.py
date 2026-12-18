@@ -158,6 +158,11 @@ class ReleaseVersionLock(unittest.TestCase):
                 root / "crates" / "melba" / "Cargo.lock",
                 "melba",
             ),
+            (
+                root / "crates" / "melba-tui" / "Cargo.toml",
+                root / "crates" / "melba-tui" / "Cargo.lock",
+                "melba-tui",
+            ),
         ]
         for manifest, lock, package in pairs:
             version = None

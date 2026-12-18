@@ -108,6 +108,16 @@ class LockedBuilds(unittest.TestCase):
             found.group(1),
             "cargo-audit must fail the build",
         )
+        for lock in ("Cargo.lock", "crates/melba/Cargo.lock", "crates/melba-tui/Cargo.lock"):
+            self.assertIn(lock, found.group(1), f"cargo-audit must inspect {lock}")
+
+    def test_setup_rust_caches_all_three_workspaces(self):
+        action = (ROOT / ".github" / "actions" / "setup-rust" / "action.yml").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("workspaces:", action)
+        for ws in ("crates/melba", "crates/melba-tui"):
+            self.assertIn(ws, action)
 
 
 if __name__ == "__main__":
