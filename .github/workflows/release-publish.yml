@@ -38,7 +38,8 @@ jobs:
           # Check only package versions, not the version of every dependency.
           daemon=$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -1)
           gui=$(sed -n 's/^version = "\([^"]*\)"/\1/p' crates/melba/Cargo.toml | head -1)
-          [[ "$daemon" = "$REQUESTED_VERSION" && "$gui" = "$REQUESTED_VERSION" ]] ||
+          tui=$(sed -n 's/^version = "\([^"]*\)"/\1/p' crates/melba-tui/Cargo.toml | head -1)
+          [[ "$daemon" = "$REQUESTED_VERSION" && "$gui" = "$REQUESTED_VERSION" && "$tui" = "$REQUESTED_VERSION" ]] ||
             { echo "Cargo versions and release version disagree" >&2; exit 1; }
           tag="v$REQUESTED_VERSION"
           test -s "docs/releases/$tag.md" || { echo "missing release notes docs/releases/$tag.md" >&2; exit 1; }
@@ -223,5 +224,7 @@ jobs:
           done
           test -L "$XDG_BIN_HOME/melba"
           test -L "$XDG_BIN_HOME/melbad"
+          test -L "$XDG_BIN_HOME/melba-tui"
           test "$("$MELBA_PORTABLE_DIR/melba" --version)" = "melba $RELEASE_VERSION"
           test "$("$MELBA_PORTABLE_DIR/melbad" --version)" = "melbad $RELEASE_VERSION"
+          test "$("$MELBA_PORTABLE_DIR/melba-tui" --version)" = "melba-tui $RELEASE_VERSION"
