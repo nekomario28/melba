@@ -1314,7 +1314,7 @@ fn cbcs_decrypt(
     subs: &[(u32, u32)],
     data: &mut [u8],
 ) -> Res<()> {
-    use aes::cipher::{BlockDecrypt, KeyInit};
+    use aes::cipher::{BlockCipherDecrypt, KeyInit};
     let cipher = aes::Aes128::new_from_slice(key).map_err(|e| Error::Parse(e.to_string()))?;
     let mut cat = cipher_concat(subs, data)?;
     let mut prev = [0u8; 16];
@@ -2460,7 +2460,7 @@ mod tests {
     /// Real ALAC fragments used 175 senc entries but 10x17+5 trun samples.
     #[test]
     fn fragment_decryption_keeps_every_trun_in_sample_order() {
-        use aes::cipher::{BlockEncrypt, KeyInit};
+        use aes::cipher::{BlockCipherEncrypt, KeyInit};
         struct FixedKey;
         impl KeySource for FixedKey {
             fn content_key(&mut self, _: &str, _: &str) -> Res<[u8; 16]> {
@@ -2533,7 +2533,7 @@ mod tests {
 
     #[test]
     fn cbcs_decrypts_cbc_regions_with_constant_iv() {
-        use aes::cipher::{BlockEncrypt, KeyInit};
+        use aes::cipher::{BlockCipherEncrypt, KeyInit};
         let key = [7u8; 16];
         let iv = [3u8; 16];
         let cipher = aes::Aes128::new_from_slice(&key).unwrap();
@@ -2570,7 +2570,7 @@ mod tests {
     /// across it. Catches per-region IV-reset bugs.
     #[test]
     fn cbcs_chains_across_subsample_regions() {
-        use aes::cipher::{BlockEncrypt, KeyInit};
+        use aes::cipher::{BlockCipherEncrypt, KeyInit};
         let key = [9u8; 16];
         let iv = [5u8; 16];
         let cipher = aes::Aes128::new_from_slice(&key).unwrap();
@@ -2606,7 +2606,7 @@ mod tests {
     /// spans and window tails pass through.
     #[test]
     fn cbcs_pattern_windows_chain() {
-        use aes::cipher::{BlockEncrypt, KeyInit};
+        use aes::cipher::{BlockCipherEncrypt, KeyInit};
         let key = [2u8; 16];
         let iv = [7u8; 16];
         let cipher = aes::Aes128::new_from_slice(&key).unwrap();
