@@ -87,6 +87,15 @@ impl Pane for AlbumArtPane {
         ctx: &Ctx,
     ) -> Result<()> {
         if !is_visible || self.is_modal_open {
+            if id == ALBUM_ART {
+                // This fetch was dropped before being displayed; clear `last_uri`
+                // so the next `before_show` / `ModalClosed` re-fetches instead of
+                // keeping stale artwork on screen.
+                self.last_uri = None;
+                if self.is_modal_open {
+                    self.fetch_needed = true;
+                }
+            }
             return Ok(());
         }
         match (id, data) {

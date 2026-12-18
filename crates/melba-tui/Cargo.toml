@@ -25,7 +25,7 @@ either = "1" # Either<Span, Vec<Span>> in property/header templates
 enum-map = "2" # KeyConfig's per-input-mode action maps
 flate2 = "1" # kitty image deflate compression
 flexi_logger = "0.31" # file logger + status-bar writer (shared/logging.rs)
-image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png"] } # album-art decode/encode helpers
+image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] } # album-art decode/encode helpers (matches GUI formats)
 itertools = "0.14"
 log = { version = "0.4", features = ["kv"] }
 melba-core = { path = "../melba-core" } # shared Apple Music helpers, TTML parser & disk cache paths

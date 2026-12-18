@@ -103,10 +103,14 @@ fn main() -> Result<()> {
 
     config.validate()?;
 
-    let backend_kind = args.backend.map_or(config.backend, |b| match b {
-        BackendKindArg::Fixture => BackendKind::Fixture,
-        BackendKindArg::Melbad => BackendKind::Melbad,
-    });
+    let backend_kind = if args.fixture {
+        BackendKind::Fixture
+    } else {
+        args.backend.map_or(config.backend, |b| match b {
+            BackendKindArg::Fixture => BackendKind::Fixture,
+            BackendKindArg::Melbad => BackendKind::Melbad,
+        })
+    };
 
     let mut backend: Box<dyn Backend + Send> = match backend_kind {
         BackendKind::Fixture => Box::<Fixture>::default(),

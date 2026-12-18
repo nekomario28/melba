@@ -381,7 +381,12 @@ if "cargo-about" in args:
 if os.environ.get("CARGO_FAIL_GUI") and "crates/melba" in args:
     print("fixture: GUI compilation failed", file=sys.stderr); sys.exit(1)
 root = args[args.index("--root") + 1] if "--root" in args else os.environ["CARGO_INSTALL_ROOT"]
-name = "melba" if "crates/melba" in args else "melbad"
+if "crates/melba-tui" in args:
+    name = "melba-tui"
+elif "crates/melba" in args:
+    name = "melba"
+else:
+    name = "melbad"
 binary = pathlib.Path(root) / "bin" / name
 binary.parent.mkdir(parents=True, exist_ok=True)
 version = os.environ.get("CARGO_FAKE_BAD_VERSION", "9.9.9") if name == "melbad" and os.environ.get("CARGO_BAD_MELBAD") else "0.0.0"
@@ -575,7 +580,7 @@ printf "%s\\n" "$*" >> "$PACMAN_TRACE"
         self.env["MELBA_PORTABLE_DIR"] = str(portable)
         result = self.install_portable("--no-unit")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        for name in ("melba", "melbad", "melba-portable.txt"):
+        for name in ("melba", "melbad", "melba-tui", "melba-portable.txt"):
             self.assertTrue((portable / name).exists(), name)
         self.assertEqual((portable / "melba-portable.txt").read_text(), "melba-portable-v1\n")
         desktop = (self.work / "data/applications/melba.desktop").read_text()
@@ -583,6 +588,19 @@ printf "%s\\n" "$*" >> "$PACMAN_TRACE"
         self.assertEqual(shlex.split(command), ["/usr/bin/env", str(portable / "melba"), "%u"])
         self.assertEqual((self.work / "bin/melba").resolve(), portable / "melba")
         self.assertEqual((self.work / "bin/melbad").resolve(), portable / "melbad")
+        self.assertEqual((self.work / "bin/melba-tui").resolve(), portable / "melba-tui")
+        self.assertTrue((portable / "share/licenses/melba/melba-tui-THIRD-PARTY.txt").is_file())
+        self.assertTrue((portable / "share/licenses/melba/RMPC-LICENSE").is_file())
+
+    def test_no_tui_skips_tui_install(self):
+        portable = self.work / "portable-no-tui"
+        self.env["MELBA_PORTABLE_DIR"] = str(portable)
+        result = self.install_portable("--no-unit", "--no-tui")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertTrue((portable / "melba").exists())
+        self.assertTrue((portable / "melbad").exists())
+        self.assertFalse((portable / "melba-tui").exists())
+        self.assertFalse((self.work / "bin/melba-tui").exists())
 
     def test_fish_portable_install_registers_universal_path(self):
         self.env["SHELL"] = "/usr/bin/fish"

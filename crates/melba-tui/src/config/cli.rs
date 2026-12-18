@@ -26,6 +26,9 @@ pub struct Args {
     /// Backend to connect to: fixture (synthetic demo data) or melbad.
     /// Overrides the config file's `backend` key.
     pub backend: Option<BackendKindArg>,
+    #[arg(long, conflicts_with = "backend")]
+    /// Shorthand for `--backend fixture` (run on built-in demo data).
+    pub fixture: bool,
     #[arg(short, long)]
     /// Print melba-tui version and exit
     pub version: bool,
@@ -63,4 +66,23 @@ pub enum OnOffOneshot {
     Off,
     /// Track get removed from playlist after it has been played
     Oneshot,
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cli_parses_fixture_shorthand_and_backend_flag() {
+        let fixture = Args::try_parse_from(["melba-tui", "--fixture"]).unwrap();
+        assert!(fixture.fixture);
+        assert_eq!(fixture.backend, None);
+
+        let explicit = Args::try_parse_from(["melba-tui", "--backend", "fixture"]).unwrap();
+        assert!(!explicit.fixture);
+        assert_eq!(explicit.backend, Some(BackendKindArg::Fixture));
+
+        assert!(Args::try_parse_from(["melba-tui", "--fixture", "--backend", "melbad"]).is_err());
+    }
 }

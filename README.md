@@ -11,7 +11,7 @@
   <a href="README.ja.md">日本語</a>
 </p>
 
-Melba is an unofficial, Rust-based Apple Music desktop player (`melba`) paired with its own playback daemon (`melbad`). It provides a native egui UI with catalog search, library and playlists, queue, synced lyrics, MPRIS media controls, 16 languages, and signed portable updates without an Electron shell.
+Melba is an unofficial, Rust-based Apple Music desktop player (`melba`) paired with its own playback daemon (`melbad`), plus an optional terminal UI (`melba-tui`). It provides a native egui UI with catalog search, library and playlists, queue, synced lyrics, MPRIS media controls, 16 languages, and signed portable updates without an Electron shell.
 
 ## Install
 
@@ -32,7 +32,7 @@ sh packaging/install.sh
 melba
 ```
 
-`packaging/install.sh` installs `melba` and `melbad` under `~/.local/opt/melba`, links them in `~/.local/bin`, and adds a desktop entry. The desktop starts `melbad` on demand. See [Installation](docs/installation.md) for packaging options, alternate roots (Melba never bundles the wrapper, rootfs, or account credentials).
+`packaging/install.sh` installs `melba`, `melbad`, and `melba-tui` under `~/.local/opt/melba`, links them in `~/.local/bin`, and adds a desktop entry. The desktop starts `melbad` on demand; run `melba-tui` in a terminal to attach to the running daemon (or `melba-tui --fixture` for demo data). See [Installation](docs/installation.md) for packaging options, alternate roots (Melba never bundles the wrapper, rootfs, or account credentials).
 
 ## First play
 
@@ -85,6 +85,6 @@ Bug reports and pull requests are welcome. For bugs, include log output and repr
 
 ## Credits and license
 
-The desktop frontend derives from [Spotifast](https://github.com/crmne/spotifast) by Carmine Paolino; its original notice is retained in [`crates/melba/LICENSE`](crates/melba/LICENSE). Daemon and shared code are MIT OR Apache-2.0; the Spotifast-derived desktop crate is MIT-only. See [NOTICE.md](NOTICE.md).
+The desktop frontend derives from [Spotifast](https://github.com/crmne/spotifast) by Carmine Paolino; its original notice is retained in [`crates/melba/LICENSE`](crates/melba/LICENSE). The optional terminal frontend (`melba-tui`) derives from [rmpc](https://github.com/mierak/rmpc) (BSD-3-Clause, retained in [`crates/melba-tui/licenses/LICENSE-rmpc.txt`](crates/melba-tui/licenses/LICENSE-rmpc.txt)). Daemon and shared code are MIT OR Apache-2.0; the Spotifast-derived desktop crate is MIT-only. See [NOTICE.md](NOTICE.md).
 
 Apple Music and related marks are trademarks of Apple Inc. Use of Apple's services is subject to Apple's terms. Never share account credentials, session tokens, or sign-in profiles.
