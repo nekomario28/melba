@@ -11,7 +11,7 @@ publish = false
 
 [dependencies]
 anyhow = { version = "1", features = ["backtrace"] }
-base64 = "0.22" # kitty/iterm2 image payload encoding
+base64 = "0.23" # kitty/iterm2 image payload encoding
 bitflags = { version = "2", features = ["serde"] }
 bon = "3" # Builder derive the ported config/theme types rely on
 chrono = { version = "0.4", features = ["serde"] } # Song.last_modified timestamps
