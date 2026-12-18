@@ -227,6 +227,24 @@
       "path": "upstream/jsonschema-value-MIT.txt",
       "sha256": "117829c3ca21efb132d81a44b55363d395ab8eea18526873bc828da4c0e5f038",
       "url": "https://raw.githubusercontent.com/Stranger6667/jsonschema/37f9b146aef84fc790b8482a0d24fbeadfe12933/LICENSE"
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#jsonschema-graph@0.66.1",
+      "path": "upstream/jsonschema-graph-MIT.txt",
+      "sha256": "117829c3ca21efb132d81a44b55363d395ab8eea18526873bc828da4c0e5f038",
+      "url": "https://raw.githubusercontent.com/Stranger6667/jsonschema/0399b89fe0145d6be90492f513d6319b44d479bf/LICENSE"
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#jsonschema-regex@0.66.1",
+      "path": "upstream/jsonschema-regex-MIT.txt",
+      "sha256": "117829c3ca21efb132d81a44b55363d395ab8eea18526873bc828da4c0e5f038",
+      "url": "https://raw.githubusercontent.com/Stranger6667/jsonschema/0399b89fe0145d6be90492f513d6319b44d479bf/LICENSE"
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#jsonschema-value@0.66.1",
+      "path": "upstream/jsonschema-value-MIT.txt",
+      "sha256": "117829c3ca21efb132d81a44b55363d395ab8eea18526873bc828da4c0e5f038",
+      "url": "https://raw.githubusercontent.com/Stranger6667/jsonschema/0399b89fe0145d6be90492f513d6319b44d479bf/LICENSE"
     }
   ],
   "extra_files": [
