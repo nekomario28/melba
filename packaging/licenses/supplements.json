@@ -187,6 +187,12 @@
       "url": "https://codeberg.org/xfix/enum-map/raw/commit/2026968c30ad14d268f3d70c618a704e22a3b980/LICENSES/MIT.txt"
     },
     {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#enum-map-derive@1.0.1",
+      "path": "upstream/enum-map-derive-MIT.txt",
+      "sha256": "b85dcd3e453d05982552c52b5fc9e0bdd6d23c6f8e844b984a88af32570b0cc0",
+      "url": "https://codeberg.org/sugar700/enum-map/raw/commit/ccf562d340723530d54f7bdfeb1782b4ded803a7/LICENSES/MIT.txt"
+    },
+    {
       "package": "registry+https://github.com/rust-lang/crates.io-index#jsonschema-regex@0.60.2",
       "path": "upstream/jsonschema-regex-MIT.txt",
       "sha256": "117829c3ca21efb132d81a44b55363d395ab8eea18526873bc828da4c0e5f038",
