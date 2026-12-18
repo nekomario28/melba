@@ -4,15 +4,27 @@ updates:
     directory: "/"
     schedule:
       interval: weekly
+    groups:
+      cargo-root-minor-patch:
+        update-types: ["minor", "patch"]
   - package-ecosystem: cargo
     directory: "/crates/melba"
     schedule:
       interval: weekly
+    groups:
+      cargo-gui-minor-patch:
+        update-types: ["minor", "patch"]
   - package-ecosystem: cargo
     directory: "/crates/melba-tui"
     schedule:
       interval: weekly
+    groups:
+      cargo-tui-minor-patch:
+        update-types: ["minor", "patch"]
   - package-ecosystem: github-actions
     directory: "/"
     schedule:
       interval: weekly
+    groups:
+      github-actions:
+        patterns: ["*"]

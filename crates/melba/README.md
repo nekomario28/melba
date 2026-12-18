@@ -48,7 +48,7 @@ cargo install --path .
 
 ## Contributing
 
-Read [CONTRIBUTING.md](CONTRIBUTING.md) first. To look at the interface
+Read [CONTRIBUTING.md](../../CONTRIBUTING.md) first. To look at the interface
 without an Apple Music account, run:
 
 ```sh

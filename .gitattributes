@@ -1,0 +1,5 @@
+# Protobuf fixtures must retain every wire byte across Windows checkouts.
+*.pb binary
+# Cast root certificates and test chain must not have line endings normalized.
+crates/melba/assets/cast/** binary
+crates/melba/src/testdata/cast/** binary

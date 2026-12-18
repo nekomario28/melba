@@ -127,7 +127,7 @@ Rule: melba-tui exposes only what Apple Music offers, and offers what Apple
 Music has, as far as Melba actually implements it. "Melba implements it"
 means the GUI's API worker answers it (`crates/melba/src/daemon_worker.rs`,
 `crates/melba/src/mk.rs`) or `melbad` accepts it (`src/player.rs` `Cmd`); an
-API field or enum name alone is not a capability (`crates/melba/AGENTS.md`).
+API field or enum name alone is not a capability (`AGENTS.md`).
 
 | Area | rmpc surface | Decision | Melba ground truth |
 | --- | --- | --- | --- |
