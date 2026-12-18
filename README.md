@@ -64,7 +64,7 @@ melbad probe --json
 melbad play fixtures/96k-24bit.flac --device hw:0,0 --require-bitperfect --verify
 ```
 
-Replace `hw:0,0` with your device. Verdict rules, caveats, and receipt format are in [Audio and playback](docs/audio.md). If you use the OS mixer instead, [Shared output (PipeWire) on Linux](docs/audio.md#shared-output-pipewire-on-linux) covers pass-through conditions (single stream, rate switching without resampling, 100% volume) and the WirePlumber start-delay fix for HDMI receivers that clip the start of a track on sample-rate changes.
+Replace `hw:0,0` with your device. Verdict rules, caveats, and receipt format are in [Audio and playback](docs/audio.md). If you use the OS mixer instead, [Shared output (PipeWire) and HDMI receivers](docs/audio.md#shared-output-pipewire-and-hdmi-receivers) covers pass-through conditions (single stream, rate switching without resampling, 100% volume) and the WirePlumber start-delay fix for HDMI receivers that clip the start of a track on sample-rate changes.
 
 ## Status
 
@@ -77,7 +77,7 @@ Unofficial; not affiliated with or endorsed by Apple Inc. The `aarch64` release 
 - [Wrapper control](docs/wrapper.md) · [日本語](docs/wrapper.ja.md) · [Security and threat model](docs/security.md)
 - [Environment variables](docs/environment.md) · [Security policy](SECURITY.md) · [Terminal UI (`melba-tui`)](crates/melba-tui/README.md)
 - [Roadmap](docs/roadmap.md)
-- [Publication scope](PUBLICATION.md) · [Third-party notices](NOTICE.md) · [Agent-facing specs](specs/README.md)
+- [Publication scope](PUBLICATION.md) · [Third-party notices](NOTICE.md) · [Agent guide (`AGENTS.md`)](AGENTS.md) · [Specs](specs/README.md)
 
 ## Contributing and issues
 

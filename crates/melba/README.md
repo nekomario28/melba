@@ -2,73 +2,40 @@
   <img src="packaging/icons/melba.svg" alt="Melba logo" width="88" height="88">
 </p>
 
-<h1 align="center">Melba</h1>
+<h1 align="center">melba (Desktop GUI)</h1>
 
-<p align="center"><strong>Apple Music, native and fast.</strong><br>A lightweight Apple Music app for Linux.</p>
+<p align="center">Native egui desktop frontend for <a href="../../README.md">Melba</a>, paired with the <code>melbad</code> playback daemon.</p>
 
-Melba is an Apple Music client written in Rust with
-[egui](https://www.egui.rs) and [fastframe](https://fastframe.dev). It talks
-to Apple's MusicKit API for the catalog and library, and plays through the
-`melbad` daemon in this repository — including lossless ALAC where your
-subscription and the available streams allow it. No browser engine, no
-Electron.
+This crate owns the Linux desktop interface written in Rust with
+[egui](https://www.egui.rs) and [fastframe](https://fastframe.dev). It talks to
+Apple's MusicKit API for browsing and library management, and delegates playback,
+MPRIS, and sign-in to `melbad` at the repository root.
 
-**Playback needs an Apple Music subscription.** Browsing and search work
-without one; playback does not.
+## Install and run
 
-| Feature | What you can do |
-|---|---|
-| **Library and search** | Browse your playlists, favorites, albums, artists, and Apple Music's catalog. Like songs and albums, create playlists, add and remove tracks. |
-| **Home and recommendations** | Heavy rotation, recently played, and personal station picks on the Home shelf. |
-| **Playback** | Play locally through the `melbad` daemon, seek, shuffle, repeat, and manage a persistent queue. |
-| **Lyrics** | Follow time-synced lyrics where Apple provides them. |
-| **Themes** | Light, dark, system appearance, or custom colours. On Omarchy, follow your desktop theme. |
-| **Desktop controls** | MPRIS media keys, keyboard shortcuts, a tray icon, and a `melba <verb>` command line. |
+For normal installation (signed prebuilt binaries, source installer, Arch, or
+Nix), see [docs/installation.md](../../docs/installation.md).
 
-## Install
-
-Melba builds from this repository:
+To preview the interface locally without an Apple Music account:
 
 ```sh
-cargo install --path crates/melba
+cargo run --manifest-path crates/melba/Cargo.toml --features demo -- --demo
 ```
 
-Playback and sign-in need the `melbad` daemon, built from the repository root:
+## Contributing and packaging
 
-```sh
-cargo install --path .
-```
+- Contribution and agent rules: [CONTRIBUTING.md](../../CONTRIBUTING.md) · [AGENTS.md](../../AGENTS.md)
+- Desktop packaging contract: [PACKAGING.md](PACKAGING.md)
+- Custom themes: [docs/themes.md](docs/themes.md)
+- Translations: `assets/i18n/` (workflow in [docs/development.md](../../docs/development.md#ui-localization))
 
-## Start listening
+## Acknowledgements and license
 
-1. Open Melba and choose **Sign in with Apple Music**. Your default browser
-   opens `music.apple.com` — saved passwords and MFA work there. When the
-   browser finishes, Melba picks up the session automatically.
-2. Pick a song. The `melbad` daemon handles playback on this computer.
-
-## Contributing
-
-Read [CONTRIBUTING.md](../../CONTRIBUTING.md) first. To look at the interface
-without an Apple Music account, run:
-
-```sh
-cargo run --features demo -- --demo
-```
-
-Translations live in `assets/i18n/`; release packaging is described in
-[PACKAGING.md](PACKAGING.md).
-
-## Acknowledgements
-
-Melba's interface began as a port of
+Melba's desktop interface began as a port of
 [Spotifast](https://github.com/crmne/spotifast) by Carmine Paolino (MIT),
-adapted from Spotify to Apple Music. It uses
-[egui](https://www.egui.rs), [fastframe](https://fastframe.dev),
-[Symphonia](https://github.com/pdeljanov/Symphonia), the
-[Inter](https://rsms.me/inter/) typeface (OFL), and
+adapted for Apple Music. It uses [egui](https://www.egui.rs),
+[fastframe](https://fastframe.dev), [Inter](https://rsms.me/inter/) (OFL), and
 [Lucide](https://lucide.dev) icons (ISC).
 
-Melba is an independent project and is not affiliated with Apple.
-Apple Music is a trademark of Apple Inc.
-
-Licensed under the [MIT License](LICENSE).
+Melba is an independent project not affiliated with Apple. Apple Music is a
+trademark of Apple Inc. This crate is licensed under the [MIT License](LICENSE).
