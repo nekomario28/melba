@@ -186,6 +186,8 @@ if args[0] == "build":
             "LICENSE-APACHE": f"{license_dir}/LICENSE-APACHE",
             "NOTICE.md": f"{license_dir}/NOTICE.md",
             "crates/melba/LICENSE": f"{license_dir}/melba-LICENSE",
+            "crates/melba-tui/LICENSE": f"{license_dir}/melba-tui-LICENSE",
+            "crates/melba-tui/licenses/LICENSE-rmpc.txt": f"{license_dir}/RMPC-LICENSE",
             "crates/melba-cdm/third_party/cdm-api/LICENSE": f"{license_dir}/cdm-api-LICENSE",
             "crates/melba/assets/fonts/Inter-LICENSE.txt": f"{license_dir}/Inter-LICENSE.txt",
             "crates/melba/assets/fonts/NotoEmoji-LICENSE.txt": f"{license_dir}/NotoEmoji-LICENSE.txt",
@@ -195,7 +197,8 @@ if args[0] == "build":
         }
         for name in ["packaging/melbad.service", *assets, "packaging/licenses.py",
                      "Cargo.toml", "Cargo.lock", "crates/melba/Cargo.toml",
-                     "crates/melba/Cargo.lock", "crates/melba-cdm/Cargo.toml"]:
+                     "crates/melba/Cargo.lock", "crates/melba-tui/Cargo.toml",
+                     "crates/melba-tui/Cargo.lock", "crates/melba-cdm/Cargo.toml"]:
             dest = self.checkout / name
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(ROOT / name, dest)
@@ -203,7 +206,7 @@ if args[0] == "build":
         result = self.hook("prepare; build; check; package")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         pkg = self.work / "pkg"
-        for name in ("melba", "melbad"):
+        for name in ("melba", "melbad", "melba-tui"):
             binary = pkg / "usr/bin" / name
             self.assertEqual(binary.read_text(), f"#!/bin/sh\n# {name}\nexit 0\n")
             self.assertEqual(binary.stat().st_mode & 0o777, 0o755)
@@ -213,7 +216,8 @@ if args[0] == "build":
         self.assertIn("\nExecStart=/usr/bin/melbad serve\n", unit)
         self.assertNotIn(str(ROOT), unit)
         self.assertNotIn(".cargo/bin", unit)
-        for name in ("melbad-THIRD-PARTY.txt", "melba-THIRD-PARTY.txt", "receipt.json"):
+        for name in ("melbad-THIRD-PARTY.txt", "melba-THIRD-PARTY.txt",
+                     "melba-tui-THIRD-PARTY.txt", "receipt.json"):
             self.assertTrue((pkg / license_dir / name).is_file(), name)
         text = (pkg / license_dir / "melba-THIRD-PARTY.txt").read_text()
         self.assertIn("Copyright fixture author — preserve me", text)
@@ -239,6 +243,7 @@ if args[0] == "build":
         tests = [args for args in commands if args[0] == "test"]
         self.assertTrue(any("melbad" in args for args in tests), commands)
         self.assertTrue(any("crates/melba/Cargo.toml" in args for args in tests), commands)
+        self.assertTrue(any("crates/melba-tui/Cargo.toml" in args for args in tests), commands)
 
 
 class LicensesTests(unittest.TestCase):
@@ -887,6 +892,25 @@ if os.environ.get("OPENSSL_FAIL"):
         self.assertIn("signed checksum", result.stderr)
         self.assertFalse((self.work / "portable/melba").exists())
 
+    @unittest.skipUnless(os.uname().machine == "x86_64", "fixture is x86_64")
+    def test_release_installs_optional_melba_tui_and_notices_when_present(self):
+        tui = self.folder / "melba-tui"
+        tui.write_text("#!/bin/sh\nprintf 'melba-tui 0.1.0'\n")
+        tui.chmod(0o755)
+        for notice in ("MELBA-TUI-LICENSE", "RMPC-LICENSE", "melba-tui-THIRD-PARTY.txt"):
+            (self.folder / notice).write_text(f"fixture {notice}\n")
+        self.repack()
+        result = self.install("--no-alac")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        root = self.work / "portable"
+        self.assertTrue((root / "melba-tui").is_file())
+        self.assertEqual(
+            (self.work / "home/.local/bin/melba-tui").resolve(),
+            (root / "melba-tui").resolve(),
+        )
+        for notice in ("MELBA-TUI-LICENSE", "RMPC-LICENSE", "melba-tui-THIRD-PARTY.txt"):
+            self.assertTrue((root / "share/licenses/melba" / notice).is_file(), notice)
+
     def test_release_script_is_posix_shell_syntax(self):
         result = subprocess.run(
             ["/bin/sh", "-n", str(ROOT / "packaging/install-release.sh")],
@@ -963,6 +987,55 @@ class PortableArchiveTests(unittest.TestCase):
             self.assertIn(f"{daemon_stem}/melbad-THIRD-PARTY.txt", daemon_names)
             self.assertIn(f"{daemon_stem}/receipt.json", daemon_names)
             self.assertIn(f"{daemon_stem}/SPOTIFAST-LICENSE", daemon_names)
+
+    def test_package_portable_bundles_optional_melba_tui_and_notices(self):
+        with tempfile.TemporaryDirectory(prefix="melba-portable-tui-") as folder:
+            work = Path(folder)
+            melba = work / "melba"
+            melbad = work / "melbad"
+            tui = work / "melba-tui"
+            for bin_path in (melba, melbad, tui):
+                bin_path.write_text("#!/bin/sh\nexit 0\n")
+                bin_path.chmod(0o755)
+            notices = work / "notices"
+            notices.mkdir()
+            (notices / "melba-THIRD-PARTY.txt").write_text("melba notices")
+            (notices / "melbad-THIRD-PARTY.txt").write_text("melbad notices")
+            (notices / "receipt.json").write_text("{}")
+            tui_notices = work / "notices-tui"
+            tui_notices.mkdir()
+            (tui_notices / "melba-tui-THIRD-PARTY.txt").write_text("tui notices")
+            out = work / "out"
+            env = {
+                **os.environ,
+                "MELBA_TUI_BIN": str(tui),
+                "MELBA_TUI_NOTICES": str(tui_notices),
+            }
+            result = subprocess.run(
+                ["/bin/sh", str(ROOT / "packaging/package-portable.sh"),
+                 str(out), "9.9.9", str(melba), str(melbad), "x86_64-unknown-linux-gnu",
+                 str(notices)],
+                env=env, text=True, capture_output=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            archive = out / "melba-v9.9.9-x86_64-unknown-linux-gnu.tar.gz"
+            names = subprocess.run(["tar", "-tzf", str(archive)], check=True,
+                                   text=True, capture_output=True).stdout.splitlines()
+            stem = "melba-v9.9.9-x86_64-unknown-linux-gnu"
+            for member in ("melba-tui", "melba-tui-THIRD-PARTY.txt",
+                           "MELBA-TUI-LICENSE", "RMPC-LICENSE"):
+                self.assertIn(f"{stem}/{member}", names)
+            # Fail closed when MELBA_TUI_BIN is requested without its notice bundle.
+            bad = subprocess.run(
+                ["/bin/sh", str(ROOT / "packaging/package-portable.sh"),
+                 str(work / "out-missing"), "9.9.9", str(melba), str(melbad),
+                 "x86_64-unknown-linux-gnu", str(notices)],
+                env={**os.environ, "MELBA_TUI_BIN": str(tui),
+                     "MELBA_TUI_NOTICES": str(work / "missing-tui")},
+                text=True, capture_output=True,
+            )
+            self.assertNotEqual(bad.returncode, 0)
+            self.assertIn("melba-tui-THIRD-PARTY.txt", bad.stderr)
 
     def test_package_portable_refuses_missing_notices(self):
         with tempfile.TemporaryDirectory(prefix="melba-portable-package-") as folder:

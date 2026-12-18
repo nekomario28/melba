@@ -119,7 +119,7 @@ Local commits, unpublished until the slice-2 gates below all pass.
 | S4a | 4 | landed `6477435` | remove operations Apple Music does not have instead of warning about them: queue Shuffle (`X`) and queue sort (column, modal, header click), `config`/`theme` CLI stubs, unused external-command parser `shared/args.rs` |
 | S4b | 4 | landed | catalog lane + melba-tui's own MusicKit client; every Apple Music read/write in the `Backend` trait answered for real; `Unavailable` replaced by `SignInRequired`; UI-thread `query_sync` replaced by `catalog_then` (catalog-lane fetch, follow-up on the UI thread); loopback HTTP fake tests and a read-only live smoke (`musickit_live`) |
 | S4c | 4 | landed | shared zero-dep `crates/melba-core` (TTML, storefront validation, `track_uri`, `art_cache_filename` 640x640 shared with GUI); 4-worker `RwLock` catalog pool + startup pre-warm + single-flight token/storefront init; Queue-first default layout with clickable transport/mode icons & Up Next shuffle order; Konsole Sixel + 6-row band encoder + encoded art cache; mouse/seek optimism & non-Queue browser/search fixes |
-| — | 5 | last | audit, notices, evidence, release inclusion |
+| — | 5 | partial | license graph (`melba-tui`), source installer (`packaging/install.sh`), Arch `PKGBUILD`, optional `MELBA_TUI_BIN` portable/release-installer support, and `crates/melba-tui/README.md` landed; enabling `melba-tui` inside `.github/workflows/portable-baseline.yml` and `ci/prepare_signed_release.sh` waits on the next signed release |
 
 ### Apple Music capability matrix (directive 2026-11-21)
 

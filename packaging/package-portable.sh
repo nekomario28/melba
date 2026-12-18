@@ -6,10 +6,11 @@
 #
 # NOTICES_DIR defaults to target/third-party and must contain the generated
 # bundles and receipt. Run ./ci/licenses.sh first; packaging fails closed if
-# they are missing.
+# they are missing. Set MELBA_TUI_BIN (and optionally MELBA_TUI_NOTICES) to
+# bundle the optional melba-tui binary and its notices inside melba-v*.tar.gz.
 #
 # Produces:
-#   melba-vVERSION-TARGET.tar.gz   (melba + melbad + marker + all notices)
+#   melba-vVERSION-TARGET.tar.gz   (melba + melbad [+ melba-tui] + marker + all notices)
 #   melbad-vVERSION-TARGET.tar.gz  (melbad + notices)
 set -eu
 [ "$#" -ge 4 ] && [ "$#" -le 6 ] || {
@@ -22,6 +23,27 @@ target=${5:-x86_64-unknown-linux-gnu}
 [ -x "$melbad_bin" ] || { echo "not executable: $melbad_bin" >&2; exit 1; }
 root=$(cd "$(dirname "$0")/.." && pwd)
 notices=${6:-${MELBA_NOTICES:-$root/target/third-party}}
+tui_bin=${MELBA_TUI_BIN:-}
+tui_notices=${MELBA_TUI_NOTICES:-}
+if [ -n "$tui_bin" ]; then
+    [ -x "$tui_bin" ] || { echo "not executable: $tui_bin" >&2; exit 1; }
+    if [ -z "$tui_notices" ]; then
+        if [ -s "$notices/melba-tui-THIRD-PARTY.txt" ]; then
+            tui_notices=$notices
+        else
+            tui_notices=$root/target/third-party-tui
+        fi
+    fi
+    [ -s "$tui_notices/melba-tui-THIRD-PARTY.txt" ] || {
+        echo "missing $tui_notices/melba-tui-THIRD-PARTY.txt; run ./ci/licenses.sh first" >&2
+        exit 1
+    }
+    [ -s "$root/crates/melba-tui/LICENSE" ] || { echo "missing crates/melba-tui/LICENSE" >&2; exit 1; }
+    [ -s "$root/crates/melba-tui/licenses/LICENSE-rmpc.txt" ] || {
+        echo "missing crates/melba-tui/licenses/LICENSE-rmpc.txt" >&2
+        exit 1
+    }
+fi
 for file in melba-THIRD-PARTY.txt melbad-THIRD-PARTY.txt receipt.json; do
     [ -s "$notices/$file" ] || {
         echo "missing $notices/$file; run ./ci/licenses.sh first" >&2
@@ -40,6 +62,9 @@ for name in melba melbad; do
         # The GUI updater installs the daemon from this same archive, so the
         # pair cannot be separated by a GUI-only replacement.
         install -m755 "$melbad_bin" "$stage/$stem/melbad"
+        if [ -n "$tui_bin" ]; then
+            install -m755 "$tui_bin" "$stage/$stem/melba-tui"
+        fi
         printf 'melba-portable-v1\n' > "$stage/$stem/melba-portable.txt"
         # The desktop icon must travel in the same signed archive as Melba.
         install -m644 "$root/crates/melba/packaging/icons/melba.svg" "$stage/$stem/melba.svg"
@@ -54,6 +79,11 @@ for name in melba melbad; do
     install -m644 "$root/crates/melba/LICENSE" "$stage/$stem/SPOTIFAST-LICENSE"
     if [ "$name" = melba ]; then
         install -m644 "$notices/melba-THIRD-PARTY.txt" "$notices/melbad-THIRD-PARTY.txt" "$stage/$stem/"
+        if [ -n "$tui_bin" ]; then
+            install -m644 "$tui_notices/melba-tui-THIRD-PARTY.txt" "$stage/$stem/"
+            install -m644 "$root/crates/melba-tui/LICENSE" "$stage/$stem/MELBA-TUI-LICENSE"
+            install -m644 "$root/crates/melba-tui/licenses/LICENSE-rmpc.txt" "$stage/$stem/RMPC-LICENSE"
+        fi
     else
         install -m644 "$notices/melbad-THIRD-PARTY.txt" "$stage/$stem/"
     fi

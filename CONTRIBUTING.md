@@ -117,8 +117,10 @@ Run the same checks CI runs before submitting:
 
 ```sh
 cargo fmt --check
+cargo fmt --check --manifest-path crates/melba/Cargo.toml
 cargo fmt --check --manifest-path crates/melba-tui/Cargo.toml
 cargo clippy --locked --all-targets -- -D warnings
+cargo clippy --locked --manifest-path crates/melba/Cargo.toml --all-features --all-targets -- -D warnings
 cargo clippy --locked --manifest-path crates/melba-tui/Cargo.toml --all-targets -- -D warnings
 cargo test --locked
 cargo test --locked --manifest-path crates/melba/Cargo.toml --all-features --lib --tests

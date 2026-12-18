@@ -20,7 +20,7 @@ The daemon owns MPRIS. `tests/transport.rs` covers transport and queue-context d
 
 Desktop code forwards activation and application links to the existing UI, distinguishing search navigation from track/context playback. Ordinary close/Quit should end playback unless explicit tray/background mode is selected; a view change to the mini player should not quit. A standalone daemon remains a separate user choice.
 
-These are implementation contracts. The installed desktop's window-close, reopening, transport and context cases require runtime acceptance; consult the [desktop lifecycle plan](../specs/desktop-lifecycle-update/plan.md) and [Roadmap](roadmap.md) for verified and outstanding cases. Do not claim an installed result merely from synthetic tests.
+These are implementation contracts. The installed desktop's window-close, reopening, transport and context cases require runtime acceptance; consult the [desktop lifecycle plan](../specs/done/desktop-lifecycle-update/plan.md) and [Roadmap](roadmap.md) for verified and outstanding cases. Do not claim an installed result merely from synthetic tests.
 
 ## UI localization
 

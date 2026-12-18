@@ -22,16 +22,18 @@ python3 packaging/licenses.py --check --graphs melba-tui target/third-party-tui
 
 The output directory contains a plain-text notice bundle for each binary and a
 receipt binding those bundles to the source manifests, lockfiles and licensing
-inputs. `target/third-party` covers the shipped `melbad` and `melba` graphs and
-is the only release input. `ci/licenses.sh` also generates
-`target/third-party-tui` for the `melba-tui` graph, which is policy-checked in
-CI but not part of the release inputs until the TUI ships. Pass
-`--graphs NAME[,NAME...]` to `licenses.py` to generate or check a different
-set; `--check` must name the same graphs used to generate. Collection is offline and locked; only the explicit fetch steps use the
-network. The installer places these documents under
-`<Cargo installation root>/share/licenses/melba/`; the Arch package uses
-`/usr/share/licenses/melba-git/`. Both routes check freshness and integrity before
-staging them, including when repackaging with tests disabled.
+inputs. `target/third-party` covers the default `melbad` and `melba` graphs;
+`ci/licenses.sh` also generates `target/third-party-tui` for the optional
+`melba-tui` graph. `packaging/install.sh` and Arch `packaging/PKGBUILD` collect
+and stage all three graphs when `melba-tui` is built (`--graphs melbad,melba,melba-tui`),
+and `packaging/package-portable.sh` bundles `melba-tui`'s notices whenever
+`MELBA_TUI_BIN` is included. Pass `--graphs NAME[,NAME...]` to `licenses.py` to
+generate or check a different set; `--check` must name the same graphs used to
+generate. Collection is offline and locked; only the explicit fetch steps use
+the network. The installer places these documents under
+`<install root>/share/licenses/melba/`; the Arch package uses
+`/usr/share/licenses/melba-git/`. Both routes check freshness and integrity
+before staging them, including when repackaging with tests disabled.
 
 [`packaging/licenses/`](packaging/licenses/) owns the accepted SPDX choices and
 reviewed supplements. Cargo-about resolves the Linux default-feature dependency
@@ -58,17 +60,24 @@ metadata.
 
 ## Code and assets carried here
 
-The project root is dual MIT / Apache-2.0 (`LICENSE-MIT`, `LICENSE-APACHE`).
+The project root (`melbad`, `melba-core`, `melba-auth`, `melba-cdm`) is dual
+MIT / Apache-2.0 (`LICENSE-MIT`, `LICENSE-APACHE`).
 The desktop app (`crates/melba`) is MIT-only and descends from Carmine
 Paolino's Spotifast; its original copyright and permission notice remains in
 `crates/melba/LICENSE` and is shipped in portable archives as
-`SPOTIFAST-LICENSE`. The root's dual-license option does not relicense it. The Chromium CDM interface
+`SPOTIFAST-LICENSE`. The optional terminal UI (`crates/melba-tui`) is MIT for
+Melba-authored code (`crates/melba-tui/LICENSE`, staged as `MELBA-TUI-LICENSE`)
+and retains BSD-3-Clause terms for files ported from `rmpc`
+(`crates/melba-tui/licenses/LICENSE-rmpc.txt`, staged as `RMPC-LICENSE`; per-file
+ledger in `crates/melba-tui/PROVENANCE.md`). The root's dual-license option does
+not relicense `crates/melba` or `crates/melba-tui`. The Chromium CDM interface
 headers retain their BSD notice under `crates/melba-cdm/third_party/cdm-api/`.
 Font and icon notices live beside the assets. The generated bundles include
 these notices without replacing or editing their original terms. Portable
 archives carry `NOTICE.md`, both project licences, the Spotifast notice, the
-generated per-binary notice bundles and their receipt; packaging refuses to
-build an archive when those inputs are missing.
+generated per-binary notice bundles and their receipt (plus the `melba-tui`
+notices when `melba-tui` is included); packaging refuses to build an archive
+when those inputs are missing.
 
 The Git dependencies, including fastframe and the egui/winit forks, belong to
 the Cargo dependency graphs above. Their resolved identities and original

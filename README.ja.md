@@ -65,7 +65,7 @@ melbad probe --json
 melbad play fixtures/96k-24bit.flac --device hw:0,0 --require-bitperfect --verify
 ```
 
-`hw:0,0` は実環境に合わせて置き換えてください。判定表・注意事項・receipt 形式は [音声仕様](docs/audio.md) に記載しています。OS ミキサー（PipeWire）を使う場合の無改変パススルー条件（単独ストリーム・リサンプリングなし・音量 100%）や、サンプルレート切り替え時に HDMI AV アンプで曲頭が切れる現象の回避設定（WirePlumber `api.alsa.start-delay`）は [Shared output (PipeWire) on Linux](docs/audio.md#shared-output-pipewire-on-linux) を参照してください。
+`hw:0,0` は実環境に合わせて置き換えてください。判定表・注意事項・receipt 形式は [音声仕様](docs/audio.md) に記載しています。OS ミキサー（PipeWire）を使う場合の無改変パススルー条件（単独ストリーム・リサンプリングなし・音量 100%）や、サンプルレート切り替え時に HDMI AV アンプで曲頭が切れる現象の回避設定（WirePlumber `api.alsa.start-delay`）は [Shared output (PipeWire) and HDMI receivers](docs/audio.md#shared-output-pipewire-and-hdmi-receivers) を参照してください。
 
 ## 状態
 
@@ -75,8 +75,10 @@ Apple Inc. の非公式クライアントであり、提携・承認は受けて
 
 - [インストール](docs/installation.md) · [音声と再生](docs/audio.md) · [認証](docs/authentication.md)
 - [更新](docs/updates.md) · [外部連携](docs/integrations.md) · [開発](docs/development.md)
-- [Wrapper の制御](docs/wrapper.ja.md) · [Roadmap](docs/roadmap.md)
-- [公開範囲](PUBLICATION.md) · [第三者ライセンス](NOTICE.md) · [Agent-facing specs](specs/README.md)
+- [Wrapper の制御](docs/wrapper.ja.md) · [English](docs/wrapper.md) · [セキュリティと脅威モデル](docs/security.md)
+- [環境変数](docs/environment.md) · [セキュリティポリシー](SECURITY.md) · [ターミナル UI (`melba-tui`)](crates/melba-tui/README.md)
+- [Roadmap](docs/roadmap.md)
+- [公開範囲](PUBLICATION.md) · [第三者ライセンス](NOTICE.md) · [エージェント向け入口（`AGENTS.md`）](AGENTS.md) · [設計仕様（`specs/`）](specs/README.md)
 
 ## 開発参加と Issue（Contributing）
 
