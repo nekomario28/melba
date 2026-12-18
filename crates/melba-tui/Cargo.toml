@@ -49,7 +49,7 @@ winnow = "0.7" # keybind sequence parser (keys/key.rs)
 
 [dev-dependencies]
 dbus-crossroads = "0.5" # fake melbad service in the melbad backend tests (root crate's version)
-rstest = "0.26"
+rstest = "0.29"
 test-case = "3"
 
 [workspace]
