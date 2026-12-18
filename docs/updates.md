@@ -49,8 +49,9 @@ update `crates/melba/nix/paired-release.nix` and the compatibility table in
 
 - **Current signed release:** **v0.4.4** (`x86_64` and `aarch64`, glibc 2.35+
   baseline; arm64 is build-verified on a native arm64 runner, not run-verified
-  on physical arm64 hardware). Per-release notes live in
-  [`docs/releases/`](releases/).
+  on physical arm64 hardware). Current `v0.4.x` release notes live in
+  [`docs/releases/`](releases/); older `v0.3.x` and pre-release notes remain on
+  [GitHub Releases](https://github.com/nekomario28/melba/releases).
 - **Legacy constraints:** `v0.3.12` and older required glibc 2.43; `v0.3.5` and
   older predated the complete generated third-party notice bundle; `v0.3.1` and
   older predate the current publisher key (`1e47…`) and require a manual

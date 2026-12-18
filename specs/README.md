@@ -27,9 +27,6 @@ live in [`docs/`](../docs/installation.md); completed plans are archived under
 - **[responsive-selection](done/responsive-selection/README.md)** — Direct
   queue-row selection (`MelbaPlayQueued`) and cancellable directional
   Next/Previous navigation.
-- **[slices/01-bit-perfect-core](done/slices/01-bit-perfect-core.md)** —
-  Original bit-perfect ALSA `hw:` core specification and verification receipt
-  contract.
 
 ## Standing contracts
 
