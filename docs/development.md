@@ -73,4 +73,4 @@ python3 crates/melba-tui/tests/pty_smoke.py crates/melba-tui/target/release/melb
 - For any live sign-in or service change, keep account tokens out of logs/tests and separate fake-SDK coverage from credentialed acceptance.
 - Before a public release, review [Publication scope](../PUBLICATION.md), signing provenance, hardware-specific gates and the remaining items in [Roadmap](roadmap.md).
 
-Small, focused, tested patches are preferred. The desktop layout was inherited from Spotifast, and a native redesign suitable for Apple Music remains a welcome contribution. See `crates/melba/CONTRIBUTING.md` if present in the current checkout and [Credits](../README.md#credits-and-license).
+Small, focused, tested patches are preferred. The desktop layout was inherited from Spotifast, and a native redesign suitable for Apple Music remains a welcome contribution. See [CONTRIBUTING.md](../CONTRIBUTING.md), [AGENTS.md](../AGENTS.md), and [Credits](../README.md#credits-and-license).

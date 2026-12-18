@@ -47,8 +47,8 @@ class ReadmeDocs(unittest.TestCase):
             'docs/authentication.md', 'docs/updates.md',
             'docs/integrations.md', 'docs/development.md',
             'docs/security.md', 'docs/environment.md', 'SECURITY.md',
-            'crates/melba/PACKAGING.md', 'crates/melba/CONTRIBUTING.md',
-            'crates/melba/AGENTS.md',
+            'CONTRIBUTING.md', 'AGENTS.md',
+            'crates/melba/PACKAGING.md', 'crates/melba/README.md',
         )
         for name in documents:
             for link in re.findall(r'\]\(([^)]+)\)', read(name)):
@@ -62,7 +62,7 @@ class ReadmeDocs(unittest.TestCase):
 
     def test_agent_release_guidance_uses_the_signed_publisher(self):
         # The inherited source-only instructions bypassed the signed workflow.
-        name = 'crates/melba/AGENTS.md'
+        name = 'AGENTS.md'
         releases = read(name).split('## Releases\n', 1)[1]
         targets = {
             ((ROOT / name).parent / link.split('#', 1)[0]).resolve()
@@ -78,7 +78,7 @@ class ReadmeDocs(unittest.TestCase):
         branches = set(re.findall(r"github\.ref == 'refs/heads/([^']+)'", workflow))
         self.assertEqual(len(branches), 1)
         branch = next(iter(branches))
-        guidance = read('crates/melba/AGENTS.md').split('## Branches\n', 1)[1].split('\n## ', 1)[0]
+        guidance = read('AGENTS.md').split('## Branches\n', 1)[1].split('\n## ', 1)[0]
         self.assertIn(f'`{branch}`', guidance)
         self.assertNotIn('`master`', guidance)
 

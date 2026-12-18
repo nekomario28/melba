@@ -32,3 +32,12 @@ Thumbs.db
 
 # Vendored dependency build output
 vendor/fastframe-update/target/
+
+# Nix / local tool / packaging outputs
+/result
+/result-*
+crates/*/result
+crates/*/result-*
+/dist/
+/.cache/
+.claude/

@@ -91,6 +91,7 @@ class ReleaseInstallTag(unittest.TestCase):
         for path, key in (
             ("crates/melba/rust-toolchain.toml", "channel"),
             ("crates/melba/mise.toml", "version"),
+            ("crates/melba-tui/rust-toolchain.toml", "channel"),
         ):
             with self.subTest(path=path):
                 actual = re.search(rf'{key}\s*=\s*"([0-9.]+)"', (ROOT / path).read_text())
