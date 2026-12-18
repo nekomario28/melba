@@ -50,6 +50,18 @@ else
   skip "cargo.test" "already run by caller"
 fi
 
+# 1b. optional melba-tui checks (fmt, clippy, tests + fetch for offline license check)
+if [ -f crates/melba-tui/Cargo.toml ]; then
+  cargo fetch --locked --manifest-path crates/melba-tui/Cargo.toml >/dev/null 2>&1 \
+    && pass "tui.fetch" || fail "tui.fetch"
+  cargo fmt --check --manifest-path crates/melba-tui/Cargo.toml >/dev/null 2>&1 \
+    && pass "tui.fmt" || fail "tui.fmt"
+  cargo clippy --locked --manifest-path crates/melba-tui/Cargo.toml --all-targets -- -D warnings >/dev/null 2>&1 \
+    && pass "tui.clippy" || fail "tui.clippy"
+  cargo test --locked --manifest-path crates/melba-tui/Cargo.toml --quiet >/dev/null 2>&1 \
+    && pass "tui.test" || fail "tui.test"
+fi
+
 # 2. importer -> schema contract (all fixtures)
 if [ -f "$SCHEMA" ]; then
   for f in fixtures/playlist.xspf fixtures/list.m3u fixtures/itunes.xml; do

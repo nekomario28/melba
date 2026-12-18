@@ -189,7 +189,12 @@ import json, os, pathlib, sys
 if "--version" in sys.argv:
     print("cargo-about fixture"); sys.exit(0)
 manifest = sys.argv[sys.argv.index("--manifest-path") + 1]
-graph = "melba" if manifest.endswith("crates/melba/Cargo.toml") else "melbad"
+if manifest.endswith("crates/melba/Cargo.toml"):
+    graph = "melba"
+elif manifest.endswith("crates/melba-tui/Cargo.toml"):
+    graph = "melba-tui"
+else:
+    graph = "melbad"
 with open(os.environ["SCAN_TRACE"], "a") as trace:
     trace.write(graph + "\\n")
 if graph == os.environ["FAIL_GRAPH"]:
@@ -202,26 +207,37 @@ print(json.dumps({"crates": [{"package": package}], "licenses": [{"id": "MIT",
     "used_by": [{"crate": package}]}]}))
 ''')
             scanner.chmod(0o755)
-            for graph in ("melbad", "melba", ""):
+            for graph in ("melbad", "melba", "melba-tui", ""):
                 with self.subTest(graph=graph):
                     trace = work / f"{graph}.trace"
                     output = work / f"{graph}-notices"
+                    tui_output = work / f"{graph}-tui-notices"
                     result = subprocess.run(
-                        ["bash", str(ROOT / "ci/licenses.sh"), str(output)],
+                        ["bash", str(ROOT / "ci/licenses.sh"), str(output), str(tui_output)],
                         cwd=work, env={**os.environ, "PATH": f"{fakebin}:{os.environ['PATH']}",
                             "FAIL_GRAPH": graph, "SCAN_TRACE": str(trace), "FIXTURE_DIR": str(work)},
                         text=True, capture_output=True, timeout=20,
                     )
-                    self.assertEqual(trace.read_text().splitlines(),
-                                     ["melbad"] if graph == "melbad" else ["melbad", "melba"])
+                    expected = {
+                        "melbad": ["melbad"],
+                        "melba": ["melbad", "melba"],
+                        "melba-tui": ["melbad", "melba", "melba-tui"],
+                        "": ["melbad", "melba", "melba-tui"],
+                    }[graph]
+                    self.assertEqual(trace.read_text().splitlines(), expected)
                     if graph:
                         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
                         self.assertIn(f"rejected {graph} graph", result.stderr)
-                        self.assertFalse((output / "receipt.json").exists(),
-                                         "partial success must not bless a failed second graph")
+                        if graph != "melba-tui":
+                            self.assertFalse((output / "receipt.json").exists(),
+                                             "partial success must not bless a failed second graph")
+                        else:
+                            self.assertFalse((tui_output / "receipt.json").exists(),
+                                             "failed melba-tui graph must not write a receipt")
                     else:
                         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                         licenses.check(output)
+                        licenses.check(tui_output, ["melba-tui"])
 
 
 @unittest.skipUnless(shutil.which("cargo-about"), "cargo-about integration requires the build-time collector")

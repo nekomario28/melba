@@ -22,9 +22,30 @@ GRAPHS = {
                "crates/melba/assets/fonts/Inter-LICENSE.txt",
                "crates/melba/assets/fonts/NotoEmoji-LICENSE.txt",
                "crates/melba/assets/icons/LICENSE.txt"]),
+    "melba-tui": ("crates/melba-tui/Cargo.toml", ["crates/melba-tui/LICENSE",
+               "crates/melba-tui/licenses/LICENSE-rmpc.txt"]),
 }
-BUNDLES = tuple(f"{name}-THIRD-PARTY.txt" for name in GRAPHS)
 RECEIPT = "receipt.json"
+DEFAULT_GRAPHS = "melbad,melba"
+
+
+def parse_graphs(value):
+    names = [name.strip() for name in value.split(",")]
+    unknown = [name for name in names if name not in GRAPHS]
+    if unknown or not all(names):
+        raise ValueError(
+            f"unknown license graphs: {', '.join(unknown) or value!r}; "
+            f"choose from {', '.join(GRAPHS)}"
+        )
+    # GRAPHS order keeps bundle order deterministic regardless of flag order.
+    return [name for name in GRAPHS if name in names]
+
+
+def bundles(graphs):
+    return tuple(f"{name}-THIRD-PARTY.txt" for name in graphs)
+
+
+BUNDLES = bundles(parse_graphs(DEFAULT_GRAPHS))
 
 
 def digest(data):
@@ -159,35 +180,47 @@ def render(report, supplements, data_dir=DATA):
     return "\n".join(chunks) + "\n"
 
 
-def inputs():
+def inputs(graphs=None):
+    if graphs is None:
+        graphs = parse_graphs(DEFAULT_GRAPHS)
     paths = {ROOT / "Cargo.toml", ROOT / "Cargo.lock", Path(__file__).resolve()}
     paths.update(p for p in ROOT.iterdir() if p.is_file() and notice_name(p))
     paths.update(p for p in walk(ROOT / "crates")
                  if p.name in ("Cargo.toml", "Cargo.lock") or notice_name(p))
     paths.update(p for p in walk(DATA))
-    for _, assets in GRAPHS.values():
-        paths.update(ROOT / asset for asset in assets)
+    for name in graphs:
+        paths.update(ROOT / asset for asset in GRAPHS[name][1])
     return {str(p.relative_to(ROOT)): digest(p.read_bytes()) for p in sorted(paths)}
 
 
-def check(output):
+def check(output, graphs=None):
+    if graphs is None:
+        graphs = parse_graphs(DEFAULT_GRAPHS)
     receipt = json.loads((output / RECEIPT).read_text())
-    if receipt["schema"] != 1 or receipt["inputs"] != inputs():
+    # Receipts from before the flag existed cover the shipped default set.
+    recorded = receipt.get("graphs", parse_graphs(DEFAULT_GRAPHS))
+    if recorded != graphs:
+        raise ValueError(
+            f"receipt covers graphs {','.join(recorded)} but --graphs {','.join(graphs)} "
+            "was requested; check with the same graphs used to generate"
+        )
+    if receipt["schema"] != 1 or receipt["inputs"] != inputs(graphs):
         raise ValueError("stale notices: source manifests, locks or license inputs changed; regenerate")
-    if set(receipt["bundles"]) != set(BUNDLES):
+    if set(receipt["bundles"]) != set(bundles(graphs)):
         raise ValueError("incomplete notice bundle set")
     for filename, sha in receipt["bundles"].items():
         if digest((output / filename).read_bytes()) != sha:
             raise ValueError(f"notice bundle checksum mismatch: {filename}")
 
 
-def generate(output):
-    before = inputs()
+def generate(output, graphs):
+    before = inputs(graphs)
     supplements = json.loads((DATA / "supplements.json").read_text())
     tool = subprocess.run(["cargo-about", "--version"], check=True, capture_output=True,
                           text=True).stdout.strip()
     contents = {}
-    for name, (manifest, assets) in GRAPHS.items():
+    for name in graphs:
+        manifest, assets = GRAPHS[name]
         command = ["cargo-about", "--color", "never", "generate", "--frozen", "--fail",
                    "--config", str(DATA / "about.toml"), "--format", "json",
                    "--manifest-path", str(ROOT / manifest)]
@@ -199,9 +232,9 @@ def generate(output):
             text += f"\n=== {asset} ===\n" + (ROOT / asset).read_text()
         contents[f"{name}-THIRD-PARTY.txt"] = text.encode("utf-8")
         print(f"{name}: {len(report['crates'])} packages, source-backed notices collected")
-    if inputs() != before:
+    if inputs(graphs) != before:
         raise ValueError("license inputs changed during generation")
-    receipt = {"schema": 1, "tool": tool, "inputs": before,
+    receipt = {"schema": 1, "tool": tool, "graphs": graphs, "inputs": before,
                "bundles": {name: digest(data) for name, data in contents.items()}}
     output.mkdir(parents=True, exist_ok=True)
     # Publish the receipt last. An interrupted/failed generation cannot bless
@@ -211,19 +244,23 @@ def generate(output):
         with tempfile.NamedTemporaryFile(dir=output, delete=False) as temporary:
             temporary.write(data)
         os.replace(temporary.name, output / name)
-    check(output)
+    check(output, graphs)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path)
     parser.add_argument("--check", action="store_true", help="check freshness/integrity without cargo-about")
+    parser.add_argument("--graphs", default=DEFAULT_GRAPHS, metavar="NAME[,NAME...]",
+                        help=f"Cargo graphs to cover (default: {DEFAULT_GRAPHS}; "
+                             f"known: {', '.join(GRAPHS)})")
     args = parser.parse_args()
     try:
+        graphs = parse_graphs(args.graphs)
         if args.check:
-            check(args.output)
+            check(args.output, graphs)
         else:
-            generate(args.output)
+            generate(args.output, graphs)
     except subprocess.CalledProcessError as error:
         print(error.stderr or str(error), file=sys.stderr)
         return 1

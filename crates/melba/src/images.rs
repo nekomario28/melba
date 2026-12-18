@@ -6,13 +6,11 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use crate::http::Http;
 use egui::load::{
     Bytes, BytesLoadResult, BytesLoader, BytesPoll, ImageLoadResult, ImageLoader, ImagePoll,
     LoadError, SizeHint,
 };
-use sha1::{Digest, Sha1};
-
-use crate::http::Http;
 
 /// Maximum artwork bytes held in memory.
 ///
@@ -418,13 +416,7 @@ fn over_budget(mut held: Vec<(String, Instant, usize)>, budget: usize) -> Vec<St
 
 impl Inner {
     fn cache_path(&self, url: &str) -> PathBuf {
-        let digest = Sha1::digest(url.as_bytes());
-        let mut name = String::with_capacity(40);
-        for byte in digest {
-            use std::fmt::Write;
-            let _ = write!(name, "{byte:02x}");
-        }
-        self.cache_dir.join(name)
+        self.cache_dir.join(melba_core::art_cache_filename(url))
     }
 
     async fn fetch(self: &Arc<Self>, url: &str) -> Result<Arc<[u8]>, String> {

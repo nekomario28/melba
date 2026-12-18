@@ -1,0 +1,24 @@
+// Module root for melba-tui. Only modules that compile in the current slice
+// are declared; ported-but-unwired files return in later tranches
+// (specs/melba-tui/plan.md).
+pub mod backend;
+pub mod config;
+pub mod core;
+mod ctx;
+pub mod model;
+pub mod musickit;
+pub mod shared;
+pub mod ui;
+
+mod tmux;
+
+pub(crate) use crate::shared::macros::{modal, status_error, status_info, status_warn, try_skip};
+
+// Root re-exports mirroring upstream main.rs (`crate::AppEvent` etc. paths
+// in ported code resolve unchanged).
+pub(crate) use crate::backend::{BackendCommand, BackendQuery, QueryResult};
+pub use crate::ctx::Ctx;
+pub use crate::shared::events::{AppEvent, WorkDone, WorkRequest};
+
+#[cfg(test)]
+mod tests;

@@ -1,0 +1,87 @@
+[package]
+name = "melba-tui"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.97.1"
+description = "optional terminal frontend for Melba (rmpc-derived presentation)"
+# Crate code is MIT (see LICENSE); rmpc-derived files stay BSD-3-Clause
+# (licenses/LICENSE-rmpc.txt + per-file provenance headers).
+license = "MIT"
+publish = false
+
+[dependencies]
+anyhow = { version = "1", features = ["backtrace"] }
+base64 = "0.22" # kitty/iterm2 image payload encoding
+bitflags = { version = "2", features = ["serde"] }
+bon = "3" # Builder derive the ported config/theme types rely on
+chrono = { version = "0.4", features = ["serde"] } # Song.last_modified timestamps
+clap = { version = "4.5", features = ["derive", "cargo", "string"] }
+color_quant = "1" # sixel palette quantization
+crossbeam = "0.8" # UI<->client-thread channels (BackendQuery/BackendCommand)
+crossterm = { version = "0.29", features = ["serde", "osc52"] }
+dbus = "0.9" # melbad MPRIS client (backend/melbad.rs), same version crates/melba resolves
+derive_more = { version = "2", features = ["into_iterator", "into", "as_ref", "display", "deref", "debug"] }
+either = "1" # Either<Span, Vec<Span>> in property/header templates
+enum-map = "2" # KeyConfig's per-input-mode action maps
+flate2 = "1" # kitty image deflate compression
+flexi_logger = "0.31" # file logger + status-bar writer (shared/logging.rs)
+image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] } # album-art decode/encode helpers (matches GUI formats)
+itertools = "0.14"
+log = { version = "0.4", features = ["kv"] }
+melba-core = { path = "../melba-core" } # shared Apple Music helpers, TTML parser & disk cache paths
+notify-debouncer-full = "0.7" # config/theme hot reload (core/config_watcher.rs)
+parking_lot = "0.12" # tty reader/writer locks
+ratatui = { version = "0.30", features = ["all-widgets"] }
+ron = "0.10" # rmpc-compatible config/theme file format
+rustix = { version = "1", features = ["termios", "fs", "stdio", "process"] } # tty fd handling
+serde = { version = "1", features = ["derive", "rc"] }
+serde_path_to_error = "0.1" # path context in RON config parse errors
+serde_with = "3" # theme RON field adapters (durations, styles)
+serde_json = "1" # MusicKit API bodies (src/musickit), same major the daemon uses
+strum = { version = "0.27", features = ["derive"] }
+textwrap = "0.16.4" # word wrapping in modals and keybind help
+thiserror = "2"
+unicase = "2" # case-insensitive pane/property names in the theme schema
+unicode-segmentation = "1" # grapheme-aware text truncation in shared/ext
+unicode-width = "0.2" # input-buffer cursor/column math
+ureq = { version = "3.5", features = ["json"] } # MusicKit HTTP client (src/musickit); resolves 3.5.2 like the daemon
+winnow = "0.7" # keybind sequence parser (keys/key.rs)
+
+[dev-dependencies]
+dbus-crossroads = "0.5" # fake melbad service in the melbad backend tests (root crate's version)
+rstest = "0.26"
+test-case = "3"
+
+[workspace]
+
+# Matches rmpc's workspace lint policy so ported code keeps its upstream
+# clippy-clean guarantee (see upstream Cargo.toml [workspace.lints]).
+[lints.clippy]
+pedantic = { level = "deny", priority = -1 }
+cast_lossless = "allow"
+cast_possible_truncation = "allow"
+cast_precision_loss = "allow"
+cast_sign_loss = "allow"
+duration_suboptimal_units = "allow"
+manual_let_else = "allow"
+match_same_arms = "allow"
+match_single_binding = "allow"
+missing_errors_doc = "allow"
+module_name_repetitions = "allow"
+must_use_candidate = "allow"
+needless_return = "allow"
+new_without_default = "allow" # upstream pedantic baseline did not fire this; style-only
+redundant_closure_for_method_calls = "allow"
+return_self_not_must_use = "allow"
+single_match = "allow"
+struct_field_names = "allow"
+too_many_lines = "allow"
+type_complexity = "allow"
+unnested_or_patterns = "allow"
+unused_self = "allow"
+unwrap_used = "deny"
+zero_sized_map_values = "allow"
+
+[lints.rust]
+deprecated = "allow"
+unused_macros = "allow"

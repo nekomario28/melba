@@ -12,7 +12,7 @@
 
 [English](README.md) | **日本語**
 
-Melba は Rust 製の非公式 Apple Music デスクトッププレイヤー（`melba`）と独立再生デーモン（`melbad`）です。Electron を使わず、ネイティブ egui UI でカタログ検索・ライブラリ・プレイリスト・キュー・同期歌詞・MPRIS・16 言語・署名付きポータブル更新に対応しています。
+Melba は Rust 製の非公式 Apple Music デスクトッププレイヤー（`melba`）・独立再生デーモン（`melbad`）・任意のターミナル UI（`melba-tui`）です。Electron を使わず、ネイティブ egui UI でカタログ検索・ライブラリ・プレイリスト・キュー・同期歌詞・MPRIS・16 言語・署名付きポータブル更新に対応しています。
 
 ## インストール
 
@@ -33,7 +33,7 @@ sh packaging/install.sh
 melba
 ```
 
-`packaging/install.sh` は `~/.local/opt/melba` に `melba` と `melbad` を配置し、`~/.local/bin` にコマンドリンクとデスクトップエントリを作成します（`melbad` はデスクトップ起動時に自動起動）。別レイアウトやパッケージ手順、および ALAC 用の外部サービス導入は [インストール詳細](docs/installation.md) を参照してください。wrapper・rootfs・アカウント情報は Melba に同梱されません。
+`packaging/install.sh` は `~/.local/opt/melba` に `melba`・`melbad`・`melba-tui` を配置し、`~/.local/bin` にコマンドリンクとデスクトップエントリを作成します（`melbad` はデスクトップ起動時に自動起動。端末から `melba-tui` で TUI を起動、`melba-tui --fixture` でデモデータ表示も可能）。別レイアウトやパッケージ手順、および ALAC 用の外部サービス導入は [インストール詳細](docs/installation.md) を参照してください。wrapper・rootfs・アカウント情報は Melba に同梱されません。
 
 ## 初回再生の確認
 
@@ -84,6 +84,6 @@ Apple Inc. の非公式クライアントであり、提携・承認は受けて
 
 ## クレジット・ライセンス
 
-デスクトップ UI は Carmine Paolino 氏の [Spotifast](https://github.com/crmne/spotifast) を基にしています（原著作権表示は [`crates/melba/LICENSE`](crates/melba/LICENSE)）。デーモンと共通コードは **MIT または Apache-2.0**、Spotifast 由来のデスクトップ crate は **MIT のみ**です。詳しくは [NOTICE.md](NOTICE.md) を参照してください。
+デスクトップ UI は Carmine Paolino 氏の [Spotifast](https://github.com/crmne/spotifast) を基にしています（原著作権表示は [`crates/melba/LICENSE`](crates/melba/LICENSE)）。ターミナル UI（`melba-tui`）は [rmpc](https://github.com/mierak/rmpc)（BSD-3-Clause、[`crates/melba-tui/licenses/LICENSE-rmpc.txt`](crates/melba-tui/licenses/LICENSE-rmpc.txt)）を基にしています。デーモンと共通コードは **MIT または Apache-2.0**、Spotifast 由来のデスクトップ crate は **MIT のみ**です。詳しくは [NOTICE.md](NOTICE.md) を参照してください。
 
 Apple Music などの商標は Apple Inc. に帰属します。Apple のサービス利用には同社の規約が適用されます。認証情報やトークン、サインイン用プロファイルを共有しないでください。

@@ -84,11 +84,7 @@ impl From<MkError> for ApiError {
 }
 
 fn truncate_utf8(s: &str, max_bytes: usize) -> &str {
-    if s.len() <= max_bytes {
-        s
-    } else {
-        &s[..s.floor_char_boundary(max_bytes)]
-    }
+    melba_core::truncate_utf8(s, max_bytes)
 }
 
 fn apple_error_title(body: &str) -> Option<String> {
@@ -201,8 +197,7 @@ fn account_storefront_slot() -> &'static RwLock<Option<String>> {
 }
 
 fn normalize_storefront(raw: &str) -> Option<String> {
-    let trimmed = raw.trim().to_ascii_lowercase();
-    (trimmed.len() == 2 && trimmed.bytes().all(|b| b.is_ascii_lowercase())).then_some(trimmed)
+    melba_core::normalize_storefront(raw)
 }
 
 fn storefront_from(env: Option<&str>, cached: Option<&str>) -> String {
@@ -1215,27 +1210,7 @@ impl MusicKit {
 /// `ss.mmm` / `mm:ss.mmm` / `h:mm:ss.mmm` → ms. Apple writes every time
 /// under a minute as bare seconds (`begin="9.285"`).
 fn ttml_ms(t: &str) -> Option<u32> {
-    let t = t.trim();
-    let t = t.strip_suffix('s').unwrap_or(t);
-    let (hms, frac) = t.split_once('.').unwrap_or((t, ""));
-    let parts: Vec<&str> = hms.split(':').collect();
-    let (h, m, s): (u32, u32, u32) = match parts.as_slice() {
-        [s] => (0, 0, s.parse().ok()?),
-        [m, s] => (0, m.parse().ok()?, s.parse().ok()?),
-        [h, m, s] => (h.parse().ok()?, m.parse().ok()?, s.parse().ok()?),
-        _ => return None,
-    };
-    let ms: u32 = match frac.len() {
-        0 => 0,
-        1..=3 => frac.parse::<u32>().ok()? * 10u32.pow(3 - frac.len() as u32),
-        _ => frac.get(..3)?.parse().ok()?,
-    };
-    h.checked_mul(60)?
-        .checked_add(m)?
-        .checked_mul(60)?
-        .checked_add(s)?
-        .checked_mul(1000)?
-        .checked_add(ms)
+    melba_core::ttml_ms(t)
 }
 
 fn ttml_attr<'a>(tag: &'a str, name: &str) -> Option<&'a str> {

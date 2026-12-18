@@ -1887,6 +1887,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "melba-core"
+version = "0.1.0"
+
+[[package]]
 name = "melbad"
 version = "0.4.4"
 dependencies = [
@@ -1901,6 +1905,7 @@ dependencies = [
  "libc",
  "melba-auth",
  "melba-cdm",
+ "melba-core",
  "nix",
  "plist",
  "roxmltree",

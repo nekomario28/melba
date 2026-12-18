@@ -52,6 +52,19 @@ catalogs that must translate every message with no English fallback; it is
 The other catalogs carry English fallbacks by design, so listing them there
 would be a claim the files do not support.
 
+## Shared core and optional terminal UI (`melba-core`, `melba-tui`)
+
+`crates/melba-core` is a zero-dependency library shared by `melbad`, `crates/melba` (desktop GUI), and the optional `crates/melba-tui` terminal frontend (Apple Music storefront/URI/artwork helpers, TTML parser, and shared `~/.cache/melba/` path/filename conventions).
+
+`crates/melba-tui` maintains its own workspace/lockfile and attaches to a running `melbad` over D-Bus/MPRIS (`--backend melbad`, default) or runs offline on synthetic demo data (`--fixture`). Provenance for `rmpc`-derived files is enforced by `provenance_ledger_matches_derived_headers` against [PROVENANCE.md](../crates/melba-tui/PROVENANCE.md).
+
+```sh
+cargo test --locked --manifest-path crates/melba-tui/Cargo.toml
+cargo clippy --locked --manifest-path crates/melba-tui/Cargo.toml --all-targets -- -D warnings
+cargo build --locked --release --manifest-path crates/melba-tui/Cargo.toml
+python3 crates/melba-tui/tests/pty_smoke.py crates/melba-tui/target/release/melba-tui
+```
+
 ## Quality, licensing and release gates
 
 - `tests/source_format.rs` guards source encoding and ALAC codec-specific rate/depth/channel extraction.

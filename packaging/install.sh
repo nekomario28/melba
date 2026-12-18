@@ -1,5 +1,5 @@
 #!/bin/sh
-# Install melba + melbad from this checkout.
+# Install melba + melbad (+ optional melba-tui) from this checkout.
 #
 # Default: a portable installation under ~/.local/opt/melba, with
 # melba-portable.txt, desktop entry and user unit pointing at that directory.
@@ -9,6 +9,7 @@
 # an independent login player.
 #
 #   sh packaging/install.sh                    # portable (recommended)
+#   sh packaging/install.sh --no-tui           # skip optional melba-tui binary
 #   sh packaging/install.sh --no-unit          # portable, no standalone unit
 #   sh packaging/install.sh --portable-dir DIR # choose another portable prefix
 #   sh packaging/install.sh --cargo            # old Cargo-root developer mode
@@ -22,15 +23,18 @@ cd "$(dirname "$0")/.."
 need_unit=1
 alac=ask
 mode=portable
+install_tui=auto
 portable_dir=${MELBA_PORTABLE_DIR:-$HOME/.local/opt/melba}
 
 usage() {
-    echo "usage: sh packaging/install.sh [--portable|--cargo] [--portable-dir DIR] [--no-unit] [--with-alac|--no-alac]" >&2
+    echo "usage: sh packaging/install.sh [--portable|--cargo] [--portable-dir DIR] [--no-unit] [--with-tui|--no-tui] [--with-alac|--no-alac]" >&2
 }
 
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --no-unit) need_unit=0; shift;;
+        --with-tui) install_tui=1; shift;;
+        --no-tui) install_tui=0; shift;;
         --with-alac) alac=yes; shift;;
         --no-alac) alac=no; shift;;
         --portable) mode=portable; shift;;
@@ -41,6 +45,17 @@ while [ "$#" -gt 0 ]; do
         *) usage; exit 2;;
     esac
 done
+
+if [ "$install_tui" = auto ]; then
+    if [ -f crates/melba-tui/Cargo.toml ]; then
+        install_tui=1
+    else
+        install_tui=0
+    fi
+elif [ "$install_tui" = 1 ] && [ ! -f crates/melba-tui/Cargo.toml ]; then
+    echo "--with-tui requested, but crates/melba-tui/Cargo.toml is missing" >&2
+    exit 1
+fi
 
 # Provision missing OS packages, Rust and cargo-about as necessary.
 /bin/sh packaging/install-deps.sh
@@ -56,7 +71,13 @@ trap 'rm -rf "$notices" "$build_root" "$rollback_dir"' 0
 trap 'exit 1' 1 2 15
 cargo fetch --locked
 cargo fetch --locked --manifest-path crates/melba/Cargo.toml
-python3 packaging/licenses.py "$notices"
+if [ "$install_tui" = 1 ]; then
+    cargo fetch --locked --manifest-path crates/melba-tui/Cargo.toml
+    license_graphs=melbad,melba,melba-tui
+else
+    license_graphs=melbad,melba
+fi
+python3 packaging/licenses.py --graphs "$license_graphs" "$notices"
 
 if [ "$mode" = cargo ]; then
     # Developer mode: install directly into the selected Cargo root, as before.
@@ -67,17 +88,29 @@ if [ "$mode" = cargo ]; then
 
     echo "== cargo install: melbad =="
     cargo install --path . --bin melbad --locked --root "$install_root"
-    python3 packaging/licenses.py --check "$notices"
+    python3 packaging/licenses.py --check --graphs "$license_graphs" "$notices"
     install -Dm644 "$notices/melbad-THIRD-PARTY.txt" \
         "$install_root/share/licenses/melba/melbad-THIRD-PARTY.txt"
 
     echo "== cargo install: melba =="
     cargo install --path crates/melba --bin melba --locked --root "$install_root"
-    python3 packaging/licenses.py --check "$notices"
+    python3 packaging/licenses.py --check --graphs "$license_graphs" "$notices"
     for file in melba-THIRD-PARTY.txt receipt.json; do
         install -Dm644 "$notices/$file" "$install_root/share/licenses/melba/$file"
     done
     install -Dm644 crates/melba/LICENSE         "$install_root/share/licenses/melba/SPOTIFAST-LICENSE"
+
+    if [ "$install_tui" = 1 ]; then
+        echo "== cargo install: melba-tui =="
+        cargo install --path crates/melba-tui --bin melba-tui --locked --root "$install_root"
+        python3 packaging/licenses.py --check --graphs "$license_graphs" "$notices"
+        install -Dm644 "$notices/melba-tui-THIRD-PARTY.txt" \
+            "$install_root/share/licenses/melba/melba-tui-THIRD-PARTY.txt"
+        install -Dm644 crates/melba-tui/LICENSE \
+            "$install_root/share/licenses/melba/MELBA-TUI-LICENSE"
+        install -Dm644 crates/melba-tui/licenses/LICENSE-rmpc.txt \
+            "$install_root/share/licenses/melba/RMPC-LICENSE"
+    fi
 else
     # Portable mode: build into a private staging root, then replace the
     # portable binaries and marker as a unit. The marker is what the GUI
@@ -85,17 +118,29 @@ else
     build_root=$(mktemp -d)
     echo "== cargo install: melbad (portable staging) =="
     cargo install --path . --bin melbad --locked --root "$build_root"
-    python3 packaging/licenses.py --check "$notices"
+    python3 packaging/licenses.py --check --graphs "$license_graphs" "$notices"
     install -Dm644 "$notices/melbad-THIRD-PARTY.txt" \
         "$build_root/share/licenses/melba/melbad-THIRD-PARTY.txt"
 
     echo "== cargo install: melba (portable staging) =="
     cargo install --path crates/melba --bin melba --locked --root "$build_root"
-    python3 packaging/licenses.py --check "$notices"
+    python3 packaging/licenses.py --check --graphs "$license_graphs" "$notices"
     for file in melba-THIRD-PARTY.txt receipt.json; do
         install -Dm644 "$notices/$file" "$build_root/share/licenses/melba/$file"
     done
     install -Dm644 crates/melba/LICENSE         "$build_root/share/licenses/melba/SPOTIFAST-LICENSE"
+
+    if [ "$install_tui" = 1 ]; then
+        echo "== cargo install: melba-tui (portable staging) =="
+        cargo install --path crates/melba-tui --bin melba-tui --locked --root "$build_root"
+        python3 packaging/licenses.py --check --graphs "$license_graphs" "$notices"
+        install -Dm644 "$notices/melba-tui-THIRD-PARTY.txt" \
+            "$build_root/share/licenses/melba/melba-tui-THIRD-PARTY.txt"
+        install -Dm644 crates/melba-tui/LICENSE \
+            "$build_root/share/licenses/melba/MELBA-TUI-LICENSE"
+        install -Dm644 crates/melba-tui/licenses/LICENSE-rmpc.txt \
+            "$build_root/share/licenses/melba/RMPC-LICENSE"
+    fi
 
     install_root=$portable_dir
     mkdir -p "$install_root"
@@ -105,7 +150,7 @@ else
     # version-check failure restores both; never leave a new GUI beside an
     # old daemon (or the reverse).
     rollback_dir=$(mktemp -d)
-    for artifact in melba melbad melba-portable.txt; do
+    for artifact in melba melbad melba-tui melba-portable.txt; do
         if [ -e "$install_root/$artifact" ]; then
             cp -p "$install_root/$artifact" "$rollback_dir/$artifact"
         fi
@@ -114,6 +159,10 @@ else
     install -m755 "$build_root/bin/melbad" "$install_root/.melbad.new"
     mv -f "$install_root/.melba.new" "$install_root/melba"
     mv -f "$install_root/.melbad.new" "$install_root/melbad"
+    if [ "$install_tui" = 1 ]; then
+        install -m755 "$build_root/bin/melba-tui" "$install_root/.melba-tui.new"
+        mv -f "$install_root/.melba-tui.new" "$install_root/melba-tui"
+    fi
     printf 'melba-portable-v1\n' > "$install_root/melba-portable.txt"
     gui_version=$("$install_root/melba" --version 2>/dev/null || true)
     daemon_version=$("$install_root/melbad" --version 2>/dev/null || true)
@@ -123,7 +172,7 @@ else
     esac
     if [ -z "$gui_number" ] || [ "$daemon_version" != "melbad $gui_number" ]; then
         echo "portable pair version check failed (melba: '$gui_version', melbad: '$daemon_version'); rolling back both" >&2
-        for artifact in melba melbad melba-portable.txt; do
+        for artifact in melba melbad melba-tui melba-portable.txt; do
             if [ -e "$rollback_dir/$artifact" ]; then
                 cp -p "$rollback_dir/$artifact" "$install_root/$artifact"
             else
@@ -143,6 +192,9 @@ else
     mkdir -p "$bin_dir"
     ln -sfn "$install_root/melba" "$bin_dir/melba"
     ln -sfn "$install_root/melbad" "$bin_dir/melbad"
+    if [ "$install_tui" = 1 ]; then
+        ln -sfn "$install_root/melba-tui" "$bin_dir/melba-tui"
+    fi
     # A child cannot edit its parent's PATH. Fish universal paths propagate
     # to existing and future fish sessions without rewriting config files.
     case "${SHELL:-}" in
