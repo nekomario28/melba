@@ -9,16 +9,16 @@ live in [`docs/`](../docs/installation.md); completed plans are archived under
 
 ## Active specs
 
-- **[melba-tui — rmpc-derived terminal frontend](melba-tui/plan.md)** — Slices
-  1–4 (`melba-core` shared crate, D-Bus/MPRIS `Melbad` backend, 4-worker
-  MusicKit catalog pool, Sixel/Kitty/iTerm2/Block artwork, source & Arch
-  packaging) have landed on `main`; Slice 5 tracks signed GitHub Release
-  workflow inclusion.
 - **[Unified sign-in](unified-signin.md)** — Scope and credential-isolation
   contract for the local managed-wrapper GUI sign-in flow.
 
 ## Completed specs (`specs/done/`)
 
+- **[melba-tui — rmpc-derived terminal frontend](done/melba-tui/plan.md)** —
+  Slices 1–5 (`melba-core` shared crate, D-Bus/MPRIS `Melbad` backend, 4-worker
+  MusicKit catalog pool, Sixel/Kitty/iTerm2/Block artwork, shared
+  `FrontendLease` daemon lifecycle, and signed GitHub Release inclusion) landed
+  through `v0.5.0`.
 - **[release-0.4.0](done/release-0.4.0/README.md)** — `0.4.0` release rationale
   and verification boundaries.
 - **[desktop-lifecycle-update](done/desktop-lifecycle-update/plan.md)** —

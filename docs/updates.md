@@ -11,22 +11,21 @@ upgrade through their own package managers.
 
 ## Paired update and signature model
 
-- Release archives bundle matching `melba` and `melbad` binaries (and optional
-  `melba-tui` when packaged). The update helper replaces the pair together and
-  restores the previous binaries if startup verification fails.
+- Release archives bundle matching `melba`, `melbad`, and `melba-tui` binaries.
+  The update helper replaces the bundled executables together and restores the
+  previous installation if startup verification fails.
 - Downloads are accepted only with a valid Ed25519 signature
-  (`checksums.txt.sig`) over `checksums.txt`, verified against the publisher
-  public key shipped in `crates/melba/assets/update-public-key.hex`
-  (plus legacy `additional_publisher_keys` in `crates/melba/src/updates.rs`).
-- Keep the private signing key outside the repository. Manual signing uses:
-  ```sh
-  openssl pkeyutl -sign -rawin -inkey "$MELBA_SIGNING_KEY" -in checksums.txt -out checksums.txt.sig
-  ```
+  (`checksums.txt.sig`) over `checksums.txt`, verified against the pinned
+  publisher key in `crates/melba/assets/update-public-key.hex` (and any active
+  key-rotation entry in `crates/melba/src/updates.rs`; see
+  [SECURITY.md](../SECURITY.md#if-the-release-signing-key-is-exposed)). Signing
+  is performed only in CI by `ci/prepare_signed_release.sh`.
 
 ## Publishing a new signed Release
 
-1. Bump `Cargo.toml`, `crates/melba/Cargo.toml`, and their lockfiles together,
-   add `docs/releases/vX.Y.Z.md`, and merge to `main` with green CI.
+1. Bump `Cargo.toml`, `crates/melba/Cargo.toml`, `crates/melba-tui/Cargo.toml`,
+   their lockfiles, and `packaging/PKGBUILD` together, add
+   `docs/releases/vX.Y.Z.md`, and merge to `main` with green CI.
 2. Ensure the existing Ed25519 private key is stored in GitHub Actions secret
    `MELBA_SIGNING_KEY_PEM` (never rotate without a planned key transition —
    installed clients trust the pinned public key):

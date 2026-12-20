@@ -139,7 +139,10 @@ ALAC variants fall back to AAC with an `alac_fallback` diagnostic.
   in-flight HTTP/wrapper/pipe loads immediately without debounce, leaving
   unrelated catalog/auth requests intact
   ([responsive selection spec](../specs/done/responsive-selection/README.md)).
-- **Desktop lifetime:** `melbad` owns Linux MPRIS. `melba` launches its sibling
-  `melbad` paused when needed, and normal close/Quit stops playback unless
-  background/tray mode is enabled (`melba background off`, `melba quit`).
-  Standalone `melbad serve` remains available.
+- **Desktop & TUI lifetime:** `melbad` owns Linux MPRIS. Both `melba` and
+  `melba-tui` coordinate through the shared frontend lease
+  (`$XDG_STATE_HOME/melba/frontends.lock`), reusing an active `melbad` or
+  starting `melbad serve --paused --exit-with-frontends` on demand. Normal
+  close/Quit stops playback and shuts down `melbad` once the last frontend
+  exits, unless background/tray mode (`melba background off`, `melba quit`) or
+  a standalone `melbad serve` is running.

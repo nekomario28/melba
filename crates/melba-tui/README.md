@@ -4,16 +4,14 @@ Optional Ratatui terminal frontend for [Melba](../../README.md), derived from
 [rmpc](https://github.com/mierak/rmpc) (BSD-3-Clause) and adapted for Apple
 Music on the `melbad` playback daemon.
 
-`melba-tui` coordinates with `melbad` over D-Bus/MPRIS for transport, queue,
-and honest audio-path verdicts, and uses its own synchronous MusicKit client
-backed by [`melba-core`](../melba-core) and the shared artwork disk cache
-(`~/.cache/melba/art/<sha1>`). On launch, `melba-tui` acquires the shared
-frontend lease (`$XDG_STATE_HOME/melba/frontends.lock`), attaches to an
-existing `melbad` if one is already running (including one launched by `melba`
-GUI), or starts `melbad serve --paused --exit-with-frontends` in the background
-when absent. When `melba-tui` exits, `melbad` stays running if `melba` GUI or
-another `melba-tui` session is still active, and shuts down cleanly once the
-last frontend closes. It never owns a second MPRIS bus name or embeds MPD code.
+`melba-tui` attaches to `melbad` over D-Bus/MPRIS for transport, queue, and
+audio-path verdicts, and pairs a synchronous MusicKit client with
+[`melba-core`](../melba-core) and the shared artwork cache
+(`~/.cache/melba/art/<sha1>`). It shares the `$XDG_STATE_HOME/melba/frontends.lock`
+lease with `melba` GUI — reusing a running `melbad` or starting
+`melbad serve --paused --exit-with-frontends` on demand, and stopping it only
+when the last frontend exits. It never owns a second MPRIS bus name or embeds
+MPD code.
 
 ## Running
 

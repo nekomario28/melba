@@ -54,16 +54,9 @@ would be a claim the files do not support.
 
 ## Shared core and optional terminal UI (`melba-core`, `melba-tui`)
 
-`crates/melba-core` is a zero-dependency library shared by `melbad`, `crates/melba` (desktop GUI), and the optional `crates/melba-tui` terminal frontend (Apple Music storefront/URI/artwork helpers, TTML parser, shared `~/.cache/melba/` path/filename conventions, kernel-backed `FrontendLease`, and `resolve_melbad_binary`).
+`crates/melba-core` is a zero-dependency library shared by `melbad`, `crates/melba`, and `crates/melba-tui` (storefront/URI/artwork helpers, TTML parser, `~/.cache/melba/` path conventions, kernel-backed `FrontendLease`, and `resolve_melbad_binary`).
 
-`crates/melba-tui` maintains its own workspace/lockfile, coordinates `melbad` startup/reuse/shutdown via `FrontendLease` over D-Bus/MPRIS (`--backend melbad`, default), or runs offline on synthetic demo data (`--fixture`). Provenance for `rmpc`-derived files is enforced by `provenance_ledger_matches_derived_headers` against [PROVENANCE.md](../crates/melba-tui/PROVENANCE.md).
-
-```sh
-cargo test --locked --manifest-path crates/melba-tui/Cargo.toml
-cargo clippy --locked --manifest-path crates/melba-tui/Cargo.toml --all-targets -- -D warnings
-cargo build --locked --release --manifest-path crates/melba-tui/Cargo.toml
-python3 crates/melba-tui/tests/pty_smoke.py crates/melba-tui/target/release/melba-tui
-```
+`crates/melba-tui` maintains its own Cargo workspace/lockfile, coordinates `melbad` over D-Bus/MPRIS + `FrontendLease` (`--backend melbad`, default), or runs offline (`--fixture`). Provenance for `rmpc`-derived files is checked by `provenance_ledger_matches_derived_headers` against [PROVENANCE.md](../crates/melba-tui/PROVENANCE.md). Build, test, and PTY smoke commands live in [crates/melba-tui/README.md](../crates/melba-tui/README.md#build-and-test) and [CONTRIBUTING.md](../CONTRIBUTING.md#checks).
 
 ## Quality, licensing and release gates
 

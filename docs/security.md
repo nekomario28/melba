@@ -102,6 +102,7 @@ Melba does **not** defend against:
 
 ## Reporting a problem
 
-Open an issue at <https://github.com/nekomario28/melba/issues> without
-credentials in it. If a report needs a token or a wrapper log, replace the
-values; every one of them is a bearer secret.
+Report security vulnerabilities privately as described in
+[SECURITY.md](../SECURITY.md#reporting-a-vulnerability). For non-security bugs,
+open an issue at <https://github.com/nekomario28/melba/issues> with any tokens,
+cookies, or wrapper logs redacted.

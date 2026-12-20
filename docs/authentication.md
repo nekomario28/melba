@@ -36,14 +36,10 @@ A manual `melbad auth set` import is explicitly **unvalidated**. Putting a token
 
 ## Experimental native wrapper sign-in
 
-When an already-installed compatible decrypt service supplies a native SDK prompt, Melba can relay account credentials, password and verification codes through a private local pipe into that user-supplied runtime. It does not put the password in command-line arguments, a network listener, disk logs, settings or retained UI state.
+When a compatible managed decrypt service supplies a native SDK prompt, Melba relays Apple ID, password, and verification codes through a private local pipe into that user-supplied runtime — never via command-line arguments, a network listener, disk logs, settings, or retained UI state. The SDK supplies the prompt text and offered verification methods; Melba relays the user's choice. The C bridge is pinned to the inspected payload ABI and fails closed (`unsupported native authentication ABI`) on mismatch.
 
-The SDK provides the prompt text, offered verification methods and labels; Melba relays the selected choice. Selecting SMS/voice verification does not itself prove delivery. The C bridge is pinned to the ABI of the inspected payload, and a changed build fails with `unsupported native authentication ABI`.
-
-This path is **experimental**; its selection by the GUI does not establish credentialed end-to-end acceptance. To explicitly use the embedded or browser capture path, use `melbad auth open` or `melbad auth open --browser`, not `auth gui`. Browser token capture does not itself prove native wrapper enrolment. Following failed native enrolment, a marker blocks continued native-path use until a valid native binding is established; `auth clear` removes that marker and the saved token.
+Following a failed native enrolment, a failure marker blocks further native-path use until a valid binding is established; `melbad auth clear` removes both the marker and the saved token. To bypass this experimental path explicitly, use `melbad auth open` or `melbad auth open --browser`.
 
 ## Verification boundary
 
-Origin filtering, browser DB recovery and local permission handling have regression coverage with synthetic credentials. An isolated, credential-free probe reached the real SDK sign-in dialogue; credentialed native acceptance and SMS/voice delivery remain **unverified**. An existing token's successful API access or playback is not proof of a fresh native sign-in.
-
-Revalidate live account flows following security-sensitive changes, and never publish Apple IDs, passwords, session tokens, authentication databases or signed media URLs. For unresolved acceptance work, see [Roadmap](roadmap.md).
+Origin filtering, browser DB recovery, local permission checks, and the native protocol coordinator have regression coverage with synthetic inputs, and an isolated credential-free probe reached the real SDK sign-in dialogue. **Credentialed native sign-in, SMS/voice delivery, and live expiry recovery remain unverified** — browser token capture or playback on an existing token does not prove them. Never publish Apple IDs, passwords, session tokens, authentication databases, or signed media URLs; see [Roadmap](roadmap.md) for open acceptance items.

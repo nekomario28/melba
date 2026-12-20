@@ -3,9 +3,10 @@
 [README](../README.md) · [日本語](../README.ja.md) · [Updates](updates.md)
 
 Melba ships a desktop app (`melba`), a playback daemon (`melbad`), and an
-optional terminal UI (`melba-tui`). Source and Arch builds install all three
-(`--no-tui` skips `melba-tui` in `packaging/install.sh`); the default portable
-layout under `~/.local/opt/melba` is compatible with the signed GUI updater.
+optional terminal UI (`melba-tui`). Signed portable releases, Nix
+`melba-paired`, source builds, and Arch builds all install all three (`--no-tui`
+skips `melba-tui` in `packaging/install.sh`); the default portable layout under
+`~/.local/opt/melba` is compatible with the signed GUI updater.
 
 ## Recommended: signed prebuilt release
 
@@ -28,7 +29,7 @@ package changes; `sudo` is requested only when needed).
   prerequisites with `melbad doctor`.
 - **Previous release / rollback:** install any published tag directly:
   ```sh
-  sh packaging/install-release.sh --version v0.4.3
+  sh packaging/install-release.sh --version v0.4.6
   ```
 
 ### What the one-command installer does not cover
@@ -44,10 +45,10 @@ package changes; `sudo` is requested only when needed).
 
 ## Distro compatibility of the published v0.5.0 release
 
-Signed portable archives target **glibc 2.35+** (`melba` ≤ `GLIBC_2.35`,
-`melbad` ≤ `GLIBC_2.34`). CI executes unsigned candidates and the signed
-installer in representative containers (launch and shared-library check only —
-not Apple sign-in, desktop rendering, physical audio, or ALAC playback):
+Signed portable archives target **glibc 2.35+** (`melba` and `melba-tui` ≤
+`GLIBC_2.35`, `melbad` ≤ `GLIBC_2.34`). CI executes unsigned candidates and the
+signed installer in representative containers (launch and shared-library check
+only — not Apple sign-in, desktop rendering, physical audio, or ALAC playback):
 
 | Distro | glibc | Candidate executes | Signed installer |
 | --- | --- | --- | --- |
@@ -169,11 +170,8 @@ cargo install --path crates/melba-tui --locked   # optional
 ./ci/licenses.sh
 ```
 
-Release archives carry `NOTICE.md`, `LICENSE-MIT`, `LICENSE-APACHE`,
-`SPOTIFAST-LICENSE`, `melba-THIRD-PARTY.txt`, `melbad-THIRD-PARTY.txt`, and
-`receipt.json` (plus `melba-tui`, `MELBA-TUI-LICENSE`, `RMPC-LICENSE`, and
-`melba-tui-THIRD-PARTY.txt` when packaged with `MELBA_TUI_BIN`). See
-[NOTICE.md](../NOTICE.md).
+Required license files and generated notice bundles carried in release archives
+are defined in [NOTICE.md](../NOTICE.md).
 
 ## Updates and proxies
 

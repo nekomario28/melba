@@ -1,9 +1,9 @@
 # Security policy
 
-Melba plays audio from Apple Music on Linux through a user-supplied decrypt
-service. This page says how to report a problem, what a reported problem is
-judged against, and what to do when a credential or a release key is
-compromised.
+Melba plays audio from Apple Music on Linux (AAC-256 via an existing Widevine
+CDM, and optional ALAC via a user-supplied decrypt service). This page says how
+to report a problem, what a reported problem is judged against, and what to do
+when a credential or a release key is compromised.
 
 The threat model — what is stored, what an attacker would need, and what is
 deliberately out of scope — is in [docs/security.md](docs/security.md).

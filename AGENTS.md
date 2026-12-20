@@ -36,9 +36,10 @@ and [`docs/`](docs/installation.md).
   panics in debug if violated). Keep `windows-check` compiling, keep forked
   `crmne/egui` + `crmne/winit` pins moving together, pass logical text to
   `crate::bidi`, and let `eframe` handle Wayland frame pacing.
-- **TUI (`crates/melba-tui`)**: attach to `melbad` over D-Bus/MPRIS, keep
-  transport on `Lane::Player` and MusicKit/cache work on `Lane::Catalog`, and
-  keep BSD-3-Clause headers synced with `crates/melba-tui/PROVENANCE.md`.
+- **TUI (`crates/melba-tui`)**: attach to `melbad` over D-Bus/MPRIS and share
+  `melba_core::FrontendLease` lifecycle coordination with `melba` and `melbad`,
+  keep transport on `Lane::Player` and MusicKit/cache work on `Lane::Catalog`,
+  and keep BSD-3-Clause headers synced with `crates/melba-tui/PROVENANCE.md`.
 - **Dependencies & notices**: prefer existing crates.io deps; update
   `packaging/licenses/supplements.json` if `packaging/licenses.py` requires it.
 
@@ -89,6 +90,7 @@ binary releases.
 
 - Publication requires explicit authorization for the current request and green
   exact-head checks on `main`. Preserve the publisher key and historical tags.
-- Bump `Cargo.toml`, `crates/melba/Cargo.toml`, and their lockfiles together;
-  add `docs/releases/vX.Y.Z.md` stating verification limits honestly; advance
-  Nix hashes and install docs only after verifying the published bytes.
+- Bump `Cargo.toml`, `crates/melba/Cargo.toml`, `crates/melba-tui/Cargo.toml`,
+  their lockfiles, and `packaging/PKGBUILD` together; add
+  `docs/releases/vX.Y.Z.md` stating verification limits honestly; advance Nix
+  hashes and install docs only after verifying the published bytes.
