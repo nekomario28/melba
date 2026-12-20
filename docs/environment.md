@@ -33,8 +33,9 @@ refused — is still plain output on stdout; only what the process observed whil
 getting there is an event. Nothing is uploaded anywhere.
 
 Standard XDG variables are honoured and are the supported way to move state:
-`XDG_CONFIG_HOME` (token, `config.json`), `XDG_STATE_HOME` (logs, saved queue),
-`XDG_DATA_HOME` (wrapper files), `XDG_CACHE_HOME` (developer token, artwork).
+`XDG_CONFIG_HOME` (token, `config.json`), `XDG_STATE_HOME` (logs, saved queue,
+`frontends.lock`), `XDG_DATA_HOME` (wrapper files), `XDG_CACHE_HOME` (developer
+token, artwork).
 
 ## Internal
 

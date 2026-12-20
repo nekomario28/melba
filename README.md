@@ -15,15 +15,16 @@ Melba is an unofficial, Rust-based Apple Music desktop player (`melba`) paired w
 
 ## Install
 
-Linux `x86_64` and `aarch64` are supported. **Recommended on any Linux with glibc 2.35+** (Debian 12+, Ubuntu 22.04+, Fedora 43+, current Arch/CachyOS): install the prebuilt, publisher-signed release without Git or Rust. Older glibc systems must build from source; NixOS has a separate paired Nix package:
+Linux `x86_64` and `aarch64` are supported. On **Linux with glibc 2.35+** (Debian 12+, Ubuntu 22.04+, Fedora 43+, Arch/CachyOS), install the prebuilt, publisher-signed release without Git or Rust:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/nekomario28/melba/main/packaging/install-release.sh | sh
 ```
 
-The installer verifies the publisher signature and SHA-256 checksum, installs both `melba` and `melbad` with a desktop entry and `~/.local/bin` links, and offers optional ALAC setup with `[Y/n]` (default: enable) on an interactive terminal. Missing Linux runtime libraries are installed through the distro package manager where supported; `sudo` may prompt for authorization. It needs `curl`, `openssl`, `tar` and `sha256sum` already present and only provisions libraries on systems with `apt-get`, `dnf` or `pacman`; [what it does not cover](docs/installation.md#what-the-one-command-installer-does-not-cover) lists the rest, including the CDM that subscription playback still needs. ALAC can be added later without rebuilding; see the [single-command instructions](docs/installation.md#enable-alac-lossless). Use `--no-alac` to skip or `--with-alac` to explicitly opt in when non-interactive (see [options](docs/installation.md)).
+The installer verifies the Ed25519 signature and SHA-256 checksum, installs `melba`, `melbad`, and `melba-tui` under `~/.local/opt/melba` with `~/.local/bin` links and a desktop entry, provisions missing runtime libraries on `apt-get`/`dnf`/`pacman`, and prompts for optional ALAC setup (`--no-alac` / `--with-alac` when non-interactive). See [Installation](docs/installation.md) for options and [limits](docs/installation.md#what-the-one-command-installer-does-not-cover).
 
-**On Nix/NixOS**, use the reproducible [paired Nix package](docs/installation.md#nix-and-nixos), which includes both the GUI and daemon; do not pipe the generic Linux installer into NixOS. **For developers and distributions with older glibc**, build from source (the installer can provision missing Rust/build dependencies):
+- **Nix / NixOS:** use the checksum-pinned [paired Nix package](docs/installation.md#nix-and-nixos) (`melba`, `melbad`, `melba-tui`).
+- **Source build** (developers or glibc < 2.35):
 
 ```sh
 git clone https://github.com/nekomario28/melba.git
@@ -32,28 +33,16 @@ sh packaging/install.sh
 melba
 ```
 
-`packaging/install.sh` installs `melba`, `melbad`, and `melba-tui` under `~/.local/opt/melba`, links them in `~/.local/bin`, and adds a desktop entry. Both `melba` and `melba-tui` automatically start `melbad` on demand, share a single daemon when open together, and stop it cleanly once the last frontend exits (run `melba-tui --fixture` for offline demo data). See [Installation](docs/installation.md) for packaging options, alternate roots (Melba never bundles the wrapper, rootfs, or account credentials).
+Both `melba` and `melba-tui` start `melbad` on demand, share one daemon while open together, and stop it once the last frontend exits (`melba-tui --fixture` runs offline demo data). Melba never bundles a decrypt service, rootfs, or account credentials.
 
 ## First play
 
-[First-play guide and troubleshooting](docs/first-run.md): sign in, start with AAC 256 and shared audio, then verify a catalog track plays **past 30 seconds**. A 30-second preview is not successful subscription playback. If it does not work, run `melbad doctor` (or `~/.local/opt/melba/melbad doctor` on a default portable install) to check the session, CDM and output; never post private tokens or logs.
+Follow [First play on Linux](docs/first-run.md): sign in via **Sign in with Apple Music**, start on AAC-256 and shared system output, and verify a catalog track plays **past 30 seconds** (previews do not require a subscription). Run `melbad doctor` if playback fails; never share tokens or private logs.
 
-## Enable ALAC (lossless)
-
-ALAC requires a separately supplied decrypt service with its own terms. Select **Y** during interactive installation or use the [one-command setup](docs/installation.md#enable-alac-lossless) at any later time. Current releases can provision missing staging tools on supported distributions when ALAC is added later. This optional third-party runtime is not needed to install Melba itself. No Git clone, Rust or Cargo is needed for the prebuilt path. The independently maintained [wrapper bootstrap](https://github.com/nekomario28/melba-wrapper-bootstrap) remains an alternative for people who want to inspect and run its scripts separately.
-
-Sign in through Melba's GUI and play an ALAC track. The managed service starts on demand; no separate CLI password or manual token copying is needed. Staging does **not** guarantee ALAC playback, and source losslessness differs from bit-perfect output. Review the [full guide](docs/installation.md#enable-alac-lossless) and external runtime security notes.
-
-## Play music
-
-Launch `melba`, choose **Sign in with Apple Music**, and pick an output device in Settings or with `melbad setup`. Full catalog tracks require a paid subscription and a valid session; previews do not.
-
-- **AAC-256 (default):** uses a Widevine CDM already installed on the machine.
-- **ALAC / lossless (optional):** requires a separately installed service; see [Enable ALAC](#enable-alac-lossless).
-- **Output:** direct ALSA (`hw:X,Y`) or shared system audio (`default` / PipeWire / PulseAudio).
-- **Diagnostics:** `melbad doctor` checks token validity, CDM, wrapper reachability, and audio output.
-
-Lossless source audio and bit-perfect **output** are separate properties. Sign-in details: [Authentication](docs/authentication.md). Service modes: [Wrapper control](docs/wrapper.md).
+- **AAC-256 (default):** uses an existing browser Widevine CDM on the machine.
+- **ALAC / lossless (optional):** requires a separately supplied decrypt service with its own terms — opt in during install or add it later via [Enable ALAC](docs/installation.md#enable-alac-lossless) (managed service starts on demand; see [Wrapper control](docs/wrapper.md)).
+- **Output:** direct ALSA (`hw:X,Y`) or shared system audio (`default` / PipeWire / PulseAudio). Lossless source audio and bit-perfect output are independent properties.
+- **Auth & diagnostics:** [Authentication](docs/authentication.md) · `melbad doctor` / `melbad setup`.
 
 ## Bit-perfect
 

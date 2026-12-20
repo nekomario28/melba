@@ -16,15 +16,16 @@ Melba は Rust 製の非公式 Apple Music デスクトッププレイヤー（`
 
 ## インストール
 
-Linux `x86_64` / `aarch64` 対応。**glibc 2.35 以降の環境（Debian 12+・Ubuntu 22.04+・Fedora 43+・最新のArch/CachyOS など）ではビルド済みの署名付きReleaseからインストールできます。** GitやRustの導入は不要です。glibc がそれより古い環境では下記のソースビルドを利用してください。NixOS は[専用のNixパッケージ](docs/installation.md#nix-and-nixos)を利用します。
+Linux `x86_64` / `aarch64` 対応。**glibc 2.35 以降の環境**（Debian 12+・Ubuntu 22.04+・Fedora 43+・Arch/CachyOS など）では、Git や Rust なしで署名付き Release を導入できます：
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/nekomario28/melba/main/packaging/install-release.sh | sh
 ```
 
-Releaseの発行者署名とSHA-256チェックサムを検証し、`melba`と`melbad`をデスクトップエントリと`~/.local/bin`のリンク付きで導入します。Linuxの共有ライブラリが不足している場合は対応ディストリビューションのパッケージマネージャで導入します（必要時は`sudo`認証）。実行には`curl`・`openssl`・`tar`・`sha256sum`が必要で、ライブラリ導入は`apt-get`／`dnf`／`pacman`のある環境に限られます。購読再生に必要なCDMなど、[対応しない範囲](docs/installation.md#what-the-one-command-installer-does-not-cover)も参照してください。対話環境ではALAC導入を`[Y/n]`で確認します（既定は導入）。後からでも[1コマンドで追加](docs/installation.md#enable-alac-lossless)でき、必要な準備ツールも不足時に導入します。非対話環境では`--with-alac`で明示的に指定できます。
+Ed25519 署名と SHA-256 を検証し、`melba`・`melbad`・`melba-tui` を `~/.local/opt/melba` へ配置して `~/.local/bin` リンクとデスクトップエントリを作成します。不足ライブラリは `apt-get` / `dnf` / `pacman` で導入し、対話環境では任意の ALAC 導入を確認します（非対話時は `--no-alac` / `--with-alac`）。オプションや[非対応範囲](docs/installation.md#what-the-one-command-installer-does-not-cover)は [インストール詳細](docs/installation.md) を参照してください。
 
-**開発者向けソースビルド**では不足する開発パッケージ・Rust・`cargo-about`を自動導入します（必要に応じて`sudo`を使用）。
+- **Nix / NixOS:** 署名済みアーカイブを固定した[専用 Nix パッケージ](docs/installation.md#nix-and-nixos)（`melba`・`melbad`・`melba-tui` 同梱）を使用してください。
+- **ソースビルド**（開発者・glibc 2.35 未満）：
 
 ```sh
 git clone https://github.com/nekomario28/melba.git
@@ -33,28 +34,16 @@ sh packaging/install.sh
 melba
 ```
 
-`packaging/install.sh` は `~/.local/opt/melba` に `melba`・`melbad`・`melba-tui` を配置し、`~/.local/bin` にコマンドリンクとデスクトップエントリを作成します（`melba` と `melba-tui` はどちらも必要に応じて `melbad` を自動起動・共有し、最後のフロントエンドが終了したときに `melbad` も停止します。`melba-tui --fixture` でオフラインのデモデータ表示も可能）。別レイアウトやパッケージ手順、および ALAC 用の外部サービス導入は [インストール詳細](docs/installation.md) を参照してください。wrapper・rootfs・アカウント情報は Melba に同梱されません。
+`melba` と `melba-tui` はどちらも必要に応じて `melbad` を自動起動・共有し、最後のフロントエンド終了時に `melbad` も停止します（`melba-tui --fixture` でオフラインのデモ表示が可能）。wrapper・rootfs・アカウント情報は Melba に同梱されません。
 
 ## 初回再生の確認
 
-[初回再生とトラブルシューティング](docs/first-run.ja.md)：まずAAC 256と共有音声出力でログインし、カタログの曲が**30秒を超えて再生できること**を確認します。30秒のプレビューだけでは購読再生の確認になりません。問題がある場合は `melbad doctor`（通常のポータブル版なら `~/.local/opt/melba/melbad doctor`）で認証・CDM・出力先を確認してください。秘密情報は公開しないでください。
-
-## ALAC（ロスレス）を有効にする
-
-ALACには別途復号サービスが必要です。最初のインストール時に **Y** を選ぶか、導入後に[1コマンドで追加](docs/installation.md#enable-alac-lossless)できます。現行Releaseでは、後からALACを追加する際も、対応ディストリビューションで不足ツールを導入できます。外部ランタイムはMelba本体のインストールには不要です。スクリプトを個別に確認したい場合は、独立した[wrapper bootstrap](https://github.com/nekomario28/melba-wrapper-bootstrap)からの手動導入も可能です。
-
-GUIからサインインし、ALACの曲を再生してください。managed serviceは必要時に起動し、CLIでの別途ログインやトークン転記は不要です。第三者ランタイムの利用条件・セキュリティ上の注意事項を確認してください。stagingだけではALAC再生を保証せず、利用不可の場合はAACへフォールバックします。音源のロスレスとbit-perfect出力は別の条件です。詳細は[導入ガイド](docs/installation.md#enable-alac-lossless)を参照してください。
-
-## 再生
-
-`melba` を起動して **Sign in with Apple Music** を選び、Settings または `melbad setup` で出力先を選択します。フルトラック再生には Apple Music の有料契約と有効なセッションが必要です（プレビューは契約不要）。
+[初回再生とトラブルシューティング](docs/first-run.ja.md)に沿って **Sign in with Apple Music** でサインインし、AAC-256・共有出力でカタログ曲が **30 秒を超えて**再生できることを確認してください（30 秒プレビューは契約不要）。失敗時は `melbad doctor` で診断し、トークンや秘密ログは公開しないでください。
 
 - **AAC-256（既定）:** 端末に既存の Widevine CDM を使用
-- **ALAC / ロスレス（任意）:** 別途導入が必要です（[手順](#alacロスレスを有効にする)）。利用不可なら AAC にフォールバックします。
-- **出力:** ALSA 直接出力（`hw:X,Y`）、または共有システム出力（`default` / PipeWire / PulseAudio）
-- **診断:** `melbad doctor` でトークン、CDM、wrapper 疎通、音声出力を一括確認
-
-音源がロスレスであることと、出力が bit-perfect であることは別です。認証管理は [認証仕様](docs/authentication.md)、サービスモードは [Wrapper の制御](docs/wrapper.ja.md) を参照してください。
+- **ALAC / ロスレス（任意）:** 別途復号サービス（別条件）が必要 — 導入時に選択するか、後から [ALAC 導入手順](docs/installation.md#enable-alac-lossless) で追加（managed service は必要時に自動起動。詳細は [Wrapper の制御](docs/wrapper.ja.md)）
+- **出力:** ALSA 直接出力（`hw:X,Y`）または共有システム出力（`default` / PipeWire / PulseAudio）。音源のロスレスと bit-perfect 出力は別条件です。
+- **認証・診断:** [認証仕様](docs/authentication.md) · `melbad doctor` / `melbad setup`
 
 ## bit-perfect
 

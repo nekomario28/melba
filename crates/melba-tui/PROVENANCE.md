@@ -13,7 +13,7 @@ local-lrc-only branches; upstream logic and presentation are otherwise kept
 verbatim so the port stays auditable with `diff` against the pinned tree.
 
 Files that have not been ported yet are tracked by tranche in the "Tranche
-ledger" section of `specs/melba-tui/plan.md`, not here.
+ledger" section of `specs/done/melba-tui/plan.md`, not here.
 
 | Melba file | Upstream source | Notes |
 | --- | --- | --- |

@@ -1,6 +1,6 @@
 // Module root for melba-tui. Only modules that compile in the current slice
 // are declared; ported-but-unwired files return in later tranches
-// (specs/melba-tui/plan.md).
+// (specs/done/melba-tui/plan.md).
 pub mod backend;
 pub mod config;
 pub mod core;
