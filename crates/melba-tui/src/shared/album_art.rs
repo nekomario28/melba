@@ -37,10 +37,11 @@ pub fn fetch_album_art(ctx: &Ctx) -> Option<()> {
         .query(move |client| {
             let start = std::time::Instant::now();
             log::debug!(uri = song.file.as_str(); "Fetching album art");
+            let uri = song.file.clone();
             let result = client.album_art(&song)?;
             log::debug!(elapsed:? = start.elapsed(), size = result.as_ref().map(Vec::len); "Fetched album art");
 
-            Ok(QueryResult::AlbumArt(result))
+            Ok(QueryResult::AlbumArt { uri, data: result })
         });
 
     Some(())

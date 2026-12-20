@@ -87,6 +87,7 @@ fn spawn_worker(
                     }
                 }
 
+                let is_command = matches!(request, BackendRequest::Command(_));
                 match request {
                     BackendRequest::Query(BackendQuery {
                         id,
@@ -138,7 +139,7 @@ fn spawn_worker(
                     }
                 }
 
-                if poll_events {
+                if poll_events || is_command {
                     drain_events(&mut *backend, &app_tx);
                 }
             }

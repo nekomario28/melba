@@ -34,7 +34,9 @@ fn pump_favorites(
                 QueryResult::FavoriteStates {
                     generation,
                     entries,
-                } => ctx.merge_favorite_states(generation, entries),
+                } => {
+                    let _ = ctx.merge_favorite_states(generation, entries);
+                }
                 other => results.push(other),
             }
         }

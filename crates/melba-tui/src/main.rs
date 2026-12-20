@@ -2,7 +2,7 @@
 // rmpc is BSD-3-Clause: (c) 2024 mierak and contributors; see licenses/LICENSE-rmpc.txt and PROVENANCE.md.
 // Adapted: MPD connect/IPC socket/remote verbs/cli_config removed; the
 // interactive shell runs on the `Backend` trait (`--backend melbad`, the
-// default, attaches to the running melbad; `--backend fixture` is demo data). Terminal setup/restore and the
+// default, coordinates melbad startup/shutdown with `melba` GUI; `--backend fixture` is demo data). Terminal setup/restore and the
 // panic hook come from `shared::terminal`.
 use std::io::IsTerminal as _;
 
@@ -11,7 +11,7 @@ use clap::Parser;
 use crossbeam::channel::unbounded;
 use melba_tui::{
     AppEvent, Ctx,
-    backend::{Backend, Melbad, fixture::Fixture},
+    backend::{Backend, DaemonLifecycle, Melbad, fixture::Fixture},
     config::{
         BackendKind, Config,
         cli::{Args, BackendKindArg, Command},
@@ -111,6 +111,9 @@ fn main() -> Result<()> {
             BackendKindArg::Melbad => BackendKind::Melbad,
         })
     };
+
+    let _daemon_lifecycle =
+        (backend_kind == BackendKind::Melbad).then(DaemonLifecycle::ensure_session);
 
     let mut backend: Box<dyn Backend + Send> = match backend_kind {
         BackendKind::Fixture => Box::<Fixture>::default(),

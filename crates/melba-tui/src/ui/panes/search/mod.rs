@@ -220,6 +220,8 @@ pub struct SearchPane {
     /// History stack for drilling into Artist -> Album -> Songs so `h`/`Esc`
     /// steps cleanly back to the previous level instead of losing results.
     drill_stack: Vec<Vec<SearchItem>>,
+    /// Display labels matching `drill_stack` for the drill breadcrumb header.
+    drill_crumbs: Vec<String>,
     column_areas: EnumMap<BrowserArea, Rect>,
     /// Scope of the last executed search; decides whether an artist drill
     /// shows the catalog artist page (Catalog) or library albums (Library).
@@ -251,9 +253,40 @@ impl SearchPane {
             phase: Phase::Search,
             songs_dir: Dir::default(),
             drill_stack: Vec::new(),
+            drill_crumbs: Vec::new(),
             inputs,
             column_areas: EnumMap::default(),
             last_scope: SearchScope::Catalog,
+        }
+    }
+
+    fn select_first_actionable(&mut self, scrolloff: usize) {
+        if let Some(idx) = self
+            .songs_dir
+            .items
+            .iter()
+            .position(|item| !matches!(item, SearchItem::Section(_)))
+        {
+            self.songs_dir.select_idx(idx, scrolloff);
+        }
+    }
+
+    fn move_results(&mut self, down: bool, ctx: &Ctx) {
+        let len = self.songs_dir.items.len();
+        if len == 0 {
+            return;
+        }
+        for _ in 0..len {
+            if down {
+                self.songs_dir
+                    .next(ctx.config.scrolloff, ctx.config.wrap_navigation);
+            } else {
+                self.songs_dir
+                    .prev(ctx.config.scrolloff, ctx.config.wrap_navigation);
+            }
+            if !matches!(self.songs_dir.selected(), Some(SearchItem::Section(_))) {
+                break;
+            }
         }
     }
 
@@ -332,6 +365,11 @@ impl SearchPane {
             let mut b = Block::default();
             if let Some(title) = title {
                 b = b.title(title);
+            } else if !self.drill_crumbs.is_empty() {
+                b = b
+                    .borders(Borders::TOP)
+                    .border_style(config.theme.borders_style)
+                    .title(format!(" ← {} ", self.drill_crumbs.join(" / ")));
             }
             b.padding(Padding::new(0, column_right_padding, 0, 0))
         };
@@ -383,11 +421,13 @@ impl SearchPane {
             // Empty query: clear results without hitting the backend.
             let _ = std::mem::take(&mut self.songs_dir);
             self.drill_stack.clear();
+            self.drill_crumbs.clear();
             return;
         }
 
         self.last_scope = scope;
         self.drill_stack.clear();
+        self.drill_crumbs.clear();
         ctx.query()
             .id(SEARCH)
             .replace_id(SEARCH)
@@ -409,6 +449,7 @@ impl SearchPane {
         }
         if !self.songs_dir.items.is_empty() {
             self.drill_stack.push(self.songs_dir.items.clone());
+            self.drill_crumbs.push(item.display_name());
         }
         if let SearchItem::Artist(artist) = item
             && self.last_scope == SearchScope::Catalog
@@ -479,24 +520,12 @@ impl SearchPane {
         if let Some(action) = event.claim_common() {
             match action.to_owned() {
                 CommonAction::Up => {
-                    if !self.songs_dir.items.is_empty() && self.phase == Phase::Search {
-                        self.phase = Phase::BrowseResults;
-                        self.songs_dir.last();
-                        ctx.render()?;
-                    } else {
-                        self.inputs.prev_non_wrapping();
-                        ctx.render()?;
-                    }
+                    self.inputs.prev_non_wrapping();
+                    ctx.render()?;
                 }
                 CommonAction::Down => {
-                    if !self.songs_dir.items.is_empty() && self.phase == Phase::Search {
-                        self.phase = Phase::BrowseResults;
-                        self.songs_dir.first();
-                        ctx.render()?;
-                    } else {
-                        self.inputs.next_non_wrapping();
-                        ctx.render()?;
-                    }
+                    self.inputs.next_non_wrapping();
+                    ctx.render()?;
                 }
                 CommonAction::Confirm => {
                     match self.inputs.activate_focused(ctx) {
@@ -506,6 +535,8 @@ impl SearchPane {
                         ActionResult::Reset => {
                             self.inputs.reset_focused(ctx);
                             self.songs_dir = Dir::default();
+                            self.drill_stack.clear();
+                            self.drill_crumbs.clear();
                         }
                         ActionResult::None => {}
                     }
@@ -518,8 +549,22 @@ impl SearchPane {
 
                     ctx.render()?;
                 }
-                CommonAction::Right | CommonAction::FocusInput => {
-                    self.inputs.enter_insert_mode(ctx);
+                CommonAction::Right => {
+                    if self.songs_dir.items.is_empty() {
+                        self.inputs.enter_insert_mode(ctx);
+                    } else {
+                        self.phase = Phase::BrowseResults;
+                        if matches!(
+                            self.songs_dir.selected(),
+                            None | Some(SearchItem::Section(_))
+                        ) {
+                            self.select_first_actionable(ctx.config.scrolloff);
+                        }
+                    }
+                    ctx.render()?;
+                }
+                CommonAction::FocusInput => {
+                    self.inputs.focus_query_insert(ctx);
                     ctx.render()?;
                 }
                 _ => {
@@ -541,13 +586,11 @@ impl SearchPane {
         } else if let Some(action) = event.claim_common() {
             match action.to_owned() {
                 CommonAction::Down => {
-                    self.songs_dir
-                        .next(ctx.config.scrolloff, ctx.config.wrap_navigation);
+                    self.move_results(true, ctx);
                     ctx.render()?;
                 }
                 CommonAction::Up => {
-                    self.songs_dir
-                        .prev(ctx.config.scrolloff, ctx.config.wrap_navigation);
+                    self.move_results(false, ctx);
                     ctx.render()?;
                 }
                 CommonAction::MoveDown => {}
@@ -585,7 +628,9 @@ impl SearchPane {
                 }
                 CommonAction::Left => {
                     if let Some(prev) = self.drill_stack.pop() {
+                        self.drill_crumbs.pop();
                         self.songs_dir = Dir::new(prev);
+                        self.select_first_actionable(ctx.config.scrolloff);
                     } else {
                         self.phase = Phase::Search;
                     }
@@ -688,7 +733,16 @@ impl SearchPane {
                 }
                 CommonAction::Rename => {}
                 CommonAction::Delete => {}
-                CommonAction::Close => {}
+                CommonAction::Close => {
+                    if let Some(prev) = self.drill_stack.pop() {
+                        self.drill_crumbs.pop();
+                        self.songs_dir = Dir::new(prev);
+                        self.select_first_actionable(ctx.config.scrolloff);
+                    } else {
+                        self.phase = Phase::Search;
+                    }
+                    ctx.render()?;
+                }
                 CommonAction::Confirm if self.songs_dir.marked().is_empty() => {
                     if let Some(item) = self.songs_dir.selected().cloned() {
                         if item.is_file() {
@@ -711,7 +765,11 @@ impl SearchPane {
                     ctx.render()?;
                 }
                 CommonAction::Confirm => {}
-                CommonAction::FocusInput => {}
+                CommonAction::FocusInput => {
+                    self.phase = Phase::Search;
+                    self.inputs.focus_query_insert(ctx);
+                    ctx.render()?;
+                }
                 CommonAction::AddOptions {
                     kind: AddKind::Action(opts),
                 } => {
@@ -824,6 +882,14 @@ impl SearchPane {
                 if !self.songs_dir.items.is_empty() {
                     let (_, selected_enqueue) = self.enqueue(false);
                     if !selected_enqueue.is_empty() {
+                        let play_enqueue = selected_enqueue.clone();
+                        section.add_item("Play  (P)", move |ctx| {
+                            ctx.command(move |_, client| {
+                                client.enqueue_multiple(play_enqueue, Some(0), None, true)?;
+                                Ok(())
+                            });
+                            Ok(())
+                        });
                         let next_enqueue = selected_enqueue.clone();
                         section.add_item("Play next", move |ctx| {
                             ctx.command(move |_, client| {
@@ -837,20 +903,29 @@ impl SearchPane {
                             });
                             Ok(())
                         });
-                    }
-                    let (_, enqueue) = self.enqueue(true);
-                    if !enqueue.is_empty() {
-                        let enqueue_clone = enqueue.clone();
-                        section.add_item("Add all to queue", move |ctx| {
+                        let add_enqueue = selected_enqueue.clone();
+                        section.add_item("Add to queue  (a)", move |ctx| {
                             ctx.command(move |_, client| {
-                                client.enqueue_multiple(enqueue_clone, None, None, false)?;
+                                client.enqueue_multiple(add_enqueue, None, None, false)?;
                                 Ok(())
                             });
                             Ok(())
                         });
-                        section.add_item("Replace queue with all", move |ctx| {
+                    }
+                    let (_, enqueue) = self.enqueue(true);
+                    if !enqueue.is_empty() {
+                        let play_all = enqueue.clone();
+                        section.add_item("Play all", move |ctx| {
                             ctx.command(move |_, client| {
-                                client.enqueue_multiple(enqueue, None, None, true)?;
+                                client.enqueue_multiple(play_all, Some(0), None, true)?;
+                                Ok(())
+                            });
+                            Ok(())
+                        });
+                        let enqueue_clone = enqueue.clone();
+                        section.add_item("Add all to queue  (A)", move |ctx| {
+                            ctx.command(move |_, client| {
+                                client.enqueue_multiple(enqueue_clone, None, None, false)?;
                                 Ok(())
                             });
                             Ok(())
@@ -894,6 +969,22 @@ impl SearchPane {
             .list_section(ctx, |mut section| {
                 let song_uris = self.song_uris(false);
                 if !song_uris.is_empty() {
+                    let fav_uris = song_uris.clone();
+                    section.add_item("Toggle favorite  (r)", move |ctx| {
+                        let favorite = fav_uris.iter().any(|u| ctx.is_favorite(u) != Some(true));
+                        ctx.set_favorites_optimistic(&fav_uris, favorite);
+                        let uris = fav_uris.clone();
+                        ctx.catalog_command(move |_, client| {
+                            client.set_favorite(&uris, favorite)?;
+                            if favorite {
+                                status_info!("Added to Favorites");
+                            } else {
+                                status_info!("Removed from Favorites");
+                            }
+                            Ok(())
+                        });
+                        Ok(())
+                    });
                     section.add_item("Add to playlist", move |ctx| {
                         add_to_playlist_or_show_modal(
                             song_uris,
@@ -903,10 +994,14 @@ impl SearchPane {
                         Ok(())
                     });
                 }
-                Some(section)
+                if section.items.is_empty() {
+                    None
+                } else {
+                    Some(section)
+                }
             })
             .list_section(ctx, |mut section| {
-                section.add_item("Cancel", |_| Ok(()));
+                section.add_item("Cancel  (Esc)", |_| Ok(()));
                 Some(section)
             })
             .build();
@@ -1036,6 +1131,8 @@ impl Pane for SearchPane {
         match event {
             UiEvent::Database => {
                 self.songs_dir = Dir::default();
+                self.drill_stack.clear();
+                self.drill_crumbs.clear();
                 self.phase = Phase::Search;
                 status_warn!(
                     "The library has been updated. The current tab has been reinitialized to prevent inconsistent behaviour."
@@ -1044,6 +1141,8 @@ impl Pane for SearchPane {
             UiEvent::Reconnected => {
                 self.phase = Phase::Search;
                 self.songs_dir = Dir::default();
+                self.drill_stack.clear();
+                self.drill_crumbs.clear();
             }
             UiEvent::ConfigChanged => {
                 *self = Self::new(ctx);
@@ -1110,10 +1209,12 @@ impl Pane for SearchPane {
                     .count();
                 status_info!("Found {match_count} matching items");
                 self.songs_dir = Dir::new(items);
+                self.select_first_actionable(ctx.config.scrolloff);
                 ctx.render()?;
             }
             (DRILL, QueryResult::SongsList { data, .. }) => {
                 self.songs_dir = Dir::new(data.into_iter().map(SearchItem::Song).collect());
+                self.select_first_actionable(ctx.config.scrolloff);
                 ctx.render()?;
             }
             (
@@ -1127,6 +1228,7 @@ impl Pane for SearchPane {
                 items.push(SearchItem::Section("Albums".to_owned()));
                 items.extend(albums.into_iter().map(SearchItem::Album));
                 self.songs_dir = Dir::new(items);
+                self.select_first_actionable(ctx.config.scrolloff);
                 ctx.render()?;
             }
             _ => {}
@@ -1144,7 +1246,9 @@ impl Pane for SearchPane {
                 if self.column_areas[BrowserArea::Previous].contains(event.into()) =>
             {
                 if let Some(prev) = self.drill_stack.pop() {
+                    self.drill_crumbs.pop();
                     self.songs_dir = Dir::new(prev);
+                    self.select_first_actionable(ctx.config.scrolloff);
                 } else {
                     self.phase = Phase::Search;
                     self.inputs.focus_input_at(event.into());

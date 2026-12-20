@@ -60,6 +60,9 @@ enum Cmd {
         /// Prepare a restored queue without starting playback (desktop startup).
         #[arg(long)]
         paused: bool,
+        /// Exit cleanly once no frontend (`melba` GUI or `melba-tui`) holds a lease.
+        #[arg(long)]
+        exit_with_frontends: bool,
     },
     /// Send a transport verb to the daemon:
     /// play/pause/playpause/stop/next/previous/status
@@ -680,6 +683,7 @@ fn main() {
             device,
             require_bitperfect,
             paused,
+            exit_with_frontends,
         } => {
             let device = resolve_device(device);
             if !refuse_shared(&device, require_bitperfect) {
@@ -765,9 +769,15 @@ fn main() {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .extend(paths);
-            if let Err(e) =
-                player::serve(shared, tx, rx, device.clone(), paused, require_bitperfect)
-            {
+            if let Err(e) = player::serve(
+                shared,
+                tx,
+                rx,
+                device.clone(),
+                paused,
+                require_bitperfect,
+                exit_with_frontends,
+            ) {
                 eprintln!("serve: {e}");
                 std::process::exit(9);
             }

@@ -1,10 +1,10 @@
 // Derived from rmpc rmpc/src/ui/image/block.rs @ 3f5bb1e5d47ad16caff0f43960a9319e0d209a58.
 // rmpc is BSD-3-Clause: (c) 2024 mierak and contributors; see licenses/LICENSE-rmpc.txt and PROVENANCE.md.
-// Adapted: `ansi_colours` dep replaced with a local rgb->ansi256 lookup (same xterm palette formula)
-use std::{
-    io::Write,
-    sync::{Arc, LazyLock},
-};
+// Adapted: `ansi_colours` dep replaced with a local rgb->ansi256 lookup (same xterm palette formula);
+// Adapted: ANSI block buffer is pre-encoded on the image worker thread (`Arc<[u8]>`) so UI display is zero-compute.
+#[cfg(not(test))]
+use std::sync::LazyLock;
+use std::{io::Write, sync::Arc};
 
 use anyhow::Result;
 use crossterm::{
@@ -12,7 +12,6 @@ use crossterm::{
     queue,
     style::{Color, Print, ResetColor, SetBackgroundColor, SetForegroundColor},
 };
-use image::DynamicImage;
 use ratatui::layout::Rect;
 
 use super::Backend;
@@ -22,7 +21,7 @@ use crate::{
         album_art::{HorizontalAlign, VerticalAlign},
     },
     ctx::Ctx,
-    shared::image::{AlignedArea, resize_image},
+    shared::image::resize_image,
     ui::image::clear_area,
 };
 
@@ -32,8 +31,7 @@ pub struct Block;
 #[derive(Clone, derive_more::Debug)]
 pub struct Data {
     #[debug(skip)]
-    image: Arc<DynamicImage>,
-    aligned_area: AlignedArea,
+    content: Arc<[u8]>,
 }
 
 impl Backend for Block {
@@ -49,22 +47,34 @@ impl Backend for Block {
     }
 
     fn display(&mut self, w: &mut impl Write, data: Self::EncodedData, _ctx: &Ctx) -> Result<()> {
-        let img = data.image;
-        let resized_area = data.aligned_area;
+        w.write_all(&data.content)?;
+        w.flush()?;
+        Ok(())
+    }
 
+    fn create_data(
+        image_data: &[u8],
+        area: Rect,
+        max_size: Size,
+        halign: HorizontalAlign,
+        valign: VerticalAlign,
+    ) -> Result<Self::EncodedData> {
+        let (img, resized_area) = resize_image(image_data, area, max_size, halign, valign)?;
         let img_buffer = img.to_rgba8();
         let area = &resized_area.area;
 
         let (img_width, img_height) = img_buffer.dimensions();
         let cell_width = resized_area.cell_width_px;
         let cell_height = resized_area.cell_height_px / 2.0;
-        let truecolor = *TRUECOLOR_AVAILABLE;
+        let truecolor = truecolor_available();
 
         let mut buf = Vec::with_capacity(usize::from(area.width) * usize::from(area.height) * 24);
         queue!(buf, SavePosition)?;
 
         for term_y in 0..area.height {
             queue!(buf, MoveTo(area.x, area.y + term_y))?;
+            let mut prev_foreground: Option<Color> = None;
+            let mut prev_background: Option<Color> = None;
 
             for term_x in 0..area.width {
                 let pixel_x = term_x as f64 * cell_width;
@@ -94,35 +104,23 @@ impl Backend for Block {
                 let top_color = color_from_pixel(top_pixel, truecolor);
                 let bottom_color = color_from_pixel(bottom_pixel, truecolor);
 
-                queue!(
-                    buf,
-                    SetForegroundColor(bottom_color),
-                    SetBackgroundColor(top_color),
-                    Print(LOWER_HALF_BLOCK)
-                )?;
+                if prev_foreground != Some(bottom_color) {
+                    queue!(buf, SetForegroundColor(bottom_color))?;
+                    prev_foreground = Some(bottom_color);
+                }
+                if prev_background != Some(top_color) {
+                    queue!(buf, SetBackgroundColor(top_color))?;
+                    prev_background = Some(top_color);
+                }
+                queue!(buf, Print(LOWER_HALF_BLOCK))?;
             }
 
             queue!(buf, ResetColor)?;
         }
 
         queue!(buf, RestorePosition)?;
-        w.write_all(&buf)?;
-        w.flush()?;
-
-        Ok(())
-    }
-
-    fn create_data(
-        image_data: &[u8],
-        area: Rect,
-        max_size: Size,
-        halign: HorizontalAlign,
-        valign: VerticalAlign,
-    ) -> Result<Self::EncodedData> {
-        let (img, resized_area) = resize_image(image_data, area, max_size, halign, valign)?;
         Ok(Data {
-            image: Arc::new(img),
-            aligned_area: resized_area,
+            content: Arc::from(buf),
         })
     }
 }
@@ -191,10 +189,22 @@ fn get_pixel_safe(
     }
 }
 
+#[cfg(not(test))]
 static TRUECOLOR_AVAILABLE: LazyLock<bool> = LazyLock::new(|| {
     std::env::var("COLORTERM")
         .is_ok_and(|value| value.contains("truecolor") || value.contains("24bit"))
 });
+
+#[cfg(not(test))]
+fn truecolor_available() -> bool {
+    *TRUECOLOR_AVAILABLE
+}
+
+#[cfg(test)]
+fn truecolor_available() -> bool {
+    std::env::var("COLORTERM")
+        .is_ok_and(|value| value.contains("truecolor") || value.contains("24bit"))
+}
 
 #[inline]
 fn color_from_pixel(pixel: image::Rgba<u8>, truecolor: bool) -> Color {

@@ -69,7 +69,7 @@ pub fn default_song_sort() -> Vec<SongPropertyFile> {
 }
 
 pub fn playlist_symbol() -> String {
-    "P".to_owned()
+    "»".to_owned()
 }
 
 pub fn default_thousands_separator() -> String {
@@ -93,7 +93,7 @@ pub fn components() -> HashMap<String, PaneOrSplitFile> {
                 borders: BordersFile::NONE,
                 panes: vec![
                     SubPaneFile {
-                        size: "3".to_string(),
+                        size: "5".to_string(),
                         background_color: None,
                         borders: BordersFile::NONE,
                         border_style: None,
@@ -106,18 +106,18 @@ pub fn components() -> HashMap<String, PaneOrSplitFile> {
                             align: Alignment::Left,
                             scroll_speed: 0,
                             content: vec![PropertyFile {
-                                kind: PropertyKindFileOrText::Text("⏮ ".to_string()),
+                                kind: PropertyKindFileOrText::Text(" [⏮]".to_string()),
                                 style: Some(StyleFile {
                                     fg: Some("white".to_string()),
                                     bg: None,
-                                    modifiers: None,
+                                    modifiers: Some(Modifiers::Bold),
                                 }),
                                 default: None,
                             }],
                         }),
                     },
                     SubPaneFile {
-                        size: "3".to_string(),
+                        size: "5".to_string(),
                         background_color: None,
                         borders: BordersFile::NONE,
                         border_style: None,
@@ -132,9 +132,9 @@ pub fn components() -> HashMap<String, PaneOrSplitFile> {
                             content: vec![PropertyFile {
                                 kind: PropertyKindFileOrText::Property(PropertyKindFile::Status(
                                     StatusPropertyFile::StateV2 {
-                                        playing_label: "⏸ ".to_string(),
-                                        paused_label: "▶ ".to_string(),
-                                        stopped_label: "▶ ".to_string(),
+                                        playing_label: " [⏸]".to_string(),
+                                        paused_label: " [▶]".to_string(),
+                                        stopped_label: " [▶]".to_string(),
                                         playing_style: Some(StyleFile {
                                             fg: Some("yellow".to_string()),
                                             bg: None,
@@ -158,7 +158,7 @@ pub fn components() -> HashMap<String, PaneOrSplitFile> {
                         }),
                     },
                     SubPaneFile {
-                        size: "3".to_string(),
+                        size: "5".to_string(),
                         background_color: None,
                         borders: BordersFile::NONE,
                         border_style: None,
@@ -171,11 +171,11 @@ pub fn components() -> HashMap<String, PaneOrSplitFile> {
                             align: Alignment::Left,
                             scroll_speed: 0,
                             content: vec![PropertyFile {
-                                kind: PropertyKindFileOrText::Text("⏭ ".to_string()),
+                                kind: PropertyKindFileOrText::Text(" [⏭]".to_string()),
                                 style: Some(StyleFile {
                                     fg: Some("white".to_string()),
                                     bg: None,
-                                    modifiers: None,
+                                    modifiers: Some(Modifiers::Bold),
                                 }),
                                 default: None,
                             }],
@@ -194,32 +194,39 @@ pub fn components() -> HashMap<String, PaneOrSplitFile> {
                         pane: PaneOrSplitFile::Pane(PaneTypeFile::Property {
                             align: Alignment::Left,
                             scroll_speed: 0,
-                            content: vec![PropertyFile {
-                                kind: PropertyKindFileOrText::Property(PropertyKindFile::Status(
-                                    StatusPropertyFile::StateV2 {
-                                        playing_label: default_playing_label(),
-                                        paused_label: default_paused_label(),
-                                        stopped_label: default_stopped_label(),
-                                        playing_style: Some(StyleFile {
-                                            fg: Some("yellow".to_string()),
-                                            bg: None,
-                                            modifiers: Some(Modifiers::Bold),
+                            content: vec![
+                                PropertyFile {
+                                    kind: PropertyKindFileOrText::Text(" ".to_string()),
+                                    style: None,
+                                    default: None,
+                                },
+                                PropertyFile {
+                                    kind: PropertyKindFileOrText::Property(
+                                        PropertyKindFile::Status(StatusPropertyFile::StateV2 {
+                                            playing_label: default_playing_label(),
+                                            paused_label: default_paused_label(),
+                                            stopped_label: default_stopped_label(),
+                                            playing_style: Some(StyleFile {
+                                                fg: Some("green".to_string()),
+                                                bg: None,
+                                                modifiers: Some(Modifiers::Bold),
+                                            }),
+                                            paused_style: Some(StyleFile {
+                                                fg: Some("yellow".to_string()),
+                                                bg: None,
+                                                modifiers: None,
+                                            }),
+                                            stopped_style: Some(StyleFile {
+                                                fg: Some("dark_gray".to_string()),
+                                                bg: None,
+                                                modifiers: None,
+                                            }),
                                         }),
-                                        paused_style: Some(StyleFile {
-                                            fg: Some("yellow".to_string()),
-                                            bg: None,
-                                            modifiers: None,
-                                        }),
-                                        stopped_style: Some(StyleFile {
-                                            fg: Some("dark_gray".to_string()),
-                                            bg: None,
-                                            modifiers: None,
-                                        }),
-                                    },
-                                )),
-                                style: None,
-                                default: None,
-                            }],
+                                    ),
+                                    style: None,
+                                    default: None,
+                                },
+                            ],
                         }),
                     },
                 ],
@@ -232,22 +239,39 @@ pub fn components() -> HashMap<String, PaneOrSplitFile> {
                 scroll_speed: 0,
                 content: vec![
                     PropertyFile {
-                        kind: PropertyKindFileOrText::Property(PropertyKindFile::Status(
-                            StatusPropertyFile::Elapsed,
-                        )),
+                        kind: PropertyKindFileOrText::Text(" ".to_string()),
                         style: None,
                         default: None,
                     },
                     PropertyFile {
+                        kind: PropertyKindFileOrText::Property(PropertyKindFile::Status(
+                            StatusPropertyFile::Elapsed,
+                        )),
+                        style: Some(StyleFile {
+                            fg: Some("gray".to_string()),
+                            bg: None,
+                            modifiers: None,
+                        }),
+                        default: None,
+                    },
+                    PropertyFile {
                         kind: PropertyKindFileOrText::Text(" / ".to_string()),
-                        style: None,
+                        style: Some(StyleFile {
+                            fg: Some("dark_gray".to_string()),
+                            bg: None,
+                            modifiers: None,
+                        }),
                         default: None,
                     },
                     PropertyFile {
                         kind: PropertyKindFileOrText::Property(PropertyKindFile::Status(
                             StatusPropertyFile::Duration,
                         )),
-                        style: None,
+                        style: Some(StyleFile {
+                            fg: Some("gray".to_string()),
+                            bg: None,
+                            modifiers: None,
+                        }),
                         default: None,
                     },
                     PropertyFile {
@@ -314,7 +338,11 @@ pub fn components() -> HashMap<String, PaneOrSplitFile> {
                                 symbol: Some("\u{2665} ".to_string()),
                             },
                         )),
-                        style: None,
+                        style: Some(StyleFile {
+                            fg: Some("red".to_string()),
+                            bg: None,
+                            modifiers: Some(Modifiers::Bold),
+                        }),
                         default: None,
                     },
                     PropertyFile {
@@ -322,14 +350,14 @@ pub fn components() -> HashMap<String, PaneOrSplitFile> {
                             SongPropertyFile::Artist,
                         )),
                         style: Some(StyleFile {
-                            fg: Some("yellow".to_string()),
+                            fg: Some("cyan".to_string()),
                             bg: None,
                             modifiers: Some(Modifiers::Bold),
                         }),
                         default: Some(Box::new(PropertyFile {
                             kind: PropertyKindFileOrText::Text(String::new()),
                             style: Some(StyleFile {
-                                fg: Some("yellow".to_string()),
+                                fg: Some("cyan".to_string()),
                                 bg: None,
                                 modifiers: Some(Modifiers::Bold),
                             }),
@@ -337,18 +365,30 @@ pub fn components() -> HashMap<String, PaneOrSplitFile> {
                         })),
                     },
                     PropertyFile {
-                        kind: PropertyKindFileOrText::Text(" - ".to_string()),
-                        style: None,
+                        kind: PropertyKindFileOrText::Text(" · ".to_string()),
+                        style: Some(StyleFile {
+                            fg: Some("dark_gray".to_string()),
+                            bg: None,
+                            modifiers: None,
+                        }),
                         default: None,
                     },
                     PropertyFile {
                         kind: PropertyKindFileOrText::Property(PropertyKindFile::Song(
                             SongPropertyFile::Album,
                         )),
-                        style: None,
+                        style: Some(StyleFile {
+                            fg: Some("gray".to_string()),
+                            bg: None,
+                            modifiers: None,
+                        }),
                         default: Some(Box::new(PropertyFile {
                             kind: PropertyKindFileOrText::Text(String::new()),
-                            style: None,
+                            style: Some(StyleFile {
+                                fg: Some("gray".to_string()),
+                                bg: None,
+                                modifiers: None,
+                            }),
                             default: None,
                         })),
                     },
@@ -395,19 +435,31 @@ pub fn components() -> HashMap<String, PaneOrSplitFile> {
                             kind: VolumeTypeFile::Slider(VolumeSliderConfigFile {
                                 symbols: crate::config::theme::volume_slider::Symbols {
                                     start: None,
-                                    filled: "─".to_string(),
-                                    thumb: "●".to_string(),
-                                    track: "─".to_string(),
+                                    filled: "━".to_string(),
+                                    thumb: "╸".to_string(),
+                                    track: "━".to_string(),
                                     end: None,
                                 },
-                                track_style: None,
-                                filled_style: None,
-                                thumb_style: None,
+                                track_style: Some(StyleFile {
+                                    fg: Some("dark_gray".to_string()),
+                                    bg: None,
+                                    modifiers: None,
+                                }),
+                                filled_style: Some(StyleFile {
+                                    fg: Some("cyan".to_string()),
+                                    bg: None,
+                                    modifiers: None,
+                                }),
+                                thumb_style: Some(StyleFile {
+                                    fg: Some("cyan".to_string()),
+                                    bg: None,
+                                    modifiers: Some(Modifiers::Bold),
+                                }),
                             }),
                         }),
                     },
                     SubPaneFile {
-                        size: "3".to_string(),
+                        size: "4".to_string(),
                         background_color: None,
                         borders: BordersFile::NONE,
                         border_style: None,
@@ -424,7 +476,7 @@ pub fn components() -> HashMap<String, PaneOrSplitFile> {
                                     StatusPropertyFile::Volume,
                                 )),
                                 style: Some(StyleFile {
-                                    fg: Some("blue".to_string()),
+                                    fg: Some("gray".to_string()),
                                     bg: None,
                                     modifiers: None,
                                 }),
@@ -448,7 +500,7 @@ pub fn components() -> HashMap<String, PaneOrSplitFile> {
                             content: vec![PropertyFile {
                                 kind: PropertyKindFileOrText::Text("%".to_string()),
                                 style: Some(StyleFile {
-                                    fg: Some("blue".to_string()),
+                                    fg: Some("gray".to_string()),
                                     bg: None,
                                     modifiers: None,
                                 }),
@@ -541,7 +593,7 @@ pub fn components() -> HashMap<String, PaneOrSplitFile> {
                                     StatusPropertyFile::InputBuffer(),
                                 )),
                                 style: Some(StyleFile {
-                                    fg: Some("blue".to_string()),
+                                    fg: Some("cyan".to_string()),
                                     bg: None,
                                     modifiers: None,
                                 }),
@@ -550,7 +602,7 @@ pub fn components() -> HashMap<String, PaneOrSplitFile> {
                         }),
                     },
                     SubPaneFile {
-                        size: "4".to_string(),
+                        size: "8".to_string(),
                         background_color: None,
                         borders: BordersFile::NONE,
                         border_style: None,
@@ -565,23 +617,23 @@ pub fn components() -> HashMap<String, PaneOrSplitFile> {
                             content: vec![PropertyFile {
                                 kind: PropertyKindFileOrText::Property(PropertyKindFile::Status(
                                     StatusPropertyFile::RepeatV2 {
-                                        on_label: "↻".to_string(),
-                                        off_label: "↻".to_string(),
-                                        one_label: "↻1".to_string(),
+                                        on_label: "[↻ All]".to_string(),
+                                        off_label: "[↻ Off]".to_string(),
+                                        one_label: "[↻ One]".to_string(),
                                         on_style: Some(StyleFile {
-                                            fg: Some("yellow".to_string()),
-                                            bg: None,
+                                            fg: Some("black".to_string()),
+                                            bg: Some("cyan".to_string()),
                                             modifiers: Some(Modifiers::Bold),
                                         }),
                                         one_style: Some(StyleFile {
-                                            fg: Some("yellow".to_string()),
-                                            bg: None,
+                                            fg: Some("black".to_string()),
+                                            bg: Some("cyan".to_string()),
                                             modifiers: Some(Modifiers::Bold),
                                         }),
                                         off_style: Some(StyleFile {
                                             fg: Some("dark_gray".to_string()),
                                             bg: None,
-                                            modifiers: Some(Modifiers::Dim),
+                                            modifiers: None,
                                         }),
                                     },
                                 )),
@@ -591,7 +643,19 @@ pub fn components() -> HashMap<String, PaneOrSplitFile> {
                         }),
                     },
                     SubPaneFile {
-                        size: "3".to_string(),
+                        size: "1".to_string(),
+                        background_color: None,
+                        borders: BordersFile::NONE,
+                        border_style: None,
+                        border_active_style: None,
+                        border_title: Vec::new(),
+                        border_title_position: BorderTitlePosition::Top,
+                        border_title_alignment: Alignment::Left,
+                        border_symbols: BorderSymbolsFile::default(),
+                        pane: PaneOrSplitFile::Pane(PaneTypeFile::Empty()),
+                    },
+                    SubPaneFile {
+                        size: "10".to_string(),
                         background_color: None,
                         borders: BordersFile::NONE,
                         border_style: None,
@@ -607,17 +671,17 @@ pub fn components() -> HashMap<String, PaneOrSplitFile> {
                                 PropertyFile {
                                     kind: PropertyKindFileOrText::Property(
                                         PropertyKindFile::Status(StatusPropertyFile::RandomV2 {
-                                            on_label: "⇄".to_string(),
-                                            off_label: "⇄".to_string(),
+                                            on_label: "[⇄ Shuf]".to_string(),
+                                            off_label: "[⇄ Shuf]".to_string(),
                                             on_style: Some(StyleFile {
-                                                fg: Some("yellow".to_string()),
-                                                bg: None,
+                                                fg: Some("black".to_string()),
+                                                bg: Some("cyan".to_string()),
                                                 modifiers: Some(Modifiers::Bold),
                                             }),
                                             off_style: Some(StyleFile {
                                                 fg: Some("dark_gray".to_string()),
                                                 bg: None,
-                                                modifiers: Some(Modifiers::Dim),
+                                                modifiers: None,
                                             }),
                                         }),
                                     ),
@@ -730,6 +794,486 @@ pub fn components() -> HashMap<String, PaneOrSplitFile> {
                         border_title_alignment: Alignment::Left,
                         border_symbols: BorderSymbolsFile::default(),
                         pane: PaneOrSplitFile::Component("states".to_string()),
+                    },
+                ],
+            },
+        ),
+        (
+            "key_hints".to_string(),
+            PaneOrSplitFile::Pane(PaneTypeFile::Property {
+                align: Alignment::Left,
+                scroll_speed: 0,
+                content: vec![PropertyFile {
+                    kind: PropertyKindFileOrText::Property(PropertyKindFile::Status(
+                        StatusPropertyFile::KeyHints(),
+                    )),
+                    style: Some(StyleFile {
+                        fg: Some("dark_gray".to_string()),
+                        bg: None,
+                        modifiers: None,
+                    }),
+                    default: None,
+                }],
+            }),
+        ),
+        (
+            "now_playing".to_string(),
+            PaneOrSplitFile::Split {
+                direction: DirectionFile::Vertical,
+                borders: BordersFile::NONE,
+                panes: vec![
+                    SubPaneFile {
+                        size: "1".to_string(),
+                        background_color: None,
+                        borders: BordersFile::NONE,
+                        border_style: None,
+                        border_active_style: None,
+                        border_title: Vec::new(),
+                        border_title_position: BorderTitlePosition::Top,
+                        border_title_alignment: Alignment::Left,
+                        border_symbols: BorderSymbolsFile::default(),
+                        pane: PaneOrSplitFile::Split {
+                            direction: DirectionFile::Horizontal,
+                            borders: BordersFile::NONE,
+                            panes: vec![
+                                SubPaneFile {
+                                    size: "100%".to_string(),
+                                    background_color: None,
+                                    borders: BordersFile::NONE,
+                                    border_style: None,
+                                    border_active_style: None,
+                                    border_title: Vec::new(),
+                                    border_title_position: BorderTitlePosition::Top,
+                                    border_title_alignment: Alignment::Left,
+                                    border_symbols: BorderSymbolsFile::default(),
+                                    pane: PaneOrSplitFile::Pane(PaneTypeFile::Property {
+                                        align: Alignment::Left,
+                                        scroll_speed: 0,
+                                        content: vec![
+                                            PropertyFile {
+                                                kind: PropertyKindFileOrText::Text(" ".to_string()),
+                                                style: None,
+                                                default: None,
+                                            },
+                                            PropertyFile {
+                                                kind: PropertyKindFileOrText::Property(
+                                                    PropertyKindFile::Song(
+                                                        SongPropertyFile::Favorite {
+                                                            symbol: Some("\u{2665} ".to_string()),
+                                                        },
+                                                    ),
+                                                ),
+                                                style: Some(StyleFile {
+                                                    fg: Some("red".to_string()),
+                                                    bg: None,
+                                                    modifiers: Some(Modifiers::Bold),
+                                                }),
+                                                default: None,
+                                            },
+                                            PropertyFile {
+                                                kind: PropertyKindFileOrText::Property(
+                                                    PropertyKindFile::Song(SongPropertyFile::Title),
+                                                ),
+                                                style: Some(StyleFile {
+                                                    fg: None,
+                                                    bg: None,
+                                                    modifiers: Some(Modifiers::Bold),
+                                                }),
+                                                default: Some(Box::new(PropertyFile {
+                                                    kind: PropertyKindFileOrText::Text(
+                                                        "No Song".to_string(),
+                                                    ),
+                                                    style: Some(StyleFile {
+                                                        fg: Some("dark_gray".to_string()),
+                                                        bg: None,
+                                                        modifiers: None,
+                                                    }),
+                                                    default: None,
+                                                })),
+                                            },
+                                            PropertyFile {
+                                                kind: PropertyKindFileOrText::Group(vec![
+                                                    PropertyFile {
+                                                        kind: PropertyKindFileOrText::Text(
+                                                            " — ".to_string(),
+                                                        ),
+                                                        style: Some(StyleFile {
+                                                            fg: Some("dark_gray".to_string()),
+                                                            bg: None,
+                                                            modifiers: None,
+                                                        }),
+                                                        default: None,
+                                                    },
+                                                    PropertyFile {
+                                                        kind: PropertyKindFileOrText::Property(
+                                                            PropertyKindFile::Song(
+                                                                SongPropertyFile::Artist,
+                                                            ),
+                                                        ),
+                                                        style: Some(StyleFile {
+                                                            fg: Some("cyan".to_string()),
+                                                            bg: None,
+                                                            modifiers: None,
+                                                        }),
+                                                        default: None,
+                                                    },
+                                                ]),
+                                                style: None,
+                                                default: None,
+                                            },
+                                            PropertyFile {
+                                                kind: PropertyKindFileOrText::Group(vec![
+                                                    PropertyFile {
+                                                        kind: PropertyKindFileOrText::Text(
+                                                            " · ".to_string(),
+                                                        ),
+                                                        style: Some(StyleFile {
+                                                            fg: Some("dark_gray".to_string()),
+                                                            bg: None,
+                                                            modifiers: None,
+                                                        }),
+                                                        default: None,
+                                                    },
+                                                    PropertyFile {
+                                                        kind: PropertyKindFileOrText::Property(
+                                                            PropertyKindFile::Song(
+                                                                SongPropertyFile::Album,
+                                                            ),
+                                                        ),
+                                                        style: Some(StyleFile {
+                                                            fg: Some("gray".to_string()),
+                                                            bg: None,
+                                                            modifiers: None,
+                                                        }),
+                                                        default: None,
+                                                    },
+                                                ]),
+                                                style: None,
+                                                default: None,
+                                            },
+                                        ],
+                                    }),
+                                },
+                                SubPaneFile {
+                                    size: "4".to_string(),
+                                    background_color: None,
+                                    borders: BordersFile::NONE,
+                                    border_style: None,
+                                    border_active_style: None,
+                                    border_title: Vec::new(),
+                                    border_title_position: BorderTitlePosition::Top,
+                                    border_title_alignment: Alignment::Left,
+                                    border_symbols: BorderSymbolsFile::default(),
+                                    pane: PaneOrSplitFile::Pane(PaneTypeFile::Property {
+                                        align: Alignment::Center,
+                                        scroll_speed: 0,
+                                        content: vec![PropertyFile {
+                                            kind: PropertyKindFileOrText::Text("[⏮]".to_string()),
+                                            style: Some(StyleFile {
+                                                fg: None,
+                                                bg: None,
+                                                modifiers: Some(Modifiers::Bold),
+                                            }),
+                                            default: None,
+                                        }],
+                                    }),
+                                },
+                                SubPaneFile {
+                                    size: "4".to_string(),
+                                    background_color: None,
+                                    borders: BordersFile::NONE,
+                                    border_style: None,
+                                    border_active_style: None,
+                                    border_title: Vec::new(),
+                                    border_title_position: BorderTitlePosition::Top,
+                                    border_title_alignment: Alignment::Left,
+                                    border_symbols: BorderSymbolsFile::default(),
+                                    pane: PaneOrSplitFile::Pane(PaneTypeFile::Property {
+                                        align: Alignment::Center,
+                                        scroll_speed: 0,
+                                        content: vec![PropertyFile {
+                                            kind: PropertyKindFileOrText::Property(
+                                                PropertyKindFile::Status(
+                                                    StatusPropertyFile::StateV2 {
+                                                        playing_label: "[⏸]".to_string(),
+                                                        paused_label: "[▶]".to_string(),
+                                                        stopped_label: "[▶]".to_string(),
+                                                        playing_style: Some(StyleFile {
+                                                            fg: Some("cyan".to_string()),
+                                                            bg: None,
+                                                            modifiers: Some(Modifiers::Bold),
+                                                        }),
+                                                        paused_style: Some(StyleFile {
+                                                            fg: Some("yellow".to_string()),
+                                                            bg: None,
+                                                            modifiers: Some(Modifiers::Bold),
+                                                        }),
+                                                        stopped_style: Some(StyleFile {
+                                                            fg: Some("dark_gray".to_string()),
+                                                            bg: None,
+                                                            modifiers: None,
+                                                        }),
+                                                    },
+                                                ),
+                                            ),
+                                            style: None,
+                                            default: None,
+                                        }],
+                                    }),
+                                },
+                                SubPaneFile {
+                                    size: "4".to_string(),
+                                    background_color: None,
+                                    borders: BordersFile::NONE,
+                                    border_style: None,
+                                    border_active_style: None,
+                                    border_title: Vec::new(),
+                                    border_title_position: BorderTitlePosition::Top,
+                                    border_title_alignment: Alignment::Left,
+                                    border_symbols: BorderSymbolsFile::default(),
+                                    pane: PaneOrSplitFile::Pane(PaneTypeFile::Property {
+                                        align: Alignment::Center,
+                                        scroll_speed: 0,
+                                        content: vec![PropertyFile {
+                                            kind: PropertyKindFileOrText::Text("[⏭]".to_string()),
+                                            style: Some(StyleFile {
+                                                fg: None,
+                                                bg: None,
+                                                modifiers: Some(Modifiers::Bold),
+                                            }),
+                                            default: None,
+                                        }],
+                                    }),
+                                },
+                                SubPaneFile {
+                                    size: "1".to_string(),
+                                    background_color: None,
+                                    borders: BordersFile::NONE,
+                                    border_style: None,
+                                    border_active_style: None,
+                                    border_title: Vec::new(),
+                                    border_title_position: BorderTitlePosition::Top,
+                                    border_title_alignment: Alignment::Left,
+                                    border_symbols: BorderSymbolsFile::default(),
+                                    pane: PaneOrSplitFile::Pane(PaneTypeFile::Empty()),
+                                },
+                                SubPaneFile {
+                                    size: "7".to_string(),
+                                    background_color: None,
+                                    borders: BordersFile::NONE,
+                                    border_style: None,
+                                    border_active_style: None,
+                                    border_title: Vec::new(),
+                                    border_title_position: BorderTitlePosition::Top,
+                                    border_title_alignment: Alignment::Left,
+                                    border_symbols: BorderSymbolsFile::default(),
+                                    pane: PaneOrSplitFile::Pane(PaneTypeFile::Property {
+                                        align: Alignment::Center,
+                                        scroll_speed: 0,
+                                        content: vec![PropertyFile {
+                                            kind: PropertyKindFileOrText::Property(
+                                                PropertyKindFile::Status(
+                                                    StatusPropertyFile::RepeatV2 {
+                                                        on_label: "[↻ All]".to_string(),
+                                                        off_label: "[↻ Off]".to_string(),
+                                                        one_label: "[↻ One]".to_string(),
+                                                        on_style: Some(StyleFile {
+                                                            fg: Some("black".to_string()),
+                                                            bg: Some("cyan".to_string()),
+                                                            modifiers: Some(Modifiers::Bold),
+                                                        }),
+                                                        one_style: Some(StyleFile {
+                                                            fg: Some("black".to_string()),
+                                                            bg: Some("cyan".to_string()),
+                                                            modifiers: Some(Modifiers::Bold),
+                                                        }),
+                                                        off_style: Some(StyleFile {
+                                                            fg: Some("dark_gray".to_string()),
+                                                            bg: None,
+                                                            modifiers: None,
+                                                        }),
+                                                    },
+                                                ),
+                                            ),
+                                            style: None,
+                                            default: None,
+                                        }],
+                                    }),
+                                },
+                                SubPaneFile {
+                                    size: "1".to_string(),
+                                    background_color: None,
+                                    borders: BordersFile::NONE,
+                                    border_style: None,
+                                    border_active_style: None,
+                                    border_title: Vec::new(),
+                                    border_title_position: BorderTitlePosition::Top,
+                                    border_title_alignment: Alignment::Left,
+                                    border_symbols: BorderSymbolsFile::default(),
+                                    pane: PaneOrSplitFile::Pane(PaneTypeFile::Empty()),
+                                },
+                                SubPaneFile {
+                                    size: "8".to_string(),
+                                    background_color: None,
+                                    borders: BordersFile::NONE,
+                                    border_style: None,
+                                    border_active_style: None,
+                                    border_title: Vec::new(),
+                                    border_title_position: BorderTitlePosition::Top,
+                                    border_title_alignment: Alignment::Left,
+                                    border_symbols: BorderSymbolsFile::default(),
+                                    pane: PaneOrSplitFile::Pane(PaneTypeFile::Property {
+                                        align: Alignment::Center,
+                                        scroll_speed: 0,
+                                        content: vec![PropertyFile {
+                                            kind: PropertyKindFileOrText::Property(
+                                                PropertyKindFile::Status(
+                                                    StatusPropertyFile::RandomV2 {
+                                                        on_label: "[⇄ Shuf]".to_string(),
+                                                        off_label: "[⇄ Shuf]".to_string(),
+                                                        on_style: Some(StyleFile {
+                                                            fg: Some("black".to_string()),
+                                                            bg: Some("cyan".to_string()),
+                                                            modifiers: Some(Modifiers::Bold),
+                                                        }),
+                                                        off_style: Some(StyleFile {
+                                                            fg: Some("dark_gray".to_string()),
+                                                            bg: None,
+                                                            modifiers: None,
+                                                        }),
+                                                    },
+                                                ),
+                                            ),
+                                            style: None,
+                                            default: None,
+                                        }],
+                                    }),
+                                },
+                                SubPaneFile {
+                                    size: "1".to_string(),
+                                    background_color: None,
+                                    borders: BordersFile::NONE,
+                                    border_style: None,
+                                    border_active_style: None,
+                                    border_title: Vec::new(),
+                                    border_title_position: BorderTitlePosition::Top,
+                                    border_title_alignment: Alignment::Left,
+                                    border_symbols: BorderSymbolsFile::default(),
+                                    pane: PaneOrSplitFile::Pane(PaneTypeFile::Empty()),
+                                },
+                                SubPaneFile {
+                                    size: "14".to_string(),
+                                    background_color: None,
+                                    borders: BordersFile::NONE,
+                                    border_style: None,
+                                    border_active_style: None,
+                                    border_title: Vec::new(),
+                                    border_title_position: BorderTitlePosition::Top,
+                                    border_title_alignment: Alignment::Left,
+                                    border_symbols: BorderSymbolsFile::default(),
+                                    pane: PaneOrSplitFile::Component("volume".to_string()),
+                                },
+                            ],
+                        },
+                    },
+                    SubPaneFile {
+                        size: "1".to_string(),
+                        background_color: None,
+                        borders: BordersFile::NONE,
+                        border_style: None,
+                        border_active_style: None,
+                        border_title: Vec::new(),
+                        border_title_position: BorderTitlePosition::Top,
+                        border_title_alignment: Alignment::Left,
+                        border_symbols: BorderSymbolsFile::default(),
+                        pane: PaneOrSplitFile::Split {
+                            direction: DirectionFile::Horizontal,
+                            borders: BordersFile::NONE,
+                            panes: vec![
+                                SubPaneFile {
+                                    size: "7".to_string(),
+                                    background_color: None,
+                                    borders: BordersFile::NONE,
+                                    border_style: None,
+                                    border_active_style: None,
+                                    border_title: Vec::new(),
+                                    border_title_position: BorderTitlePosition::Top,
+                                    border_title_alignment: Alignment::Left,
+                                    border_symbols: BorderSymbolsFile::default(),
+                                    pane: PaneOrSplitFile::Pane(PaneTypeFile::Property {
+                                        align: Alignment::Right,
+                                        scroll_speed: 0,
+                                        content: vec![
+                                            PropertyFile {
+                                                kind: PropertyKindFileOrText::Property(
+                                                    PropertyKindFile::Status(
+                                                        StatusPropertyFile::Elapsed,
+                                                    ),
+                                                ),
+                                                style: Some(StyleFile {
+                                                    fg: Some("gray".to_string()),
+                                                    bg: None,
+                                                    modifiers: None,
+                                                }),
+                                                default: None,
+                                            },
+                                            PropertyFile {
+                                                kind: PropertyKindFileOrText::Text(" ".to_string()),
+                                                style: None,
+                                                default: None,
+                                            },
+                                        ],
+                                    }),
+                                },
+                                SubPaneFile {
+                                    size: "100%".to_string(),
+                                    background_color: None,
+                                    borders: BordersFile::NONE,
+                                    border_style: None,
+                                    border_active_style: None,
+                                    border_title: Vec::new(),
+                                    border_title_position: BorderTitlePosition::Top,
+                                    border_title_alignment: Alignment::Left,
+                                    border_symbols: BorderSymbolsFile::default(),
+                                    pane: PaneOrSplitFile::Component("progress_bar".to_string()),
+                                },
+                                SubPaneFile {
+                                    size: "7".to_string(),
+                                    background_color: None,
+                                    borders: BordersFile::NONE,
+                                    border_style: None,
+                                    border_active_style: None,
+                                    border_title: Vec::new(),
+                                    border_title_position: BorderTitlePosition::Top,
+                                    border_title_alignment: Alignment::Left,
+                                    border_symbols: BorderSymbolsFile::default(),
+                                    pane: PaneOrSplitFile::Pane(PaneTypeFile::Property {
+                                        align: Alignment::Left,
+                                        scroll_speed: 0,
+                                        content: vec![
+                                            PropertyFile {
+                                                kind: PropertyKindFileOrText::Text(" ".to_string()),
+                                                style: None,
+                                                default: None,
+                                            },
+                                            PropertyFile {
+                                                kind: PropertyKindFileOrText::Property(
+                                                    PropertyKindFile::Status(
+                                                        StatusPropertyFile::Duration,
+                                                    ),
+                                                ),
+                                                style: Some(StyleFile {
+                                                    fg: Some("gray".to_string()),
+                                                    bg: None,
+                                                    modifiers: None,
+                                                }),
+                                                default: None,
+                                            },
+                                        ],
+                                    }),
+                                },
+                            ],
+                        },
                     },
                 ],
             },

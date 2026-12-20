@@ -46,6 +46,8 @@ pub struct HomePane {
     stack: DirStack<DirOrSong, ListState>,
     browser: Browser<DirOrSong>,
     initialized: bool,
+    refresh_liked: bool,
+    refresh_recent: bool,
 }
 
 impl HomePane {
@@ -54,6 +56,61 @@ impl HomePane {
             stack: DirStack::default(),
             browser: Browser::new(),
             initialized: false,
+            refresh_liked: false,
+            refresh_recent: false,
+        }
+    }
+
+    fn fetch_section(&self, section: &str, ctx: &Ctx) {
+        let dir_path = crate::ui::dirstack::Path::from(section);
+        match section {
+            "liked" => {
+                ctx.query()
+                    .id(FETCH_SONGS)
+                    .replace_id(FETCH_SONGS)
+                    .target(PaneType::Home)
+                    .lane(crate::backend::Lane::Catalog)
+                    .query(move |client| {
+                        Ok(QueryResult::SongsList {
+                            data: client.liked_songs()?,
+                            path: Some(dir_path),
+                        })
+                    });
+            }
+            "recent" => {
+                ctx.query()
+                    .id(FETCH_SONGS)
+                    .replace_id(FETCH_SONGS)
+                    .target(PaneType::Home)
+                    .lane(crate::backend::Lane::Catalog)
+                    .query(move |client| {
+                        Ok(QueryResult::SongsList {
+                            data: client.recently_played(RECENTLY_PLAYED_LIMIT)?,
+                            path: Some(dir_path),
+                        })
+                    });
+            }
+            _ => {}
+        }
+    }
+
+    fn invalidate_section(&mut self, section: &str, is_visible: bool, ctx: &Ctx) {
+        if !self.initialized {
+            return;
+        }
+        let in_section = self.stack.path().as_slice().first().map(String::as_str) == Some(section);
+        let hovering_section = self
+            .stack
+            .next_path()
+            .is_some_and(|p| p.as_slice() == [section]);
+        if is_visible && (in_section || hovering_section) {
+            self.fetch_section(section, ctx);
+        } else if !in_section {
+            self.stack.remove(&crate::ui::dirstack::Path::from(section));
+        } else if section == "liked" {
+            self.refresh_liked = true;
+        } else if section == "recent" {
+            self.refresh_recent = true;
         }
     }
 
@@ -144,9 +201,18 @@ impl Pane for HomePane {
     }
 
     fn before_show(&mut self, ctx: &Ctx) -> Result<()> {
-        if !self.initialized {
+        if self.initialized {
+            if std::mem::take(&mut self.refresh_liked) {
+                self.fetch_section("liked", ctx);
+            }
+            if std::mem::take(&mut self.refresh_recent) {
+                self.fetch_section("recent", ctx);
+            }
+        } else {
             self.stack = Self::root_stack();
             self.initialized = true;
+            self.refresh_liked = false;
+            self.refresh_recent = false;
             if let Some(sel) = self.stack.current().selected() {
                 self.fetch_data(sel, ctx)?;
             }
@@ -154,12 +220,24 @@ impl Pane for HomePane {
         Ok(())
     }
 
-    fn on_event(&mut self, event: &mut UiEvent, _is_visible: bool, ctx: &Ctx) -> Result<()> {
-        if matches!(event, UiEvent::Database | UiEvent::Reconnected) {
-            self.stack = Self::root_stack();
-            if let Some(sel) = self.stack.current().selected() {
-                self.fetch_data(sel, ctx)?;
+    fn on_event(&mut self, event: &mut UiEvent, is_visible: bool, ctx: &Ctx) -> Result<()> {
+        match event {
+            UiEvent::Database | UiEvent::Reconnected => {
+                self.stack = Self::root_stack();
+                self.initialized = true;
+                self.refresh_liked = false;
+                self.refresh_recent = false;
+                if let Some(sel) = self.stack.current().selected() {
+                    self.fetch_data(sel, ctx)?;
+                }
             }
+            UiEvent::FavoritesChanged => {
+                self.invalidate_section("liked", is_visible, ctx);
+            }
+            UiEvent::SongChanged => {
+                self.invalidate_section("recent", is_visible, ctx);
+            }
+            _ => {}
         }
         Ok(())
     }
@@ -422,6 +500,63 @@ impl BrowserPane<DirOrSong> for HomePane {
                 }
             }
         }
+    }
+
+    fn enqueue<'a>(
+        &self,
+        items: impl Iterator<Item = &'a DirOrSong>,
+    ) -> (Vec<Enqueue>, Option<usize>) {
+        let hovered = self
+            .stack()
+            .current()
+            .selected()
+            .filter(|h| h.is_file())
+            .map(|h| h.as_path().to_owned());
+        let mut hovered_idx = None;
+        let mut result = Vec::new();
+
+        for item in items {
+            match item {
+                DirOrSong::Song(song) => {
+                    let uri = song.file.clone();
+                    if hovered.as_deref() == Some(uri.as_str()) {
+                        hovered_idx = Some(result.len());
+                    }
+                    result.push(Enqueue::Song { uri });
+                }
+                DirOrSong::Dir { metadata, .. } => {
+                    if let Some(id) = metadata.get("playlist_id") {
+                        result.push(Enqueue::Playlist { id: id.clone() });
+                    } else if let Some(id) = metadata.get("album_id") {
+                        result.push(Enqueue::Album { id: id.clone() });
+                    } else if let Some(id) = metadata.get("catalog_artist_id") {
+                        result.push(Enqueue::Artist { id: id.clone() });
+                    } else {
+                        let cached = self.cached_songs(item);
+                        if cached.is_empty() {
+                            let child_path = self.stack().path().join(item.as_path());
+                            if let Some(dir) = self.stack().get(&child_path) {
+                                for child in &dir.items {
+                                    if let DirOrSong::Dir { metadata, .. } = child {
+                                        if let Some(id) = metadata.get("playlist_id") {
+                                            result.push(Enqueue::Playlist { id: id.clone() });
+                                        } else if let Some(id) = metadata.get("album_id") {
+                                            result.push(Enqueue::Album { id: id.clone() });
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            result.extend(cached.into_iter().map(|s| Enqueue::Song {
+                                uri: s.file.clone(),
+                            }));
+                        }
+                    }
+                }
+            }
+        }
+
+        (result, hovered_idx)
     }
 
     fn resolve_enqueue(&self, items: Vec<Enqueue>, _ctx: &Ctx) -> Result<Vec<Enqueue>> {

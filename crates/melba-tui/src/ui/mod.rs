@@ -37,7 +37,7 @@ use crate::{
         theme::level_styles::LevelStyles,
     },
     ctx::Ctx,
-    model::{BackendEvent, State, ValueChange},
+    model::{BackendEvent, Bound as _, State, ValueChange},
     shared::{events::Level, id::Id, keys::ActionEvent, mouse_event::MouseEvent},
     ui::{
         input::InputResultEvent,
@@ -95,6 +95,8 @@ pub enum UiEvent {
     ModalClosed,
     Exit,
     SongChanged,
+    ArtworkChanged,
+    FavoritesChanged,
     Reconnected,
     TabChanged(TabName),
     ConfigChanged,
@@ -277,14 +279,17 @@ impl<'ui> Ui<'ui> {
                 HeaderClickAction::PrevTrack if ctx.status.state != State::Stop => {
                     let rewind_to_start = ctx.config.rewind_to_start_sec;
                     let elapsed_sec = ctx.effective_elapsed().as_secs();
+                    let rewinding = rewind_to_start.is_some_and(|v| elapsed_sec >= v);
+                    if rewinding {
+                        ctx.seek_optimistic(Duration::ZERO);
+                    } else {
+                        ctx.clear_pending_seek();
+                    }
                     ctx.command(move |_, client| {
-                        match rewind_to_start {
-                            Some(value) if elapsed_sec >= value => {
-                                client.seek_current(ValueChange::Set(0))?;
-                            }
-                            _ => {
-                                client.prev()?;
-                            }
+                        if rewinding {
+                            client.seek_current(ValueChange::Set(0))?;
+                        } else {
+                            client.prev()?;
                         }
                         Ok(())
                     });
@@ -296,6 +301,7 @@ impl<'ui> Ui<'ui> {
                     });
                 }
                 HeaderClickAction::NextTrack if ctx.status.state != State::Stop => {
+                    ctx.clear_pending_seek();
                     ctx.command(move |_, client| {
                         client.next()?;
                         Ok(())
@@ -352,6 +358,7 @@ impl<'ui> Ui<'ui> {
         if let Some(action) = key.claim_global() {
             match action {
                 GlobalAction::NextTrack if ctx.status.state != State::Stop => {
+                    ctx.clear_pending_seek();
                     ctx.command(move |_, client| {
                         client.next()?;
                         Ok(())
@@ -359,23 +366,24 @@ impl<'ui> Ui<'ui> {
                 }
                 GlobalAction::PreviousTrack if ctx.status.state != State::Stop => {
                     let rewind_to_start = ctx.config.rewind_to_start_sec;
-                    let elapsed_sec = ctx.status.elapsed.as_secs();
+                    let elapsed_sec = ctx.effective_elapsed().as_secs();
+                    let rewinding = rewind_to_start.is_some_and(|v| elapsed_sec >= v);
+                    if rewinding {
+                        ctx.seek_optimistic(Duration::ZERO);
+                    } else {
+                        ctx.clear_pending_seek();
+                    }
                     ctx.command(move |_, client| {
-                        match rewind_to_start {
-                            Some(value) if elapsed_sec >= value => {
-                                client.seek_current(ValueChange::Set(0))?;
-                            }
-                            Some(_value) => {
-                                client.prev()?;
-                            }
-                            None => {
-                                client.prev()?;
-                            }
+                        if rewinding {
+                            client.seek_current(ValueChange::Set(0))?;
+                        } else {
+                            client.prev()?;
                         }
                         Ok(())
                     });
                 }
                 GlobalAction::Stop if matches!(ctx.status.state, State::Play | State::Pause) => {
+                    ctx.clear_pending_seek();
                     ctx.command(move |_, client| {
                         client.stop()?;
                         Ok(())
@@ -385,6 +393,8 @@ impl<'ui> Ui<'ui> {
                     // Apple Music repeat control: Off -> All -> One -> Off
                     // (`Cmd::SetLoop(0/1/2)`).
                     let mode = ctx.status.repeat.cycle();
+                    ctx.status.repeat = mode;
+                    ctx.render()?;
                     ctx.command(move |_, client| {
                         client.set_repeat(mode)?;
                         Ok(())
@@ -392,6 +402,8 @@ impl<'ui> Ui<'ui> {
                 }
                 GlobalAction::ToggleRandom => {
                     let random = !ctx.status.random;
+                    ctx.status.random = random;
+                    ctx.render()?;
                     ctx.command(move |_, client| {
                         client.random(random)?;
                         Ok(())
@@ -432,6 +444,8 @@ impl<'ui> Ui<'ui> {
                 }
                 GlobalAction::VolumeUp => {
                     let step = ctx.config.volume_step;
+                    ctx.status.volume.inc_by(step.into());
+                    ctx.render()?;
                     ctx.command(move |_, client| {
                         client.volume(ValueChange::Increase(step.into()))?;
                         Ok(())
@@ -439,6 +453,8 @@ impl<'ui> Ui<'ui> {
                 }
                 GlobalAction::VolumeDown => {
                     let step = ctx.config.volume_step;
+                    ctx.status.volume.dec_by(step.into());
+                    ctx.render()?;
                     ctx.command(move |_, client| {
                         client.volume(ValueChange::Decrease(step.into()))?;
                         Ok(())

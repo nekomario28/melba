@@ -20,7 +20,7 @@ use crate::{
 use anyhow::Result;
 
 pub use fixture::Fixture;
-pub use melbad::Melbad;
+pub use melbad::{DaemonLifecycle, Melbad};
 
 /// Everything a pane is allowed to ask the playback backend for. Method names
 /// mirror the upstream `MpdClient` surface so ported `ctx.query`/`ctx.command`
@@ -82,6 +82,13 @@ pub trait Backend {
     fn next(&mut self) -> Result<()>;
     fn prev(&mut self) -> Result<()>;
     fn seek_current(&mut self, value: ValueChange) -> Result<()>;
+    /// Millisecond-precision absolute seek so synced-lyric clicks and progress
+    /// bar seeks never truncate sub-second timestamps back to the previous line.
+    fn seek_current_ms(&mut self, position_ms: u64) -> Result<()> {
+        self.seek_current(ValueChange::Set(
+            u32::try_from(position_ms / 1000).unwrap_or(u32::MAX),
+        ))
+    }
 
     // --- options ---
     fn volume(&mut self, change: ValueChange) -> Result<()>;
@@ -195,12 +202,34 @@ pub trait Backend {
         Ok(())
     }
 
+    /// Append multiple song URIs to the end of the queue in order.
+    fn append_to_queue(&mut self, files: &[String]) -> Result<()> {
+        for uri in files {
+            self.add_to_queue(uri, None)?;
+        }
+        Ok(())
+    }
+
+    /// Replace the queue with `files` in order and optionally start playback at
+    /// `autoplay_idx`.
+    fn replace_queue(&mut self, files: &[String], autoplay_idx: Option<usize>) -> Result<()> {
+        self.clear_queue()?;
+        for uri in files {
+            self.add_to_queue(uri, None)?;
+        }
+        if let Some(idx) = autoplay_idx {
+            self.play_position_safe(idx)?;
+        }
+        Ok(())
+    }
+
     /// Upstream `MpdClientExt::enqueue_multiple` adapted: `Enqueue::Song`
-    /// maps onto `add_to_queue`; `Enqueue::Album`/`Playlist` resolve to their
-    /// songs via `album_songs`/`playlist_songs` first.
+    /// maps onto `add_to_queue`; `Enqueue::Album`/`Playlist`/`Artist` resolve to
+    /// their songs first so replacements and appends can be batched atomically
+    /// and Play-next preserves forward track order.
     fn enqueue_multiple(
         &mut self,
-        mut items: Vec<crate::model::Enqueue>,
+        items: Vec<crate::model::Enqueue>,
         autoplay_idx: Option<usize>,
         position: Option<crate::model::QueuePosition>,
         replace: bool,
@@ -217,36 +246,24 @@ pub trait Backend {
             None => false,
         };
 
-        if should_reverse {
-            items.reverse();
-        }
-
-        if replace {
-            self.clear_queue()?;
-        }
-
         let items_len = items.len();
-        let mut errors = 0;
+        let mut errors = 0usize;
+        let mut uris = Vec::new();
         for item in &items {
-            // Albums and playlists resolve to their songs on the backend
-            // thread; a resolution failure counts as one error, upstream
-            // style.
-            let uris: Vec<String> = match item {
-                Enqueue::Song { uri } => vec![uri.clone()],
+            match item {
+                Enqueue::Song { uri } => uris.push(uri.clone()),
                 Enqueue::Album { id } => match self.album_songs(id) {
-                    Ok(songs) => songs.into_iter().map(|s| s.file).collect(),
+                    Ok(songs) => uris.extend(songs.into_iter().map(|s| s.file)),
                     Err(err) => {
                         log::warn!(err:?; "Failed to resolve album for enqueue");
                         errors += 1;
-                        continue;
                     }
                 },
                 Enqueue::Playlist { id } => match self.playlist_songs(id) {
-                    Ok(songs) => songs.into_iter().map(|s| s.file).collect(),
+                    Ok(songs) => uris.extend(songs.into_iter().map(|s| s.file)),
                     Err(err) => {
                         log::warn!(err:?; "Failed to resolve playlist for enqueue");
                         errors += 1;
-                        continue;
                     }
                 },
                 Enqueue::Artist { id } => {
@@ -263,51 +280,81 @@ pub trait Backend {
                         other => other,
                     };
                     match albums {
-                        Ok(albums) => albums
-                            .iter()
-                            .flat_map(|a| {
-                                self.album_songs(&a.id)
-                                    .map(|songs| {
-                                        songs.into_iter().map(|s| s.file).collect::<Vec<_>>()
-                                    })
-                                    .unwrap_or_default()
-                            })
-                            .collect(),
+                        Ok(albums) if !albums.is_empty() => {
+                            for album in &albums {
+                                if let Ok(songs) = self.album_songs(&album.id) {
+                                    uris.extend(songs.into_iter().map(|s| s.file));
+                                }
+                            }
+                        }
+                        Ok(_) => match self.artist_top_songs(id) {
+                            Ok(songs) => uris.extend(songs.into_iter().map(|s| s.file)),
+                            Err(err) => {
+                                log::warn!(err:?; "Failed to resolve artist top songs for enqueue");
+                                errors += 1;
+                            }
+                        },
                         Err(err) => {
                             log::warn!(err:?; "Failed to resolve artist for enqueue");
                             errors += 1;
-                            continue;
                         }
                     }
                 }
-            };
+            }
+        }
+
+        if uris.is_empty() {
+            if errors > 0 {
+                crate::status_info!("No items added to the queue, an error occurred");
+            } else {
+                crate::status_warn!("No songs found to enqueue");
+            }
+            return Ok(());
+        }
+
+        let song_count = uris.len();
+        if replace {
+            self.replace_queue(&uris, autoplay_idx)?;
+        } else if position.is_none() {
+            self.append_to_queue(&uris)?;
+            if let Some(autoplay_idx) = autoplay_idx {
+                self.play_position_safe(autoplay_idx)?;
+            }
+        } else {
+            if should_reverse {
+                uris.reverse();
+            }
             for uri in &uris {
                 if let Err(err) = self.add_to_queue(uri, position) {
                     log::error!(error:? = err; "Failed to add item to the queue");
                     errors += 1;
                 }
             }
-        }
-        if errors == 0 {
-            if items_len == 1 {
-                crate::status_info!("Added 1 item to the queue");
-            } else {
-                crate::status_info!("Added {items_len} items to the queue");
-            }
-        } else {
-            if items_len == 1 {
-                crate::status_info!("No items added to the queue, an error occurred");
-            } else {
-                crate::status_info!(
-                    "Added {} items to the queue, {} errors occurred",
-                    items_len.saturating_sub(errors),
-                    errors
-                );
+            if let Some(autoplay_idx) = autoplay_idx {
+                self.play_position_safe(autoplay_idx)?;
             }
         }
 
-        if let Some(autoplay_idx) = autoplay_idx {
-            self.play_position_safe(autoplay_idx)?;
+        if errors == 0 {
+            if replace && autoplay_idx.is_some() {
+                if song_count == 1 {
+                    crate::status_info!("Playing 1 song");
+                } else {
+                    crate::status_info!("Playing {song_count} songs");
+                }
+            } else if song_count == 1 {
+                crate::status_info!("Added 1 song to the queue");
+            } else {
+                crate::status_info!("Added {song_count} songs to the queue");
+            }
+        } else if items_len == 1 {
+            crate::status_info!("No items added to the queue, an error occurred");
+        } else {
+            crate::status_info!(
+                "Added {} items to the queue, {} errors occurred",
+                items_len.saturating_sub(errors),
+                errors
+            );
         }
 
         Ok(())
@@ -360,8 +407,14 @@ pub enum QueryResult {
     /// `playlist_duplicates` answer consumed by the Ask-strategy confirm
     /// modal (see `menu::add_to_playlist_checked`).
     DuplicateCheck(Box<DuplicateCheck>),
-    Lyrics(Option<crate::model::Lyrics>),
-    AlbumArt(Option<Vec<u8>>),
+    Lyrics {
+        uri: String,
+        lyrics: Option<crate::model::Lyrics>,
+    },
+    AlbumArt {
+        uri: String,
+        data: Option<Vec<u8>>,
+    },
     Any(Box<dyn std::any::Any + Send + Sync>),
 }
 

@@ -6,16 +6,19 @@
 // caches (`~/.cache/melba/art/` and `~/.cache/melba/accounts/`).
 use std::{
     collections::{HashMap, HashSet},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{Duration, Instant},
 };
 
 use anyhow::{Result, bail};
-use parking_lot::RwLock;
+use parking_lot::{Mutex, RwLock};
 
 use crate::{
     backend::Backend,
-    model::{AlbumSummary, ArtistSummary, Delete, Lyrics, PlaylistSummary, Song},
+    model::{AlbumSummary, ArtistSummary, BackendEvent, Delete, Lyrics, PlaylistSummary, Song},
     musickit::{MusicKit, map},
 };
 
@@ -23,10 +26,18 @@ use crate::{
 const LIST_TTL: Duration = Duration::from_secs(300);
 /// Cap on in-memory artwork byte entries (disk cache holds everything else).
 const ARTWORK_RAM_CAP: usize = 32;
+/// Cap on in-memory song metadata entries cached across queue hydration & browsing.
+const SONGS_RAM_CAP: usize = 4096;
+/// Cap on per-id list cache maps (`playlist_songs`, `album_songs`, artist discographies).
+const LIST_MAP_RAM_CAP: usize = 128;
+/// Cap on in-memory lyrics entries.
+const LYRICS_RAM_CAP: usize = 256;
+
+static ATOMIC_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Default)]
 struct CatalogCache {
-    songs: HashMap<String, Song>,
+    songs: HashMap<String, (Instant, Song)>,
     library_playlists: Option<(Instant, Vec<PlaylistSummary>)>,
     library_artists: Option<(Instant, Vec<ArtistSummary>)>,
     library_albums: Option<(Instant, Vec<AlbumSummary>)>,
@@ -40,8 +51,33 @@ struct CatalogCache {
     artist_top_songs: HashMap<String, (Instant, Vec<Song>)>,
     artist_albums: HashMap<String, (Instant, Vec<AlbumSummary>)>,
     similar_artists: HashMap<String, (Instant, Vec<ArtistSummary>)>,
-    lyrics: HashMap<String, Option<Lyrics>>,
+    lyrics: HashMap<String, (Instant, Option<Lyrics>)>,
     artwork: HashMap<String, (Instant, Vec<u8>)>,
+}
+
+fn insert_bounded_timed<V>(
+    map: &mut HashMap<String, (Instant, V)>,
+    key: String,
+    value: V,
+    cap: usize,
+    ttl: Option<Duration>,
+) {
+    let now = Instant::now();
+    if map.len() >= cap && !map.contains_key(&key) {
+        if let Some(ttl) = ttl {
+            map.retain(|_, (ts, _)| ts.elapsed() < ttl);
+        }
+        if map.len() >= cap {
+            let evict_count = (cap / 2).max(1);
+            let mut ages: Vec<(Instant, String)> =
+                map.iter().map(|(k, (ts, _))| (*ts, k.clone())).collect();
+            ages.sort_by_key(|(ts, _)| *ts);
+            for (_, victim) in ages.into_iter().take(evict_count) {
+                map.remove(&victim);
+            }
+        }
+    }
+    map.insert(key, (now, value));
 }
 
 /// Endpoints melba-tui calls, all on `mk`: what the GUI's `catalog_answer`
@@ -51,6 +87,7 @@ struct CatalogCache {
 pub(crate) struct Catalog {
     pub(crate) mk: Arc<MusicKit>,
     cache: Arc<RwLock<CatalogCache>>,
+    events: Arc<Mutex<Vec<BackendEvent>>>,
 }
 
 impl Catalog {
@@ -62,14 +99,32 @@ impl Catalog {
         Self {
             mk,
             cache: Arc::new(RwLock::new(cache)),
+            events: Arc::new(Mutex::new(Vec::new())),
         }
+    }
+
+    fn push_event(&self, event: BackendEvent) {
+        let mut events = self.events.lock();
+        if !events.contains(&event) {
+            events.push(event);
+        }
+    }
+
+    pub(crate) fn take_events(&self) -> Vec<BackendEvent> {
+        std::mem::take(&mut *self.events.lock())
     }
 
     pub(crate) fn cache_songs(&self, songs: &[Song]) {
         let mut cache = self.cache.write();
         for s in songs {
             if !s.file.is_empty() {
-                cache.songs.insert(s.file.clone(), s.clone());
+                insert_bounded_timed(
+                    &mut cache.songs,
+                    s.file.clone(),
+                    s.clone(),
+                    SONGS_RAM_CAP,
+                    None,
+                );
             }
         }
     }
@@ -78,9 +133,19 @@ impl Catalog {
     /// (preserving the row's `id`, `file`, and any already-known daemon fields
     /// such as a local `file://` cover cache URL).
     pub(crate) fn apply_cache(&self, song: &mut Song) {
-        let cached = self.cache.read().songs.get(&song.file).cloned();
-        if let Some(meta) = cached {
-            merge_song_metadata(song, &meta);
+        let cache = self.cache.read();
+        if let Some((_, meta)) = cache.songs.get(&song.file) {
+            merge_song_metadata(song, meta);
+        }
+    }
+
+    /// Overlay cached metadata onto every song in a slice under a single read lock.
+    pub(crate) fn apply_cache_batch(&self, songs: &mut [Song]) {
+        let cache = self.cache.read();
+        for song in songs {
+            if let Some((_, meta)) = cache.songs.get(&song.file) {
+                merge_song_metadata(song, meta);
+            }
         }
     }
 
@@ -98,8 +163,8 @@ impl Catalog {
                     continue;
                 };
                 let canonical = format!("stream:{id}");
-                if let Some(found) = cache.songs.get(&canonical).cloned() {
-                    out.insert(uri.clone(), found);
+                if let Some((_, found)) = cache.songs.get(&canonical) {
+                    out.insert(uri.clone(), found.clone());
                 } else if seen_ids.insert(id.to_owned()) {
                     missing_ids.push(id.to_owned());
                 }
@@ -143,18 +208,21 @@ impl Catalog {
     pub(crate) fn add_to_playlist(&self, playlist_id: &str, uris: &[String]) -> Result<()> {
         self.mk.playlist_add(playlist_id, uris)?;
         self.cache.write().playlist_songs.remove(playlist_id);
+        self.push_event(BackendEvent::StoredPlaylist);
         Ok(())
     }
 
     pub(crate) fn create_playlist(&self, name: &str) -> Result<PlaylistSummary> {
         let created = self.mk.playlist_create(name, "")?;
         self.cache.write().library_playlists = None;
+        self.push_event(BackendEvent::StoredPlaylist);
         Ok(created)
     }
 
     pub(crate) fn remove_from_playlist(&self, playlist_id: &str, uris: &[String]) -> Result<()> {
         self.mk.playlist_remove(playlist_id, uris)?;
         self.cache.write().playlist_songs.remove(playlist_id);
+        self.push_event(BackendEvent::StoredPlaylist);
         Ok(())
     }
 
@@ -163,6 +231,8 @@ impl Catalog {
         let mut c = self.cache.write();
         c.library_playlists = None;
         c.playlist_songs.remove(playlist_id);
+        drop(c);
+        self.push_event(BackendEvent::StoredPlaylist);
         Ok(())
     }
 
@@ -217,10 +287,13 @@ impl Catalog {
             map::songs(&tracks)
         };
         self.cache_songs(&songs);
-        self.cache
-            .write()
-            .playlist_songs
-            .insert(playlist_id.to_owned(), (Instant::now(), songs.clone()));
+        insert_bounded_timed(
+            &mut self.cache.write().playlist_songs,
+            playlist_id.to_owned(),
+            songs.clone(),
+            LIST_MAP_RAM_CAP,
+            Some(LIST_TTL),
+        );
         Ok(songs)
     }
 
@@ -292,10 +365,13 @@ impl Catalog {
                 .filter(|a| a.artist == artist.name)
                 .collect()
         };
-        self.cache
-            .write()
-            .library_artist_albums
-            .insert(artist.id.clone(), (Instant::now(), list.clone()));
+        insert_bounded_timed(
+            &mut self.cache.write().library_artist_albums,
+            artist.id.clone(),
+            list.clone(),
+            LIST_MAP_RAM_CAP,
+            Some(LIST_TTL),
+        );
         Ok(list)
     }
 
@@ -339,10 +415,13 @@ impl Catalog {
             map::songs(&tracks)
         };
         self.cache_songs(&songs);
-        self.cache
-            .write()
-            .album_songs
-            .insert(album_id.to_owned(), (Instant::now(), songs.clone()));
+        insert_bounded_timed(
+            &mut self.cache.write().album_songs,
+            album_id.to_owned(),
+            songs.clone(),
+            LIST_MAP_RAM_CAP,
+            Some(LIST_TTL),
+        );
         Ok(songs)
     }
 
@@ -374,13 +453,8 @@ impl Catalog {
                 )?;
                 let r = &v["results"];
                 if matches!(kind, SearchKind::All | SearchKind::Songs) {
-                    out.songs = map::songs(
-                        r["songs"]["data"]
-                            .as_array()
-                            .cloned()
-                            .unwrap_or_default()
-                            .as_slice(),
-                    );
+                    out.songs =
+                        map::songs(r["songs"]["data"].as_array().map_or(&[][..], Vec::as_slice));
                     self.cache_songs(&out.songs);
                 }
                 if matches!(kind, SearchKind::All | SearchKind::Albums) {
@@ -422,9 +496,7 @@ impl Catalog {
                     out.songs = map::songs(
                         r["library-songs"]["data"]
                             .as_array()
-                            .cloned()
-                            .unwrap_or_default()
-                            .as_slice(),
+                            .map_or(&[][..], Vec::as_slice),
                     );
                     self.cache_songs(&out.songs);
                 }
@@ -453,7 +525,7 @@ impl Catalog {
 
     pub(crate) fn recently_played(&self, limit: usize) -> Result<Vec<Song>> {
         if let Some((at, cached_limit, songs)) = &self.cache.read().recently_played
-            && at.elapsed() < Duration::from_secs(60)
+            && at.elapsed() < Duration::from_secs(15)
             && *cached_limit >= limit
         {
             return Ok(songs.iter().take(limit).cloned().collect());
@@ -474,7 +546,7 @@ impl Catalog {
                     .me_get("/recent/played/tracks", &[("limit", l.as_str())])?,
             };
             songs.extend(map::songs(
-                v["data"].as_array().cloned().unwrap_or_default().as_slice(),
+                v["data"].as_array().map_or(&[][..], Vec::as_slice),
             ));
             next = v["next"]
                 .as_str()
@@ -516,11 +588,11 @@ impl Catalog {
                     .flat_map(|rec| {
                         rec["relationships"]["contents"]["data"]
                             .as_array()
-                            .cloned()
-                            .unwrap_or_default()
+                            .into_iter()
+                            .flatten()
                     })
                     .filter(|d| d["type"].as_str() == Some("playlists"))
-                    .map(|d| map::playlist_summary(&d))
+                    .map(map::playlist_summary)
                     .filter(|p| !p.id.is_empty() && seen.insert(p.id.clone()))
                     .collect()
             })
@@ -547,8 +619,8 @@ impl Catalog {
                     .flat_map(|g| {
                         g["relationships"]["contents"]["data"]
                             .as_array()
-                            .cloned()
-                            .unwrap_or_default()
+                            .into_iter()
+                            .flatten()
                     })
                     .filter(|c| c["type"] == "stations")
                     .filter_map(|c| c["id"].as_str()?.strip_prefix("ra.").map(str::to_string))
@@ -583,15 +655,16 @@ impl Catalog {
         let songs = map::songs(
             v["data"][0]["views"]["top-songs"]["data"]
                 .as_array()
-                .cloned()
-                .unwrap_or_default()
-                .as_slice(),
+                .map_or(&[][..], Vec::as_slice),
         );
         self.cache_songs(&songs);
-        self.cache
-            .write()
-            .artist_top_songs
-            .insert(artist_id.to_owned(), (Instant::now(), songs.clone()));
+        insert_bounded_timed(
+            &mut self.cache.write().artist_top_songs,
+            artist_id.to_owned(),
+            songs.clone(),
+            LIST_MAP_RAM_CAP,
+            Some(LIST_TTL),
+        );
         Ok(songs)
     }
 
@@ -626,10 +699,13 @@ impl Catalog {
                 }
             }
         }
-        self.cache
-            .write()
-            .artist_albums
-            .insert(artist_id.to_owned(), (Instant::now(), out.clone()));
+        insert_bounded_timed(
+            &mut self.cache.write().artist_albums,
+            artist_id.to_owned(),
+            out.clone(),
+            LIST_MAP_RAM_CAP,
+            Some(LIST_TTL),
+        );
         Ok(out)
     }
 
@@ -653,10 +729,13 @@ impl Catalog {
                     .collect()
             })
             .unwrap_or_default();
-        self.cache
-            .write()
-            .similar_artists
-            .insert(artist_id.to_owned(), (Instant::now(), list.clone()));
+        insert_bounded_timed(
+            &mut self.cache.write().similar_artists,
+            artist_id.to_owned(),
+            list.clone(),
+            LIST_MAP_RAM_CAP,
+            Some(LIST_TTL),
+        );
         Ok(list)
     }
 
@@ -664,14 +743,17 @@ impl Catalog {
         let Some(id) = song.file.strip_prefix("stream:") else {
             return Ok(None);
         };
-        if let Some(cached) = self.cache.read().lyrics.get(id) {
+        if let Some((_, cached)) = self.cache.read().lyrics.get(id) {
             return Ok(cached.clone());
         }
         let fetched = self.mk.lyrics(id)?;
-        self.cache
-            .write()
-            .lyrics
-            .insert(id.to_owned(), fetched.clone());
+        insert_bounded_timed(
+            &mut self.cache.write().lyrics,
+            id.to_owned(),
+            fetched.clone(),
+            LYRICS_RAM_CAP,
+            None,
+        );
         Ok(fetched)
     }
 
@@ -715,21 +797,13 @@ impl Catalog {
     }
 
     fn store_artwork_ram(&self, url: &str, bytes: &[u8]) {
-        let mut c = self.cache.write();
-        if c.artwork.len() >= ARTWORK_RAM_CAP && !c.artwork.contains_key(url) {
-            // Evict the oldest half instead of wiping the entire cache.
-            let mut ages: Vec<(Instant, String)> = c
-                .artwork
-                .iter()
-                .map(|(k, (ts, _))| (*ts, k.clone()))
-                .collect();
-            ages.sort_by_key(|(ts, _)| *ts);
-            for (_, key) in ages.into_iter().take(ARTWORK_RAM_CAP / 2) {
-                c.artwork.remove(&key);
-            }
-        }
-        c.artwork
-            .insert(url.to_owned(), (Instant::now(), bytes.to_vec()));
+        insert_bounded_timed(
+            &mut self.cache.write().artwork,
+            url.to_owned(),
+            bytes.to_vec(),
+            ARTWORK_RAM_CAP,
+            None,
+        );
     }
 }
 
@@ -737,9 +811,20 @@ fn write_atomic_cache(path: &std::path::Path, bytes: &[u8]) {
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    let tmp = path.with_extension("part");
+    let seq = ATOMIC_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp_name = format!(
+        "{}.part.{}.{}",
+        path.file_name().and_then(|n| n.to_str()).unwrap_or("art"),
+        std::process::id(),
+        seq
+    );
+    let tmp = path.with_file_name(tmp_name);
     if std::fs::write(&tmp, bytes).is_ok() {
-        let _ = std::fs::rename(&tmp, path);
+        if std::fs::rename(&tmp, path).is_err() {
+            let _ = std::fs::remove_file(&tmp);
+        }
+    } else {
+        let _ = std::fs::remove_file(&tmp);
     }
 }
 
@@ -826,6 +911,9 @@ impl Backend for CatalogLane {
     fn playlist_info(&mut self) -> Result<Option<Vec<Song>>> {
         player_op()
     }
+    fn take_events(&mut self) -> Vec<BackendEvent> {
+        self.catalog.take_events()
+    }
 
     fn lyrics(&mut self, song: &Song) -> Result<Option<Lyrics>> {
         self.catalog.lyrics(song)
@@ -859,6 +947,9 @@ impl Backend for CatalogLane {
         player_op()
     }
     fn seek_current(&mut self, _: crate::model::ValueChange) -> Result<()> {
+        player_op()
+    }
+    fn seek_current_ms(&mut self, _: u64) -> Result<()> {
         player_op()
     }
     fn volume(&mut self, _: crate::model::ValueChange) -> Result<()> {
@@ -962,6 +1053,12 @@ impl Backend for CatalogLane {
     fn play_next(&mut self, _: &str) -> Result<()> {
         player_op()
     }
+    fn append_to_queue(&mut self, _: &[String]) -> Result<()> {
+        player_op()
+    }
+    fn replace_queue(&mut self, _: &[String], _: Option<usize>) -> Result<()> {
+        player_op()
+    }
     fn clear_queue(&mut self) -> Result<()> {
         player_op()
     }
@@ -1032,5 +1129,61 @@ pub(crate) fn merge_song_metadata(dst: &mut Song, src: &Song) {
                     .or_insert_with(|| val.clone());
             }
         }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bounded_timed_cache_evicts_oldest_entries_when_full() {
+        let mut map: HashMap<String, (Instant, usize)> = HashMap::new();
+        for i in 0..8 {
+            insert_bounded_timed(&mut map, format!("k{i}"), i, 4, None);
+        }
+        assert!(map.len() <= 4);
+        assert!(map.contains_key("k7"), "newest insert must stay cached");
+    }
+
+    #[test]
+    fn write_atomic_cache_survives_concurrent_writers_without_corruption() {
+        let base = std::env::temp_dir().join(format!(
+            "melba-tui-atomic-cache-{}-{}",
+            std::process::id(),
+            ATOMIC_TMP_SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let target = base.join("cover.bin");
+        let payload_a = vec![0xAAu8; 4096];
+        let payload_b = vec![0xBBu8; 4096];
+        std::thread::scope(|s| {
+            for i in 0..8 {
+                let p = target.clone();
+                let data = if i % 2 == 0 {
+                    payload_a.clone()
+                } else {
+                    payload_b.clone()
+                };
+                s.spawn(move || {
+                    for _ in 0..10 {
+                        write_atomic_cache(&p, &data);
+                    }
+                });
+            }
+        });
+        let final_bytes = std::fs::read(&target).unwrap();
+        assert!(
+            final_bytes == payload_a || final_bytes == payload_b,
+            "atomic cache file must contain an intact payload, never mixed bytes"
+        );
+        // No leftover .part.* temp files remain in the cache directory.
+        let leftover = std::fs::read_dir(&base)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|e| e.file_name().to_string_lossy().contains(".part."))
+            .count();
+        assert_eq!(leftover, 0);
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

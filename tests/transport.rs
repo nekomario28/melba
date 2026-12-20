@@ -1305,3 +1305,58 @@ fn navigation_capabilities_emit_properties_changed() {
         .unwrap();
     wait_signal((Some(true), Some(true)));
 }
+
+#[test]
+fn exit_with_frontends_keeps_daemon_until_last_lease_drops() {
+    if !private_case("exit_with_frontends_keeps_daemon_until_last_lease_drops") {
+        return;
+    }
+    let gui_lease = melba_core::FrontendLease::acquire().unwrap();
+    let tui_lease = melba_core::FrontendLease::acquire().unwrap();
+
+    let mut daemon = Daemon(
+        Command::new(env!("CARGO_BIN_EXE_melbad"))
+            .args([
+                "serve",
+                "--paused",
+                "--exit-with-frontends",
+                "--device",
+                "null",
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+
+    let conn = Connection::new_session().unwrap();
+    wait(&conn, |s| s.status == "Stopped" || s.status == "Paused");
+
+    // Dropping one frontend (e.g. TUI exiting while GUI remains) must keep melbad alive.
+    drop(tui_lease);
+    std::thread::sleep(Duration::from_millis(700));
+    assert!(
+        matches!(daemon.0.try_wait(), Ok(None)),
+        "melbad must stay alive while another frontend still holds a lease"
+    );
+    assert!(snapshot(&conn).is_ok());
+
+    // Dropping the last frontend lease (simulating GUI exit or abrupt terminal close)
+    // must cause melbad to exit cleanly on its own without an explicit Quit RPC.
+    drop(gui_lease);
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        match daemon.0.try_wait().unwrap() {
+            Some(status) => {
+                assert!(
+                    status.success(),
+                    "melbad should exit cleanly once last lease drops: {status}"
+                );
+                break;
+            }
+            None if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(25)),
+            None => panic!("melbad did not exit after the last frontend lease dropped"),
+        }
+    }
+}

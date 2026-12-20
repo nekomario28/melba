@@ -496,6 +496,68 @@ fn parse_media_playlist(text: &str, playlist_url: &str) -> Res<ParsedMedia> {
     Ok((file_url, map_range, segs, total))
 }
 
+/// Maximum combined size of `init + seg[0]` eligible for single-request
+/// coalesced Range GET (16 MiB covers hi-res 24/192 ALAC while bounding RAM).
+const COALESCE_INIT_SEG0_MAX_BYTES: u64 = 16 * 1024 * 1024;
+
+/// Fetch `init` and (when contiguous and within budget) `seg[0]` in one HTTP
+/// Range GET, cutting one full HTTPS round trip off every stream open.
+fn fetch_init_and_seg0_with<F>(
+    map_range: (u64, u64),
+    seg0: Option<&Seg>,
+    mut get_range: F,
+) -> Res<(Vec<u8>, Option<Vec<u8>>)>
+where
+    F: FnMut(u64, u64) -> Res<Vec<u8>>,
+{
+    let coalesce_len = seg0.and_then(|s| {
+        let map_end = map_range.0.checked_add(map_range.1)?;
+        if s.offset != map_end || s.size == 0 {
+            return None;
+        }
+        let total = map_range.1.checked_add(s.size)?;
+        (total <= COALESCE_INIT_SEG0_MAX_BYTES).then_some(total)
+    });
+    if let Some(total) = coalesce_len {
+        let mut combined = get_range(map_range.0, total)?;
+        let split = map_range.1 as usize;
+        if combined.len() == total as usize && split <= combined.len() {
+            let seg0_bytes = combined.split_off(split);
+            return Ok((combined, Some(seg0_bytes)));
+        }
+        return Err(Error::Http(format!(
+            "coalesced init+seg0 length mismatch: got {} expected {}",
+            combined.len(),
+            total
+        )));
+    }
+    let init = get_range(map_range.0, map_range.1)?;
+    Ok((init, None))
+}
+
+fn build_media_playlist_with_seg0(
+    http: &Http,
+    file_url: String,
+    map_range: (u64, u64),
+    segs: Vec<Seg>,
+    total: f64,
+) -> Res<(MediaPlaylist, Option<Vec<u8>>)> {
+    let (mut init, seg0) = fetch_init_and_seg0_with(map_range, segs.first(), |off, len| {
+        http.get_range(&file_url, off, len)
+    })?;
+    let init_info = parse_and_clean_init(&mut init)?;
+    Ok((
+        MediaPlaylist {
+            file_url,
+            init,
+            init_info,
+            segs,
+            dur_ms: (total * 1000.0) as u64,
+        },
+        seg0,
+    ))
+}
+
 /// Fetch a variant playlist, download+clean its init map, and record the
 /// key URI that applies to each byte-range segment.
 pub fn open_media_playlist(http: &Http, playlist_url: &str) -> Res<MediaPlaylist> {
@@ -544,7 +606,7 @@ fn apple_media_host(host: &str) -> bool {
         .any(|r| h == *r || h.ends_with(&format!(".{r}")))
 }
 
-fn ensure_credential_url(url: &str) -> crate::Res<()> {
+pub(crate) fn ensure_credential_url(url: &str) -> crate::Res<()> {
     if credential_url_ok(url) {
         Ok(())
     } else {
@@ -1117,6 +1179,7 @@ impl WrapperTcp {
         };
         self.set_context(adam, skd_uri)?;
         let mut out = Vec::with_capacity(items.len());
+        let mut frame = Vec::new();
         for it in items {
             if it.is_empty() {
                 out.push(Vec::new());
@@ -1128,9 +1191,12 @@ impl WrapperTcp {
                     it.len()
                 )));
             }
+            frame.clear();
+            frame.reserve(4 + it.len());
+            frame.extend_from_slice(&(it.len() as u32).to_le_bytes());
+            frame.extend_from_slice(it);
             self.stream
-                .write_all(&(it.len() as u32).to_le_bytes())
-                .and_then(|_| self.stream.write_all(it))
+                .write_all(&frame)
                 .map_err(|e| Error::Http(format!("wrapper write: {e}")))?;
             let mut p = vec![0u8; it.len()];
             self.stream
@@ -1367,6 +1433,26 @@ fn tfhd_sample_desc(frag: &[u8], tfhd: Option<(usize, usize)>) -> usize {
 }
 
 // ---------- per-fragment sample decryption ----------
+
+/// Parse `moof -> traf -> tfdt` `baseMediaDecodeTime` (in track timescale ticks)
+/// from a fragmented MP4 segment. Version 0 carries a 32-bit time; version 1
+/// carries a 64-bit time.
+pub fn fragment_base_decode_time(frag: &[u8]) -> Option<u64> {
+    let moof = boxes(frag, 0, frag.len()).find(|(o, _)| &frag[*o + 4..*o + 8] == b"moof")?;
+    let traf = child_in(frag, moof.0 + 8, moof.0 + moof.1, b"traf")?;
+    let (o, s) = child_in(frag, traf.0 + 8, traf.0 + traf.1, b"tfdt")?;
+    let body = frag.get(o + 8..o + s)?;
+    let version = *body.first()?;
+    if version == 1 {
+        Some(u64::from_be_bytes(body.get(4..12)?.try_into().ok()?))
+    } else if version == 0 {
+        Some(u64::from(u32::from_be_bytes(
+            body.get(4..8)?.try_into().ok()?,
+        )))
+    } else {
+        None
+    }
+}
 
 /// Parse moof of a fragment, decrypt each sample's mdat bytes in place.
 fn decrypt_fragment(
@@ -1646,7 +1732,8 @@ pub struct VirtualMedia {
     init_len: u64,
     layout: Vec<(u64 /*vstart*/, u64 /*vend*/, usize /*seg*/)>,
     seg_bufs: HashMap<usize, Vec<u8>>, // fetched+decrypted fragments
-    raw: HashMap<usize, Vec<u8>>,      // prefetched, still-encrypted fragments
+    seg_cache_bytes: usize,
+    raw: HashMap<usize, Vec<u8>>, // prefetched, still-encrypted fragments
     rx: std::sync::mpsc::Receiver<(usize, Res<Vec<u8>>)>,
     tx: std::sync::mpsc::Sender<(usize, Res<Vec<u8>>)>,
     inflight: std::collections::HashSet<usize>,
@@ -1655,6 +1742,12 @@ pub struct VirtualMedia {
     pos: u64,
     pub len: u64,
 }
+
+/// Cap decrypted segment memory in `VirtualMedia::seg_bufs` (64 MiB).
+/// Standard 3–5 min AAC (~6 MiB) and CD-quality ALAC (~30 MiB) stay 100%
+/// resident for instant backward seeks, while hour-long 24/192 hi-res streams
+/// stay strictly bounded instead of growing without limit.
+const SEG_CACHE_MAX_BYTES: usize = 64 * 1024 * 1024;
 
 /// How many segments ahead of a first-touch read to prefetch in the
 /// background. Symphonia's isomp4 probe walks every moof atom before
@@ -1724,6 +1817,7 @@ impl VirtualMedia {
             init_len,
             layout,
             seg_bufs: HashMap::new(),
+            seg_cache_bytes: 0,
             raw: HashMap::new(),
             rx,
             tx,
@@ -1744,6 +1838,91 @@ impl VirtualMedia {
     }
     pub fn dur_ms(&self) -> u64 {
         self.m.dur_ms
+    }
+
+    /// Seed already-downloaded encrypted bytes for a segment (e.g. `seg[0]`
+    /// coalesced with `init`) so `load_seg` decrypts it without a second GET.
+    fn preload_raw(&mut self, i: usize, data: Vec<u8>) {
+        if i < self.m.segs.len() && data.len() as u64 == self.m.segs[i].size {
+            self.raw.insert(i, data);
+        }
+    }
+
+    /// Seed pre-resolved AES content keys so early connectivity checks do not
+    /// have to re-fetch the same key URI on first fragment decrypt.
+    fn seed_keys(&mut self, seeded: HashMap<String, [u8; 16]>) {
+        if let Dec::Aes { keys, .. } = &mut self.dec {
+            keys.extend(seeded);
+        }
+    }
+
+    pub fn seg_count(&self) -> usize {
+        self.m.segs.len()
+    }
+
+    pub fn is_seg_loaded(&self, i: usize) -> bool {
+        self.seg_bufs.contains_key(&i)
+    }
+
+    /// Estimate the segment index covering `ms` using playlist `#EXTINF`
+    /// durations. Returns `None` when the playlist has no usable durations.
+    pub fn seg_for_ms(&self, ms: u64) -> Option<usize> {
+        if self.m.segs.is_empty() {
+            return None;
+        }
+        let mut has_dur = false;
+        let mut accum_s = 0.0f64;
+        let target_s = ms as f64 / 1000.0;
+        for (i, seg) in self.m.segs.iter().enumerate() {
+            if seg.dur > 0.0 {
+                has_dur = true;
+                accum_s += seg.dur;
+                if accum_s > target_s {
+                    return Some(i);
+                }
+            }
+        }
+        has_dur.then_some(self.m.segs.len() - 1)
+    }
+
+    /// Virtual length of `[clean_init][seg[start_seg]..seg[N-1]]`.
+    pub fn window_len(&self, start_seg: usize) -> u64 {
+        if start_seg == 0 {
+            self.len
+        } else if let Some((seg_start, _, _)) = self.layout.get(start_seg) {
+            self.init_len + self.len.saturating_sub(*seg_start)
+        } else {
+            self.init_len
+        }
+    }
+
+    /// Read from the windowed virtual stream `[clean_init][seg[start_seg]..]`
+    /// without touching earlier segments.
+    pub fn read_window_at(&mut self, start_seg: usize, pos: u64, buf: &mut [u8]) -> Res<usize> {
+        if start_seg == 0 {
+            return self.read_at(pos, buf);
+        }
+        let wlen = self.window_len(start_seg);
+        if pos >= wlen {
+            return Ok(0);
+        }
+        if pos < self.init_len {
+            let n = ((self.init_len - pos) as usize).min(buf.len());
+            buf[..n].copy_from_slice(&self.m.init[pos as usize..pos as usize + n]);
+            return Ok(n);
+        }
+        let shift = self.layout[start_seg].0 - self.init_len;
+        self.read_at(pos + shift, buf)
+    }
+
+    /// Load and decrypt `seg_idx` (reusing `seg_bufs` if already cached) and
+    /// return its `moof -> traf -> tfdt` `baseMediaDecodeTime` if present.
+    pub fn load_seg_base_ts(&mut self, seg_idx: usize) -> Res<Option<u64>> {
+        if seg_idx >= self.m.segs.len() {
+            return Ok(None);
+        }
+        self.load_seg(seg_idx)?;
+        Ok(fragment_base_decode_time(&self.seg_bufs[&seg_idx]))
     }
 
     /// Drain completed background fetches into `raw`.
@@ -1833,7 +2012,17 @@ impl VirtualMedia {
             &self.m.init_info,
             &mut self.dec,
         )?;
-        self.seg_bufs.insert(i, buf);
+        let added = buf.len();
+        if let Some(old) = self.seg_bufs.insert(i, buf) {
+            self.seg_cache_bytes = self.seg_cache_bytes.saturating_sub(old.len());
+        }
+        self.seg_cache_bytes = self.seg_cache_bytes.saturating_add(added);
+        evict_seg_cache(
+            &mut self.seg_bufs,
+            &mut self.seg_cache_bytes,
+            i,
+            SEG_CACHE_MAX_BYTES,
+        );
         self.prefetch(i + 1);
         Ok(())
     }
@@ -1847,13 +2036,14 @@ impl VirtualMedia {
             buf[..n].copy_from_slice(&self.m.init[pos as usize..pos as usize + n]);
             return Ok(n);
         }
-        // find segment containing pos
-        let li = self
+        // find segment containing pos (layout is strictly sorted by [vstart, vend))
+        let li = self.layout.partition_point(|&(_, e, _)| e <= pos);
+        let &(s, e, i) = self
             .layout
-            .iter()
-            .position(|(s, e, _)| pos >= *s && pos < *e)
+            .get(li)
+            .filter(|&&(s, e, _)| pos >= s && pos < e)
             .ok_or_else(|| Error::Parse("pos past end".into()))?;
-        let (s, _e, i) = self.layout[li];
+        let _ = e;
         self.load_seg(i)?;
         let fb = &self.seg_bufs[&i];
         let off = (pos - s) as usize;
@@ -1862,6 +2052,26 @@ impl VirtualMedia {
         let n = fb.len().saturating_sub(off).min(buf.len());
         buf[..n].copy_from_slice(&fb[off..off + n]);
         Ok(n)
+    }
+}
+
+fn evict_seg_cache(
+    seg_bufs: &mut HashMap<usize, Vec<u8>>,
+    cache_bytes: &mut usize,
+    keep_seg: usize,
+    max_bytes: usize,
+) {
+    while *cache_bytes > max_bytes && seg_bufs.len() > 1 {
+        let Some((&victim, _)) = seg_bufs
+            .iter()
+            .filter(|(&idx, _)| idx != keep_seg)
+            .max_by_key(|(&idx, _)| idx.abs_diff(keep_seg))
+        else {
+            break;
+        };
+        if let Some(removed) = seg_bufs.remove(&victim) {
+            *cache_bytes = cache_bytes.saturating_sub(removed.len());
+        }
     }
 }
 
@@ -1957,13 +2167,6 @@ pub fn pick_alac_variant(variants: &[Variant], hi_res: bool) -> Option<&Variant>
 
 /// Same as [`open_alac`], with the rendition chosen by [`pick_alac_variant`].
 pub fn open_alac_with(http: Http, adam_id: &str, wrapper: &str, hi_res: bool) -> Res<VirtualMedia> {
-    let master_url = http.enhanced_hls(adam_id)?;
-    let text = http.get_string(&master_url)?;
-    let master = parse_master(&text, &master_url)?;
-    let variant = pick_alac_variant(&master.variants, hi_res)
-        .ok_or_else(|| Error::Missing("no alac variant".into()))?;
-    let m = open_media_playlist(&http, &variant.uri)?;
-
     let w = wrapper.trim();
     if w.is_empty() {
         return Err(Error::Missing(
@@ -1975,37 +2178,83 @@ pub fn open_alac_with(http: Http, adam_id: &str, wrapper: &str, hi_res: bool) ->
         ));
     }
     accept_wrapper_url(w, wrapper_remote_opt_in()).map_err(Error::Http)?;
-    let dec_kind = if w.starts_with("http://") || w.starts_with("https://") {
-        // key-extraction service: fail fast by resolving every distinct
-        // skd uri now so a dead backend doesn't surface mid-song; the
-        // shared prefetch key is compiled in and needs no lookup.
-        let mut keys = WrapperKeySource {
-            base_url: w.to_string(),
-        };
-        let mut seen = std::collections::HashSet::new();
-        for s in &m.segs {
-            if let Some(u) = &s.key_uri {
-                if u != PREFETCH_KEY_URI && seen.insert(u.clone()) {
-                    keys.content_key(adam_id, u)?; // validates connectivity early
-                }
-            }
-        }
-        DecKind::Keys {
-            src: Box::new(keys),
-            adam_id: adam_id.to_string(),
-        }
+
+    let master_url = http.enhanced_hls(adam_id)?;
+    let text = http.get_string(&master_url)?;
+    let master = parse_master(&text, &master_url)?;
+    let variant = pick_alac_variant(&master.variants, hi_res)
+        .ok_or_else(|| Error::Missing("no alac variant".into()))?;
+    let media_text = http.get_string(&variant.uri)?;
+    let (file_url, map_range, segs, total) = parse_media_playlist(&media_text, &variant.uri)?;
+
+    let is_http_keys = w.starts_with("http://") || w.starts_with("https://");
+    let (m, preloaded_seg0, dec_kind, seeded_keys) = if is_http_keys {
+        // Key-extraction service: resolve the first distinct non-prefetch skd
+        // URI in parallel with downloading init+seg[0] so a dead backend still
+        // fails fast before playback, AND cache the resolved key instead of
+        // discarding it and fetching it again on first decrypt.
+        let first_key_uri = segs
+            .iter()
+            .filter_map(|s| s.key_uri.as_deref())
+            .find(|u| *u != PREFETCH_KEY_URI)
+            .map(str::to_string);
+        let operation = crate::operation::current();
+        let (media_res, key_res) = std::thread::scope(|scope| {
+            let key_handle =
+                scope.spawn(|| -> Res<(WrapperKeySource, HashMap<String, [u8; 16]>)> {
+                    let _scope = operation.as_ref().map(crate::operation::Operation::enter);
+                    let mut keys = WrapperKeySource {
+                        base_url: w.to_string(),
+                    };
+                    let mut seeded = HashMap::new();
+                    if let Some(u) = first_key_uri.as_deref() {
+                        let k = keys.content_key(adam_id, u)?;
+                        seeded.insert(u.to_string(), k);
+                    }
+                    Ok((keys, seeded))
+                });
+            let media = build_media_playlist_with_seg0(&http, file_url, map_range, segs, total);
+            let key = key_handle
+                .join()
+                .unwrap_or_else(|_| Err(Error::Http("alac key worker panicked".into())));
+            (media, key)
+        });
+        let (keys, seeded) = key_res?;
+        let (m, seg0) = media_res?;
+        (
+            m,
+            seg0,
+            DecKind::Keys {
+                src: Box::new(keys),
+                adam_id: adam_id.to_string(),
+            },
+            seeded,
+        )
     } else {
-        // wrapper-v2 TCP decrypt service — connect + first fragment are
-        // the connectivity proof; skd keys are never extracted, the
-        // service decrypts sample ciphertext directly.
+        // wrapper-v2 TCP decrypt service: connect first (fails in <1ms if a
+        // local wrapper is down, before spending bandwidth on init+seg[0]);
+        // connect + first fragment decrypt are the connectivity proof.
         let addr = w.strip_prefix("tcp://").unwrap_or(w);
-        DecKind::Wrapper {
-            conn: WrapperTcp::connect(addr)?,
-            adam_id: adam_id.to_string(),
-        }
+        let conn = WrapperTcp::connect(addr)?;
+        let (m, seg0) = build_media_playlist_with_seg0(&http, file_url, map_range, segs, total)?;
+        (
+            m,
+            seg0,
+            DecKind::Wrapper {
+                conn,
+                adam_id: adam_id.to_string(),
+            },
+            HashMap::new(),
+        )
     };
 
     let mut vm = VirtualMedia::new(http, m, dec_kind);
+    if !seeded_keys.is_empty() {
+        vm.seed_keys(seeded_keys);
+    }
+    if let Some(seg0) = preloaded_seg0 {
+        vm.preload_raw(0, seg0);
+    }
     // pre-load first fragment so playback starts with decryption proven
     vm.load_seg(0)?;
     Ok(vm)
@@ -2026,17 +2275,38 @@ pub fn open_aac(
         storefront: http.storefront.clone(),
     };
     let tr = wp.track(adam_id)?;
-    let cert = wp.widevine_cert(&tr.cert_url)?;
-    crate::operation::check().map_err(|e| Error::Http(e.to_string()))?;
-    let mut sess = crate::CdmSession::open(cdm_so, storage_dir)?;
-    sess.set_server_certificate(&cert)?;
-    let ch = sess.license_challenge(&tr.kid)?;
-    let (lic, renew) = wp.acquire_license(&tr.license_url, &ch, &tr.kid_data_uri, adam_id)?;
-    crate::operation::check().map_err(|e| Error::Http(e.to_string()))?;
-    sess.update(&lic)?;
-    if !sess.has_usable_key() {
-        return Err(Error::Cdm("no usable key after license".into()));
-    }
+    // Reuse the m3u8 already fetched inside WebPlayback::track() instead of
+    // requesting it a second time, and download init+seg[0] in parallel with
+    // Widevine cert/CDM/license setup.
+    let (file_url, map_range, segs, total) = parse_media_playlist(&tr.m3u8_text, &tr.url_m3u8)?;
+    let operation = crate::operation::current();
+    let (media_res, license_res) = std::thread::scope(|scope| {
+        let media_handle = scope.spawn(|| -> Res<(MediaPlaylist, Option<Vec<u8>>)> {
+            let _scope = operation.as_ref().map(crate::operation::Operation::enter);
+            build_media_playlist_with_seg0(&http, file_url, map_range, segs, total)
+        });
+        let lic = (|| -> Res<(crate::CdmSession, Option<u64>)> {
+            let cert = wp.widevine_cert(&tr.cert_url)?;
+            crate::operation::check().map_err(|e| Error::Http(e.to_string()))?;
+            let mut sess = crate::CdmSession::open(cdm_so, storage_dir)?;
+            sess.set_server_certificate(&cert)?;
+            let ch = sess.license_challenge(&tr.kid)?;
+            let (lic, renew) =
+                wp.acquire_license(&tr.license_url, &ch, &tr.kid_data_uri, adam_id)?;
+            crate::operation::check().map_err(|e| Error::Http(e.to_string()))?;
+            sess.update(&lic)?;
+            if !sess.has_usable_key() {
+                return Err(Error::Cdm("no usable key after license".into()));
+            }
+            Ok((sess, renew))
+        })();
+        let media = media_handle
+            .join()
+            .unwrap_or_else(|_| Err(Error::Http("aac media worker panicked".into())));
+        (media, lic)
+    });
+    let (sess, renew) = license_res?;
+    let (m, preloaded_seg0) = media_res?;
     let renew = renew.map(|a| RenewCtx {
         license_url: tr.license_url.clone(),
         key_uri: tr.kid_data_uri.clone(),
@@ -2045,8 +2315,10 @@ pub fn open_aac(
         started: std::time::Instant::now(),
         after_secs: a,
     });
-    let m = open_media_playlist(&http, &tr.url_m3u8)?;
     let mut vm = VirtualMedia::new(http, m, DecKind::Cdm { sess, renew });
+    if let Some(seg0) = preloaded_seg0 {
+        vm.preload_raw(0, seg0);
+    }
     vm.load_seg(0)?;
     Ok(vm)
 }
@@ -2779,5 +3051,146 @@ mod tests {
     #[test]
     fn the_credentialed_agent_is_created_once() {
         assert!(std::ptr::eq(token_agent(), token_agent()));
+    }
+
+    #[test]
+    fn contiguous_init_and_seg0_coalesce_into_a_single_range_fetch() {
+        let mut calls = Vec::new();
+        let seg0 = Seg {
+            offset: 100,
+            size: 250,
+            key_uri: None,
+            dur: 6.0,
+        };
+        let (init, preloaded) = fetch_init_and_seg0_with((0, 100), Some(&seg0), |off, len| {
+            calls.push((off, len));
+            Ok((0..len as usize).map(|i| (i % 251) as u8).collect())
+        })
+        .unwrap();
+        assert_eq!(calls, vec![(0, 350)]);
+        assert_eq!(init.len(), 100);
+        assert_eq!(preloaded.as_ref().map(Vec::len), Some(250));
+        assert_eq!(preloaded.unwrap()[0], 100u8);
+
+        // Non-contiguous seg[0] falls back cleanly to fetching init alone.
+        let mut non_contig_calls = Vec::new();
+        let gap_seg0 = Seg {
+            offset: 200,
+            size: 250,
+            key_uri: None,
+            dur: 6.0,
+        };
+        let (init2, preloaded2) =
+            fetch_init_and_seg0_with((0, 100), Some(&gap_seg0), |off, len| {
+                non_contig_calls.push((off, len));
+                Ok(vec![42u8; len as usize])
+            })
+            .unwrap();
+        assert_eq!(non_contig_calls, vec![(0, 100)]);
+        assert_eq!(init2.len(), 100);
+        assert!(preloaded2.is_none());
+
+        // Oversized combined range stays bounded and fetches init alone.
+        let mut big_calls = Vec::new();
+        let big_seg0 = Seg {
+            offset: 100,
+            size: COALESCE_INIT_SEG0_MAX_BYTES,
+            key_uri: None,
+            dur: 6.0,
+        };
+        let (init3, preloaded3) =
+            fetch_init_and_seg0_with((0, 100), Some(&big_seg0), |off, len| {
+                big_calls.push((off, len));
+                Ok(vec![7u8; len as usize])
+            })
+            .unwrap();
+        assert_eq!(big_calls, vec![(0, 100)]);
+        assert_eq!(init3.len(), 100);
+        assert!(preloaded3.is_none());
+    }
+
+    #[test]
+    fn seeded_aes_keys_are_reused_without_requerying_key_source() {
+        struct CountingKeySource {
+            calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+            key: [u8; 16],
+        }
+        impl KeySource for CountingKeySource {
+            fn content_key(&mut self, _adam_id: &str, _skd_uri: &str) -> Res<[u8; 16]> {
+                self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Ok(self.key)
+            }
+        }
+
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let key = [0x11u8; 16];
+        let mut seeded = HashMap::new();
+        seeded.insert("skd://itunes.apple.com/track-key".to_string(), key);
+        let mut dec = Dec::Aes {
+            src: Box::new(CountingKeySource {
+                calls: std::sync::Arc::clone(&calls),
+                key,
+            }),
+            adam_id: "123".to_string(),
+            keys: seeded,
+        };
+        let iv = [0x22u8; 16];
+        let mut sample = [0x33u8; 16];
+        dec.decrypt_sample(
+            Some("skd://itunes.apple.com/track-key"),
+            &SampleCrypto {
+                kid: &[0u8; 16],
+                scheme: 2,
+                iv: &iv,
+                subs: &[],
+                pattern: (0, 0),
+            },
+            &mut sample,
+        )
+        .unwrap();
+        assert_eq!(
+            calls.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "seeded key must be reused without another KeySource lookup"
+        );
+    }
+
+    #[test]
+    fn fragment_base_decode_time_parses_v0_and_v1_tfdt() {
+        let mut v0 = vec![0u8, 0, 0, 0];
+        v0.extend_from_slice(&44_100u32.to_be_bytes());
+        let frag_v0 = bx(b"moof", &bx(b"traf", &bx(b"tfdt", &v0)));
+        assert_eq!(fragment_base_decode_time(&frag_v0), Some(44_100));
+
+        let mut v1 = vec![1u8, 0, 0, 0];
+        v1.extend_from_slice(&12_345_678_901u64.to_be_bytes());
+        let frag_v1 = bx(b"moof", &bx(b"traf", &bx(b"tfdt", &v1)));
+        assert_eq!(fragment_base_decode_time(&frag_v1), Some(12_345_678_901));
+
+        let no_tfdt = bx(b"moof", &bx(b"traf", &bx(b"tfhd", &[0u8; 8])));
+        assert_eq!(fragment_base_decode_time(&no_tfdt), None);
+    }
+
+    #[test]
+    fn seg_cache_evicts_farthest_segments_and_keeps_active_segment() {
+        let mut bufs: HashMap<usize, Vec<u8>> = HashMap::new();
+        let mut bytes = 0usize;
+        for i in 0..5 {
+            bufs.insert(i, vec![i as u8; 100]);
+            bytes += 100;
+        }
+        evict_seg_cache(&mut bufs, &mut bytes, 3, 250);
+        assert!(bytes <= 250);
+        assert!(bufs.contains_key(&3), "active segment must remain cached");
+        assert!(
+            !bufs.contains_key(&0) && !bufs.contains_key(&1),
+            "farthest segments must be evicted first"
+        );
+        // Even if the single active segment exceeds max_bytes, it is kept.
+        bufs.clear();
+        bufs.insert(7, vec![9u8; 500]);
+        bytes = 500;
+        evict_seg_cache(&mut bufs, &mut bytes, 7, 100);
+        assert!(bufs.contains_key(&7));
     }
 }

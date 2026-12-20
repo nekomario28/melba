@@ -162,23 +162,46 @@ static void* host_for(int, void* ud) { return ud; }
 // session's resolve can answer another's wait.
 std::atomic<uint32_t> next_promise{1};
 
+using CreateCdmFn = void* (*)(int, const char*, uint32_t,
+                              void* (*)(int, void*), void*);
+struct LoadedCdmModule {
+  void* dl = nullptr;
+  CreateCdmFn create = nullptr;
+};
+// Guard dlopen + one-time InitializeCdmModule_4 across concurrent sessions
+// (e.g. next-track prefetch alongside active playback) and reuse the already-
+// mapped handle per validated path.
+std::mutex g_module_mu;
+std::map<std::string, LoadedCdmModule> g_loaded_modules;
+
 }  // namespace
 
 extern "C" {
 
 MelbaCdm* melba_cdm_create(const char* so_path, const char* storage_dir) {
+  LoadedCdmModule mod;
+  {
+    std::lock_guard<std::mutex> lk(g_module_mu);
+    auto it = g_loaded_modules.find(so_path);
+    if (it != g_loaded_modules.end()) {
+      mod = it->second;
+    } else {
+      void* dl = dlopen(so_path, RTLD_NOW);
+      if (!dl) return nullptr;
+      auto init = (void (*)())dlsym(dl, "InitializeCdmModule_4");
+      auto create = (CreateCdmFn)dlsym(dl, "CreateCdmInstance");
+      if (!init || !create) { dlclose(dl); return nullptr; }
+      init();
+      mod = {dl, create};
+      g_loaded_modules.emplace(so_path, mod);
+    }
+  }
   auto* s = new MelbaCdmImpl();
   s->store_dir = storage_dir;
-  s->dl = dlopen(so_path, RTLD_NOW);
-  if (!s->dl) { delete s; return nullptr; }
-  auto init = (void (*)())dlsym(s->dl, "InitializeCdmModule_4");
-  auto create = (void* (*)(int, const char*, uint32_t,
-                           void* (*)(int, void*), void*))dlsym(s->dl, "CreateCdmInstance");
-  if (!init || !create) { dlclose(s->dl); delete s; return nullptr; }
-  init();
+  s->dl = mod.dl;
   const char* ks = "com.widevine.alpha";
-  void* raw = create(10, ks, strlen(ks), host_for, s);
-  if (!raw) { dlclose(s->dl); delete s; return nullptr; }
+  void* raw = mod.create(10, ks, strlen(ks), host_for, s);
+  if (!raw) { delete s; return nullptr; }
   s->cdm = static_cast<cdm::ContentDecryptionModule_10*>(raw);
   s->cdm->Initialize(false, true, false);
   return reinterpret_cast<MelbaCdm*>(s);

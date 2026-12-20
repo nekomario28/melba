@@ -540,6 +540,33 @@ impl Property<PropertyKind> {
                     ctx.input.mode().discriminant().to_string(),
                     style,
                 ))),
+                StatusProperty::KeyHints() => {
+                    let chord = ctx.key_resolver.buffer_to_string();
+                    let hints = if ctx.input.is_insert_mode() {
+                        " [INSERT]  Enter:Confirm  Esc:Normal mode"
+                    } else {
+                        match ctx.active_tab.0.as_str() {
+                            "Queue" => {
+                                " Enter:Play  p:Pause  d:Del  D:Clear  r:Fav  z:Repeat  x:Shuf  ^x:Menu  ?:Help"
+                            }
+                            "Playlists" => {
+                                " Enter:Open  P:Play  a:Queue  D:Del  r:Fav  /:Filter  ^x:Menu  ?:Help"
+                            }
+                            "Search" => {
+                                " i:Query  j/k:Move  l/Enter:Open  P:Play  h/Esc:Back  a:Queue  ^x:Menu  ?:Help"
+                            }
+                            _ => " Enter:Open  P:Play  a:Queue  r:Fav  /:Filter  ^x:Menu  ?:Help",
+                        }
+                    };
+                    if chord.is_empty() {
+                        Some(Either::Left(Span::styled(hints, style)))
+                    } else {
+                        Some(Either::Left(Span::styled(
+                            format!(" [{chord}] {hints}"),
+                            style,
+                        )))
+                    }
+                }
                 StatusProperty::SampleRate() => status.samplerate().map_or_else(
                     || self.default_as_span(song, ctx, tag_separator, strategy),
                     |v| Some(Either::Left(Span::styled(v.to_string(), style))),
@@ -723,21 +750,24 @@ impl SizedPaneOrSplit {
                         .borders(pane.borders)
                         .border_set((&pane.border_symbols).into());
                     let bg_color = pane.background_color;
-                    if pane.border_title.is_empty() {
-                        let pane_area = block.inner(area);
-                        pane_callback(pane, pane_area, block, area, bg_color, &mut custom_data)?;
-                    } else {
-                        let templs = PropertyTemplates::new(&pane.border_title);
+                    let templs;
+                    if !pane.border_title.is_empty() {
+                        templs = PropertyTemplates::new(&pane.border_title);
                         let title = templs.format(song, ctx, &ctx.config);
 
                         block = block
                             .title(title)
                             .title_position(pane.border_title_position)
                             .title_alignment(pane.border_title_alignment);
-
-                        let pane_area = block.inner(area);
-                        pane_callback(pane, pane_area, block, area, bg_color, &mut custom_data)?;
                     }
+                    if matches!(pane.pane, PaneType::ProgressBar)
+                        && pane.borders.contains(ratatui::widgets::Borders::TOP)
+                        && let Some(title) = quality_top_title(ctx)
+                    {
+                        block = block.title_top(title);
+                    }
+                    let pane_area = block.inner(area);
+                    pane_callback(pane, pane_area, block, area, bg_color, &mut custom_data)?;
                 }
                 SizedPaneOrSplit::Split {
                     direction,
@@ -763,40 +793,94 @@ impl SizedPaneOrSplit {
                         .border_style(border_style)
                         .border_set(border_symbols.into());
 
-                    if border_title.is_empty() {
-                        let pane_areas = block.inner(area);
-                        let areas = Layout::new(*direction, constraints).split(pane_areas);
-                        split_callback(block, area, *background_color, &mut custom_data)?;
-                        stack.extend(
-                            areas
-                                .iter()
-                                .enumerate()
-                                .map(|(idx, area)| (&panes[idx].pane, *area)),
-                        );
-                    } else {
-                        let templs = PropertyTemplates::new(border_title);
+                    let templs;
+                    if !border_title.is_empty() {
+                        templs = PropertyTemplates::new(border_title);
                         let title = templs.format(song, ctx, &ctx.config);
                         block = block
                             .title(title)
                             .title_position(*border_title_position)
                             .title_alignment(*border_title_alignment);
-
-                        let pane_areas = block.inner(area);
-                        let areas = Layout::new(*direction, constraints).split(pane_areas);
-                        split_callback(block, area, *background_color, &mut custom_data)?;
-                        stack.extend(
-                            areas
-                                .iter()
-                                .enumerate()
-                                .map(|(idx, area)| (&panes[idx].pane, *area)),
-                        );
                     }
+                    if borders.contains(ratatui::widgets::Borders::TOP)
+                        && owns_progress_bar_chrome(panes)
+                    {
+                        if let Some(title) = quality_top_title(ctx) {
+                            block = block.title_top(title);
+                        }
+                        if borders.contains(ratatui::widgets::Borders::BOTTOM)
+                            && let Some(summary) = queue_summary_bottom_title(ctx)
+                        {
+                            block = block.title_bottom(summary);
+                        }
+                    }
+
+                    let pane_areas = block.inner(area);
+                    let areas = Layout::new(*direction, constraints).split(pane_areas);
+                    split_callback(block, area, *background_color, &mut custom_data)?;
+                    stack.extend(
+                        areas
+                            .iter()
+                            .enumerate()
+                            .map(|(idx, area)| (&panes[idx].pane, *area)),
+                    );
                 }
             }
         }
 
         Ok(())
     }
+}
+
+fn owns_progress_bar_chrome(panes: &[crate::config::tabs::SizedSubPane]) -> bool {
+    panes.iter().any(|sub| match &sub.pane {
+        SizedPaneOrSplit::Pane(p) => matches!(p.pane, PaneType::ProgressBar),
+        SizedPaneOrSplit::Split { borders, panes, .. } => {
+            !borders.intersects(ratatui::widgets::Borders::TOP | ratatui::widgets::Borders::BOTTOM)
+                && owns_progress_bar_chrome(panes)
+        }
+    })
+}
+
+fn quality_top_title(ctx: &Ctx) -> Option<ratatui::text::Line<'static>> {
+    use ratatui::{
+        style::{Modifier, Style},
+        text::Line,
+    };
+
+    let quality = ctx.status.quality_label()?;
+    let style = if ctx.status.verdict.as_deref() == Some("BITPERFECT") {
+        Style::default()
+            .fg(Color::Green)
+            .add_modifier(Modifier::BOLD)
+    } else if ctx.status.codec.as_deref() == Some("alac") {
+        Style::default()
+            .fg(Color::Cyan)
+            .add_modifier(Modifier::BOLD)
+    } else {
+        Style::default().fg(Color::Gray)
+    };
+    Some(
+        Line::from(vec![
+            Span::raw(" "),
+            Span::styled(quality, style),
+            Span::raw(" "),
+        ])
+        .left_aligned(),
+    )
+}
+
+fn queue_summary_bottom_title(ctx: &Ctx) -> Option<ratatui::text::Line<'static>> {
+    use ratatui::{style::Style, text::Line};
+
+    if ctx.queue.is_empty() {
+        return None;
+    }
+    let count = ctx.queue.len();
+    let noun = if count == 1 { "song" } else { "songs" };
+    let total = ctx.cached_queue_time_total.to_string();
+    let label = format!(" {count} {noun} \u{b7} {total} ");
+    Some(Line::from(Span::styled(label, Style::default().fg(Color::Gray))).right_aligned())
 }
 
 #[cfg(test)]

@@ -33,7 +33,7 @@ sh packaging/install.sh
 melba
 ```
 
-`packaging/install.sh` は `~/.local/opt/melba` に `melba`・`melbad`・`melba-tui` を配置し、`~/.local/bin` にコマンドリンクとデスクトップエントリを作成します（`melbad` はデスクトップ起動時に自動起動。端末から `melba-tui` で TUI を起動、`melba-tui --fixture` でデモデータ表示も可能）。別レイアウトやパッケージ手順、および ALAC 用の外部サービス導入は [インストール詳細](docs/installation.md) を参照してください。wrapper・rootfs・アカウント情報は Melba に同梱されません。
+`packaging/install.sh` は `~/.local/opt/melba` に `melba`・`melbad`・`melba-tui` を配置し、`~/.local/bin` にコマンドリンクとデスクトップエントリを作成します（`melba` と `melba-tui` はどちらも必要に応じて `melbad` を自動起動・共有し、最後のフロントエンドが終了したときに `melbad` も停止します。`melba-tui --fixture` でオフラインのデモデータ表示も可能）。別レイアウトやパッケージ手順、および ALAC 用の外部サービス導入は [インストール詳細](docs/installation.md) を参照してください。wrapper・rootfs・アカウント情報は Melba に同梱されません。
 
 ## 初回再生の確認
 

@@ -38,11 +38,11 @@ impl Widget for ProgressBar<'_> {
             self.track_style,
         );
 
-        let filled_cols = ((len as f32 * self.value).round() as u16).min(len);
+        let last_idx = len.saturating_sub(1);
+        let filled_cols = ((f32::from(last_idx) * self.value).round() as u16).min(last_idx);
 
         for i in 0..len {
             let x = left + i;
-            let last_idx = len.saturating_sub(1);
 
             let (char, style) = if i == 0 && self.use_track_when_empty && filled_cols == 0 {
                 // start char
@@ -212,5 +212,35 @@ mod tests {
         assert_eq!(buf[(2, 0)].symbol(), "B");
         assert_eq!(buf[(3, 0)].symbol(), "B");
         assert_eq!(buf[(4, 0)].symbol(), "B");
+    }
+
+    #[test]
+    fn click_ratio_lands_thumb_on_exact_clicked_column() {
+        let width: u16 = 80;
+        let last_idx = width - 1;
+        let area = Rect::new(0, 0, width, 1);
+
+        for col in 1..last_idx {
+            let ratio = f32::from(col) / f32::from(last_idx);
+            let wg = ProgressBar {
+                start_char: "━",
+                elapsed_char: "━",
+                thumb_char: "╸",
+                track_char: "━",
+                end_char: "━",
+                value: ratio,
+                ..Default::default()
+            };
+            let mut buf = Buffer {
+                area,
+                content: vec![Cell::default(); usize::from(width)],
+            };
+            wg.render(area, &mut buf);
+            assert_eq!(
+                buf[(col, 0)].symbol(),
+                "╸",
+                "clicking column {col}/{last_idx} must render thumb at exact column {col}"
+            );
+        }
     }
 }

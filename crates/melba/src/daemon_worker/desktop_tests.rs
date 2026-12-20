@@ -394,6 +394,59 @@ fn desktop_shutdown_stops_its_daemon_but_an_isolated_client_does_not() {
     runtime.shutdown_timeout(Duration::from_millis(200));
 }
 
+#[test]
+fn desktop_shutdown_keeps_daemon_alive_while_another_frontend_holds_lease() {
+    const NAME: &str = "daemon_worker::desktop_tests::desktop_shutdown_keeps_daemon_alive_while_another_frontend_holds_lease";
+    if !private_case(NAME) {
+        return;
+    }
+    let (events, _) = std::sync::mpsc::channel();
+    let probe = worker(events);
+    let mut daemon = start_fixture(&probe);
+    assert!(probe.daemon_available());
+
+    let tui_lease = melba_core::FrontendLease::acquire().unwrap();
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+
+    // GUI shuts down while melba-tui still holds a lease -> melbad must stay alive.
+    let (events, _) = std::sync::mpsc::channel();
+    let (commands, receiver) = tokio::sync::mpsc::unbounded_channel();
+    commands.send(Command::Shutdown).unwrap();
+    runtime.block_on(worker(events).run(receiver, false, true));
+    assert!(
+        probe.daemon_available(),
+        "GUI shutdown must keep melbad running while melba-tui holds an active lease"
+    );
+
+    // Once melba-tui releases its lease, GUI shutdown stops melbad cleanly.
+    drop(tui_lease);
+    let (events, _) = std::sync::mpsc::channel();
+    let (commands, receiver) = tokio::sync::mpsc::unbounded_channel();
+    commands.send(Command::Shutdown).unwrap();
+    runtime.block_on(worker(events).run(receiver, false, true));
+    assert!(
+        !probe.daemon_available(),
+        "GUI shutdown must stop melbad once no other frontend remains"
+    );
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while matches!(daemon.0.try_wait(), Ok(None)) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(
+        daemon
+            .0
+            .try_wait()
+            .unwrap()
+            .expect("daemon must exit")
+            .success()
+    );
+    runtime.shutdown_timeout(Duration::from_millis(200));
+}
+
 struct Feed {
     source: crate::updates::Source,
     requests: Arc<std::sync::Mutex<Vec<String>>>,

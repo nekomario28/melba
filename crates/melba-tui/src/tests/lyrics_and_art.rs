@@ -107,7 +107,10 @@ fn synced_lyrics_center_current_line(
     let mut pane = LyricsPane::new(&ctx);
     pane.on_query_finished(
         LYRICS,
-        QueryResult::Lyrics(Some(synced_lyrics())),
+        QueryResult::Lyrics {
+            uri: String::new(),
+            lyrics: Some(synced_lyrics()),
+        },
         true,
         &ctx,
     )
@@ -121,6 +124,82 @@ fn synced_lyrics_center_current_line(
     );
     assert!(rows[middle - 1].contains("first invented line"));
     assert!(rows[middle + 1].contains("third invented line"));
+}
+
+#[rstest]
+fn clicking_synced_lyric_seeks_with_millisecond_precision(
+    app_event_channel: (Sender<AppEvent>, Receiver<AppEvent>),
+    work_request_channel: (Sender<WorkRequest>, Receiver<WorkRequest>),
+    client_request_channel: (Sender<ClientRequest>, Receiver<ClientRequest>),
+) {
+    let client_rx = client_request_channel.1.clone();
+    let mut ctx = ctx(
+        app_event_channel,
+        work_request_channel,
+        client_request_channel,
+    );
+    ctx.status.state = State::Play;
+    ctx.status.duration = Duration::from_secs(120);
+    ctx.status.elapsed = Duration::from_millis(44_800);
+
+    let sub_second_lyrics = Lyrics {
+        synced: true,
+        instrumental: false,
+        lines: vec![
+            line(Some(42_200), "previous line"),
+            line(Some(45_650), "clicked sub-second line"),
+            line(Some(49_100), "following line"),
+        ],
+    };
+
+    let mut pane = LyricsPane::new(&ctx);
+    pane.on_query_finished(
+        LYRICS,
+        QueryResult::Lyrics {
+            uri: String::new(),
+            lyrics: Some(sub_second_lyrics),
+        },
+        true,
+        &ctx,
+    )
+    .unwrap();
+
+    let rows = render_pane(&mut pane, &ctx, 80, 5);
+    let middle = (5 - 1) / 2;
+    assert!(rows[middle].contains("previous line"));
+    assert!(rows[middle + 1].contains("clicked sub-second line"));
+
+    // Click the sub-second line directly below the active row.
+    pane.handle_mouse_event(
+        crate::shared::mouse_event::MouseEvent {
+            x: 10,
+            y: (middle + 1) as u16,
+            kind: crate::shared::mouse_event::MouseEventKind::LeftClick,
+        },
+        &ctx,
+    )
+    .unwrap();
+
+    // Optimistic render must immediately center the clicked line.
+    let rows_after = render_pane(&mut pane, &ctx, 80, 5);
+    assert!(
+        rows_after[middle].contains("clicked sub-second line"),
+        "clicked lyric should immediately become active, got {rows_after:?}"
+    );
+
+    // Execute the queued backend command against a Fixture and verify exact
+    // millisecond seek (45_650ms), NOT integer-second truncated 45_000ms.
+    let mut fixture = crate::backend::Fixture::default();
+    fixture.pause(true).unwrap();
+    while let Ok(req) = client_rx.try_recv() {
+        if let crate::backend::BackendRequest::Command(cmd) = req {
+            (cmd.callback)(&mut fixture).unwrap();
+        }
+    }
+    assert_eq!(
+        fixture.get_status().unwrap().elapsed,
+        Duration::from_millis(45_650)
+    );
 }
 
 #[rstest]
@@ -143,8 +222,16 @@ fn unsynced_lyrics_render_and_scroll(
     };
 
     let mut pane = LyricsPane::new(&ctx);
-    pane.on_query_finished(LYRICS, QueryResult::Lyrics(Some(lyrics)), true, &ctx)
-        .unwrap();
+    pane.on_query_finished(
+        LYRICS,
+        QueryResult::Lyrics {
+            uri: String::new(),
+            lyrics: Some(lyrics),
+        },
+        true,
+        &ctx,
+    )
+    .unwrap();
 
     let rows = render_pane(&mut pane, &ctx, 80, 20);
     assert!(rows[0].contains("plain line 0"));
@@ -178,14 +265,30 @@ fn instrumental_and_missing_lyrics_render(
         instrumental: true,
         lines: Vec::new(),
     };
-    pane.on_query_finished(LYRICS, QueryResult::Lyrics(Some(instrumental)), true, &ctx)
-        .unwrap();
+    pane.on_query_finished(
+        LYRICS,
+        QueryResult::Lyrics {
+            uri: String::new(),
+            lyrics: Some(instrumental),
+        },
+        true,
+        &ctx,
+    )
+    .unwrap();
     let rows = render_pane(&mut pane, &ctx, 80, 20);
     let middle = (20 - 1) / 2;
     assert!(rows[middle].contains("Instrumental"), "got {rows:?}");
 
-    pane.on_query_finished(LYRICS, QueryResult::Lyrics(None), true, &ctx)
-        .unwrap();
+    pane.on_query_finished(
+        LYRICS,
+        QueryResult::Lyrics {
+            uri: String::new(),
+            lyrics: None,
+        },
+        true,
+        &ctx,
+    )
+    .unwrap();
     let rows = render_pane(&mut pane, &ctx, 80, 20);
     assert!(
         rows.iter().all(|r| r.trim().is_empty()),
@@ -550,4 +653,156 @@ fn artists_config_sorts_and_formats_album_level(
         .collect();
     // Name sort -> Apple first; NameOnly display -> no year suffix.
     assert_eq!(names, vec!["Apple".to_string(), "Zebra".to_string()]);
+}
+
+#[rstest]
+fn stale_lyrics_response_is_dropped_and_current_response_triggers_render(
+    app_event_channel: (Sender<AppEvent>, Receiver<AppEvent>),
+    work_request_channel: (Sender<WorkRequest>, Receiver<WorkRequest>),
+    client_request_channel: (Sender<ClientRequest>, Receiver<ClientRequest>),
+) {
+    let app_rx = app_event_channel.1.clone();
+    let mut ctx = ctx(
+        app_event_channel,
+        work_request_channel,
+        client_request_channel,
+    );
+    ctx.status.state = State::Play;
+    ctx.status.elapsed = Duration::from_millis(500);
+    ctx.set_current_song(Some(crate::model::Song {
+        id: 1,
+        file: "stream:track-b".to_owned(),
+        ..Default::default()
+    }));
+
+    let mut pane = LyricsPane::new(&ctx);
+    let track_b_lyrics = Lyrics {
+        synced: true,
+        instrumental: false,
+        lines: vec![line(Some(0), "track B active line")],
+    };
+    pane.on_query_finished(
+        LYRICS,
+        QueryResult::Lyrics {
+            uri: "stream:track-b".to_owned(),
+            lyrics: Some(track_b_lyrics),
+        },
+        true,
+        &ctx,
+    )
+    .unwrap();
+    // Accepting lyrics must request a render immediately.
+    assert!(
+        matches!(app_rx.try_recv(), Ok(AppEvent::RequestRender)),
+        "lyrics arrival must request a UI render"
+    );
+
+    // Out-of-order slow response for the previous track must be dropped.
+    let stale_a_lyrics = Lyrics {
+        synced: true,
+        instrumental: false,
+        lines: vec![line(Some(0), "stale track A line")],
+    };
+    pane.on_query_finished(
+        LYRICS,
+        QueryResult::Lyrics {
+            uri: "stream:track-a".to_owned(),
+            lyrics: Some(stale_a_lyrics),
+        },
+        true,
+        &ctx,
+    )
+    .unwrap();
+
+    let rows = render_pane(&mut pane, &ctx, 60, 5);
+    let middle = (5 - 1) / 2;
+    assert!(
+        rows[middle].contains("track B active line"),
+        "stale track-a response must not overwrite track-b lyrics, got {rows:?}"
+    );
+    assert!(
+        !rows.iter().any(|r| r.contains("stale track A line")),
+        "stale track-a text must never render, got {rows:?}"
+    );
+}
+
+#[rstest]
+fn album_art_drops_stale_response_and_refreshes_on_artwork_changed(
+    app_event_channel: (Sender<AppEvent>, Receiver<AppEvent>),
+    work_request_channel: (Sender<WorkRequest>, Receiver<WorkRequest>),
+    client_request_channel: (Sender<ClientRequest>, Receiver<ClientRequest>),
+) {
+    use crate::{
+        shared::album_art::ALBUM_ART,
+        ui::{UiEvent, panes::album_art::AlbumArtPane},
+    };
+
+    let work_rx = work_request_channel.1.clone();
+    let client_rx = client_request_channel.1.clone();
+    let mut ctx = ctx(
+        app_event_channel,
+        work_request_channel,
+        client_request_channel,
+    );
+    let mut cfg = (*ctx.config).clone();
+    cfg.album_art.method = crate::config::album_art::ImageMethod::Block;
+    ctx.config = Arc::new(cfg);
+    ctx.status.state = State::Play;
+    ctx.set_current_song(Some(crate::model::Song {
+        id: 0,
+        file: "stream:track-1".to_owned(),
+        ..Default::default()
+    }));
+
+    let mut pane = AlbumArtPane::new(&ctx);
+    pane.calculate_areas(ratatui::prelude::Rect::new(0, 0, 20, 10), &ctx)
+        .unwrap();
+    pane.before_show(&ctx).unwrap();
+    // Drain initial fetch (no art_url yet).
+    assert!(client_rx.try_recv().is_ok());
+
+    // A stale AlbumArt response for a different URI must be ignored (no ResizeImage).
+    pane.on_query_finished(
+        ALBUM_ART,
+        QueryResult::AlbumArt {
+            uri: "stream:other-track".to_owned(),
+            data: Some(vec![1, 2, 3, 4]),
+        },
+        true,
+        &ctx,
+    )
+    .unwrap();
+    assert!(
+        work_rx.try_recv().is_err(),
+        "stale album art response must not trigger image encode"
+    );
+
+    // Late-arriving art_url for the SAME track URI + UiEvent::ArtworkChanged
+    // must trigger a fresh fetch instead of being deduplicated away.
+    let mut hydrated = crate::model::Song {
+        id: 0,
+        file: "stream:track-1".to_owned(),
+        ..Default::default()
+    };
+    hydrated.metadata.insert(
+        "art_url".to_owned(),
+        "https://example.invalid/cover.jpg".to_owned().into(),
+    );
+    ctx.set_current_song(Some(hydrated));
+    pane.on_event(&mut UiEvent::ArtworkChanged, true, &ctx)
+        .unwrap();
+    assert!(
+        client_rx.try_recv().is_ok(),
+        "ArtworkChanged with new art_url on the same track must re-fetch cover"
+    );
+
+    // When hidden, SongChanged clears cached key so returning re-fetches even
+    // for the same URI.
+    pane.on_event(&mut UiEvent::SongChanged, false, &ctx)
+        .unwrap();
+    pane.before_show(&ctx).unwrap();
+    assert!(
+        client_rx.try_recv().is_ok(),
+        "hidden SongChanged must invalidate cached art key for next before_show"
+    );
 }

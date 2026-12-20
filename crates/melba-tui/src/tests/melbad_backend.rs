@@ -558,8 +558,11 @@ impl FakeService {
     /// Registers the fake service on `bus` and serves it on a thread. With
     /// `expose_empty`, `MelbaQueueEmpty` appears in introspection.
     fn start(bus: &TestBus, state: Fake) -> Self {
-        let conn =
-            Arc::new(SyncConnection::new_address(&bus.address).expect("service bus connect"));
+        Self::start_on_address(&bus.address, state)
+    }
+
+    fn start_on_address(address: &str, state: Fake) -> Self {
+        let conn = Arc::new(SyncConnection::new_address(address).expect("service bus connect"));
         conn.request_name(BUS_NAME, false, false, false)
             .expect("own test service name");
         let delay_ms = state.delay_ms;
@@ -720,9 +723,18 @@ impl FakeService {
                 );
             }
         });
-        cr.insert(OBJECT_PATH, &[token], state.clone());
-        let serve_conn = conn.clone();
         let shutdown = Arc::new(AtomicU64::new(0));
+        let quit_shutdown = shutdown.clone();
+        let root_token = cr.register("org.mpris.MediaPlayer2", move |b| {
+            let quit_shutdown = quit_shutdown.clone();
+            b.method("Quit", (), (), move |_, s: &mut Arc<Mutex<Fake>>, ()| {
+                s.lock().unwrap().calls.push("Quit".into());
+                quit_shutdown.store(1, Ordering::Relaxed);
+                Ok(())
+            });
+        });
+        cr.insert(OBJECT_PATH, &[root_token, token], state.clone());
+        let serve_conn = conn.clone();
         let serve_shutdown = shutdown.clone();
         let serve = std::thread::spawn(move || {
             // `start_receive` needs a `Sync` callback; `Crossroads` is not
@@ -739,8 +751,9 @@ impl FakeService {
                 }),
             );
             while serve_shutdown.load(Ordering::Relaxed) == 0 {
-                let _ = serve_conn.process(Duration::from_millis(100));
+                let _ = serve_conn.process(Duration::from_millis(50));
             }
+            let _ = serve_conn.release_name(BUS_NAME);
         });
         Self {
             conn,
@@ -1066,6 +1079,28 @@ fn seek_set_names_the_trackid_relative_uses_seek() {
 }
 
 #[test]
+fn seek_current_ms_sends_microseconds_without_premature_player_event() {
+    let bus = TestBus::spawn();
+    let service = FakeService::start(&bus, playing_fake(2, 0));
+    let mut backend = Melbad::with_address(&bus.address);
+    backend.get_status().unwrap();
+    let _ = backend.take_events();
+
+    backend.seek_current_ms(45_650).unwrap();
+    let calls = service.calls();
+    assert!(
+        calls.iter().any(|c| c == "SetPosition(/track/0,45650000)"),
+        "expected sub-second SetPosition in microseconds, got {calls:?}"
+    );
+    // Must not emit a synthetic Player event before melbad applies Cmd::Seek,
+    // which would prematurely clear the UI's pending_seek hold.
+    assert!(
+        backend.take_events().is_empty(),
+        "seek_current_ms should not push a premature synthetic Player event"
+    );
+}
+
+#[test]
 fn disconnected_lifecycle() {
     let bus = TestBus::spawn();
     status_log(); // install the capture logger before any warn can fire
@@ -1181,6 +1216,39 @@ fn quality_label_matches_the_gui() {
     assert_eq!(
         with_sink.quality_label().as_deref(),
         Some("ALAC \u{b7} LOSSLESS \u{b7} 16-bit \u{b7} 48 kHz \u{b7} PipeWire \u{b7} Bit-perfect")
+    );
+}
+
+#[test]
+fn quality_update_mid_track_emits_player_event() {
+    let bus = TestBus::spawn();
+    let service = FakeService::start(&bus, playing_fake(2, 0));
+    let mut backend = Melbad::with_address(&bus.address);
+    backend.get_status().unwrap();
+    // Drain initial connect events.
+    let _ = backend.take_events();
+
+    // Stream finishes opening on the same track: codec/rate/bits/sink/verdict appear.
+    {
+        let mut s = service.state.lock().unwrap();
+        s.codec = "alac".into();
+        s.sample_rate = 96_000;
+        s.bits = 24;
+        s.channels = 2;
+        s.sink = "pipewire".into();
+        s.verdict = "BITPERFECT".into();
+    }
+    force_refresh(&mut backend, &service);
+
+    let events = backend.take_events();
+    assert!(
+        events.contains(&crate::model::BackendEvent::Player),
+        "quality/verdict change must emit BackendEvent::Player, got {events:?}"
+    );
+    let status = backend.get_status().unwrap();
+    assert_eq!(
+        status.quality_label().as_deref(),
+        Some("ALAC \u{b7} LOSSLESS \u{b7} 24-bit \u{b7} 96 kHz \u{b7} pipewire \u{b7} BITPERFECT")
     );
 }
 
@@ -1343,4 +1411,225 @@ fn async_daemon_edits_wait_for_the_queue() {
 
     backend.clear_queue().unwrap();
     wait_for(|| service.queue_uris().is_empty());
+}
+
+#[test]
+fn snapshot_diff_detects_paused_seek_late_artwork_and_shuffle_order() {
+    use crate::model::BackendEvent;
+
+    let bus = TestBus::spawn();
+    let mut fake = playing_fake(3, 0);
+    fake.playback = "Paused".to_owned();
+    fake.position_us = 10_000_000;
+    let service = FakeService::start(&bus, fake);
+    let mut backend = Melbad::with_address(&bus.address);
+    let _ = backend.take_events();
+
+    // External seek while paused must emit BackendEvent::Player.
+    service.state().position_us = 45_000_000;
+    std::thread::sleep(Duration::from_millis(260));
+    let evs = backend.take_events();
+    assert!(
+        evs.contains(&BackendEvent::Player),
+        "external seek while paused must emit Player, got {evs:?}"
+    );
+
+    // Late-arriving artwork URL on the same track must emit BackendEvent::Player.
+    service.state().art_url = "https://example.invalid/late.jpg".to_owned();
+    std::thread::sleep(Duration::from_millis(260));
+    let evs = backend.take_events();
+    assert!(
+        evs.contains(&BackendEvent::Player),
+        "late art_url arrival must emit Player, got {evs:?}"
+    );
+
+    // Changing shuffle order (nextIndices) must emit BackendEvent::Playlist.
+    {
+        let mut s = service.state();
+        s.shuffle = true;
+        s.next = vec![2, 1];
+    }
+    std::thread::sleep(Duration::from_millis(260));
+    let evs = backend.take_events();
+    assert!(
+        evs.contains(&BackendEvent::Playlist) && evs.contains(&BackendEvent::Options),
+        "shuffle order change must emit Playlist + Options, got {evs:?}"
+    );
+}
+
+fn spawn_marker_command(marker: &std::path::Path) -> std::process::Command {
+    let mut cmd = std::process::Command::new("sh");
+    cmd.args(["-c", "touch \"$1\""]).arg("_").arg(marker);
+    cmd
+}
+
+struct LifecycleTempDir(std::path::PathBuf);
+
+impl LifecycleTempDir {
+    fn new(tag: &str) -> Self {
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "melba-tui-lifecycle-{tag}-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        Self(dir)
+    }
+
+    fn path(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+
+impl Drop for LifecycleTempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn fake_daemon_child_helper() {
+    let Ok(address) = std::env::var("MELBA_TUI_FAKE_DAEMON_BUS") else {
+        return;
+    };
+    let lease_path = std::env::var_os("MELBA_TUI_FAKE_DAEMON_LEASE").map(std::path::PathBuf::from);
+    let mut service = FakeService::start_on_address(&address, playing_fake(1, 0));
+    let mut saw_frontend = lease_path
+        .as_deref()
+        .is_some_and(melba_core::any_frontend_active_at);
+    let started = std::time::Instant::now();
+    while service.shutdown.load(Ordering::Relaxed) == 0 {
+        if let Some(path) = lease_path.as_deref() {
+            if melba_core::any_frontend_active_at(path) {
+                saw_frontend = true;
+            } else if saw_frontend || started.elapsed() >= Duration::from_secs(3) {
+                service.shutdown.store(1, Ordering::Relaxed);
+                break;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    if let Some(serve) = service.serve.take() {
+        let _ = serve.join();
+    }
+}
+
+#[test]
+fn daemon_lifecycle_attaches_without_spawning_and_keeps_running_while_gui_active() {
+    use crate::backend::DaemonLifecycle;
+
+    let bus = TestBus::spawn();
+    let service = FakeService::start(&bus, playing_fake(1, 0));
+    let tmp = LifecycleTempDir::new("attach-gui");
+    let lease_path = tmp.path().join("frontends.lock");
+    let marker = tmp.path().join("should-not-spawn");
+
+    let gui_lease = melba_core::FrontendLease::acquire_at(lease_path.clone()).unwrap();
+    let lifecycle = DaemonLifecycle::ensure_with(
+        Some(bus.address.clone()),
+        lease_path.clone(),
+        spawn_marker_command(&marker),
+    );
+    assert!(
+        !lifecycle.spawned_daemon(),
+        "must reuse already-running melbad"
+    );
+    assert!(
+        !marker.exists(),
+        "must not execute daemon spawn command when melbad is already running"
+    );
+
+    drop(lifecycle);
+    assert!(
+        !service.calls().iter().any(|c| c == "Quit"),
+        "TUI exit must NOT stop melbad while GUI still holds a frontend lease"
+    );
+    assert!(DaemonLifecycle::daemon_available_at(&bus.address));
+    drop(gui_lease);
+}
+
+#[test]
+fn daemon_lifecycle_stops_existing_daemon_on_exit_when_no_other_frontend_remains() {
+    use crate::backend::DaemonLifecycle;
+
+    let bus = TestBus::spawn();
+    let service = FakeService::start(&bus, playing_fake(1, 0));
+    let tmp = LifecycleTempDir::new("stop-last");
+    let lease_path = tmp.path().join("frontends.lock");
+    let marker = tmp.path().join("should-not-spawn");
+
+    let lifecycle = DaemonLifecycle::ensure_with(
+        Some(bus.address.clone()),
+        lease_path.clone(),
+        spawn_marker_command(&marker),
+    );
+    assert!(!lifecycle.spawned_daemon());
+    assert!(!marker.exists());
+
+    drop(lifecycle);
+    assert!(
+        service.calls().iter().any(|c| c == "Quit"),
+        "TUI exit must stop melbad when no GUI or other TUI holds a lease"
+    );
+    assert!(!DaemonLifecycle::daemon_available_at(&bus.address));
+}
+
+#[test]
+fn daemon_lifecycle_spawns_when_absent_and_coordinates_shutdown_with_gui() {
+    use crate::backend::DaemonLifecycle;
+
+    let bus = TestBus::spawn();
+    let tmp = LifecycleTempDir::new("spawn-handoff");
+    let lease_path = tmp.path().join("frontends.lock");
+
+    let make_helper_cmd = || {
+        let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+        cmd.args([
+            "--exact",
+            "tests::melbad_backend::fake_daemon_child_helper",
+            "--nocapture",
+        ])
+        .env("MELBA_TUI_FAKE_DAEMON_BUS", &bus.address)
+        .env("MELBA_TUI_FAKE_DAEMON_LEASE", &lease_path)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+        cmd
+    };
+
+    // Case 1: TUI alone starts melbad when absent and stops it cleanly on exit.
+    let lifecycle = DaemonLifecycle::ensure_with(
+        Some(bus.address.clone()),
+        lease_path.clone(),
+        make_helper_cmd(),
+    );
+    assert!(
+        lifecycle.spawned_daemon(),
+        "must spawn melbad when not yet running"
+    );
+    assert!(DaemonLifecycle::daemon_available_at(&bus.address));
+    drop(lifecycle);
+    wait_for(|| !DaemonLifecycle::daemon_available_at(&bus.address));
+
+    // Case 2: TUI starts melbad, GUI opens (acquires lease), then TUI exits ->
+    // melbad stays alive for GUI until GUI also exits.
+    let lifecycle = DaemonLifecycle::ensure_with(
+        Some(bus.address.clone()),
+        lease_path.clone(),
+        make_helper_cmd(),
+    );
+    assert!(lifecycle.spawned_daemon());
+    let gui_lease = melba_core::FrontendLease::acquire_at(lease_path.clone()).unwrap();
+    drop(lifecycle);
+
+    std::thread::sleep(Duration::from_millis(250));
+    assert!(
+        DaemonLifecycle::daemon_available_at(&bus.address),
+        "melbad spawned by TUI must stay alive after TUI exits while GUI holds a lease"
+    );
+
+    // Once GUI also releases its lease, the watchdog exits melbad cleanly.
+    drop(gui_lease);
+    wait_for(|| !DaemonLifecycle::daemon_available_at(&bus.address));
 }
