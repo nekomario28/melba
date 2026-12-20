@@ -43,14 +43,14 @@ The workflow rejects existing tags, version mismatches, invalid keys, failed
 glibc-2.35 ABI checks, or failed container smoke tests. After publishing it
 re-downloads and re-verifies the public assets. Only after those checks pass,
 update `crates/melba/nix/paired-release.nix` and the compatibility table in
-[Installation](installation.md#distro-compatibility-of-the-published-v046-release).
+[Installation](installation.md#distro-compatibility-of-the-published-v050-release).
 
 ## Release history and compatibility notes
 
-- **Current signed release:** **v0.4.6** (`x86_64` and `aarch64`, glibc 2.35+
+- **Current signed release:** **v0.5.0** (`x86_64` and `aarch64`, glibc 2.35+
   baseline; bundles `melba`, `melbad`, and `melba-tui`; arm64 is build-verified
   on a native arm64 runner, not run-verified on physical arm64 hardware). Current
-  `v0.4.x` release notes live in
+  `v0.5.x` and `v0.4.x` release notes live in
   [`docs/releases/`](releases/); older `v0.3.x` and pre-release notes remain on
   [GitHub Releases](https://github.com/nekomario28/melba/releases).
 - **Legacy constraints:** `v0.3.12` and older required glibc 2.43; `v0.3.5` and
