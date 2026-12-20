@@ -42,7 +42,7 @@ package changes; `sudo` is requested only when needed).
 - Never bundles Widevine (AAC-256 needs a Widevine CDM already installed by a
   browser or `cdm_path`) or an ALAC decrypt service.
 
-## Distro compatibility of the published v0.4.5 release
+## Distro compatibility of the published v0.4.6 release
 
 Signed portable archives target **glibc 2.35+** (`melba` ≤ `GLIBC_2.35`,
 `melbad` ≤ `GLIBC_2.34`). CI executes unsigned candidates and the signed
