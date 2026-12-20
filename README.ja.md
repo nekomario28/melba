@@ -4,7 +4,7 @@
 </p>
 
 <h1 align="center">melba</h1>
-<p align="center"><strong>Linux 向けネイティブ Apple Music クライアント</strong></p>
+<p align="center"><strong>Linux ネイティブ Apple Music クライアント — ハイレゾロスレス・bit-perfect ALSA・GUI &amp; TUI（Rust）</strong></p>
 <p align="center">
   <a href="https://github.com/nekomario28/melba/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/nekomario28/melba/actions/workflows/ci.yml/badge.svg?branch=main" /></a>
   <a href="https://github.com/nekomario28/melba/releases"><img alt="Latest release" src="https://img.shields.io/github/v/release/nekomario28/melba?label=release" /></a>
@@ -12,7 +12,20 @@
 
 [English](README.md) | **日本語**
 
-Melba は Rust 製の非公式 Apple Music デスクトッププレイヤー（`melba`）・独立再生デーモン（`melbad`）・任意のターミナル UI（`melba-tui`）です。Electron を使わず、ネイティブ egui UI でカタログ検索・ライブラリ・プレイリスト・キュー・同期歌詞・MPRIS・16 言語・署名付きポータブル更新に対応しています。
+Electron を使わない Rust 製の非公式 Apple Music クライアントです。ネイティブ egui デスクトップ GUI（`melba`）・Ratatui ターミナル UI（`melba-tui`）・共通再生デーモン（`melbad`）で構成されます。
+
+## 主な特徴
+
+- **Rust ネイティブ・Electron 不使用:** 軽量な egui GUI と Ratatui TUI が 1 つの `melbad` デーモンを協調共有
+- **ハイレゾロスレス＆厳格な bit-perfect ALSA:** 既定の AAC-256（既存ブラウザ Widevine CDM）と任意の ALAC ロスレス（最大 192 kHz / 24-bit、別途ユーザー側復号サービス）に対応し、`hw:X,Y` 直接出力で実デバイス設定が音源と一致したときのみ `BITPERFECT` と表示
+- **高速ストリーミング＆シーク:** O(1) フラグメントシーク・init＋先頭セグメント統合取得・次曲先読み
+- **充実した再生体験:** カタログ検索・ライブラリ・プレイリスト・キュー・同期歌詞（TTML）・MPRIS・16 言語対応
+- **安全性とプライバシー:** Ed25519 署名付きポータブル更新・テレメトリなし・プロプライエタリランタイム非同梱
+
+<p align="center">
+  <img width="880" src="docs/assets/melba-tui.png" alt="kitty 上の melba-tui: Kitty グラフィックスアートワーク・同期歌詞・キュー・トランスポート操作（オフラインデモ）" />
+  <br/><sub><code>melba-tui --fixture</code>（kitty 実画面）・GUI と <code>melbad</code> やアートワークキャッシュを共有（<a href="crates/melba-tui/README.md">TUI ガイド</a>）</sub>
+</p>
 
 ## インストール
 

@@ -4,14 +4,27 @@
 </p>
 
 <h1 align="center">melba</h1>
-<p align="center"><strong>A native Apple Music client for Linux.</strong></p>
+<p align="center"><strong>Native Linux Apple Music client — Hi-Res Lossless, bit-perfect ALSA, GUI &amp; TUI.</strong></p>
 <p align="center">
   <a href="https://github.com/nekomario28/melba/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/nekomario28/melba/actions/workflows/ci.yml/badge.svg?branch=main" /></a>
   <a href="https://github.com/nekomario28/melba/releases"><img alt="Latest release" src="https://img.shields.io/github/v/release/nekomario28/melba?label=release" /></a>
   <a href="README.ja.md">日本語</a>
 </p>
 
-Melba is an unofficial, Rust-based Apple Music desktop player (`melba`) paired with its own playback daemon (`melbad`), plus an optional terminal UI (`melba-tui`). It provides a native egui UI with catalog search, library and playlists, queue, synced lyrics, MPRIS media controls, 16 languages, and signed portable updates without an Electron shell.
+Melba is an unofficial, Rust-based Apple Music client for Linux with no Electron shell: a native egui desktop app (`melba`), an optional Ratatui terminal UI (`melba-tui`), and a shared playback daemon (`melbad`).
+
+## Highlights
+
+- **Native Rust, zero Electron:** fast native egui GUI and Ratatui TUI sharing one on-demand `melbad` daemon.
+- **Hi-Res Lossless & honest bit-perfect ALSA:** AAC-256 via existing browser Widevine CDM, optional ALAC lossless (up to 192 kHz / 24-bit via a user-supplied decrypt service), and direct `hw:X,Y` playback that reports `BITPERFECT` only when hardware params match the source.
+- **Fast HLS playback & seeking:** O(1) fragment seeking, single-request init+first-segment streaming, and bounded next-track prefetch.
+- **Full Apple Music workflow:** catalog search, library & playlists, queue, synced TTML lyrics, MPRIS media controls, and 16 languages.
+- **Security & privacy:** Ed25519-signed portable releases and in-app updates, zero telemetry, and no bundled proprietary runtimes.
+
+<p align="center">
+  <img width="880" src="docs/assets/melba-tui.png" alt="melba-tui terminal UI in kitty: Kitty graphics album art, synced lyrics, queue and transport controls (offline fixture mode)" />
+  <br/><sub><code>melba-tui --fixture</code> in kitty · shares <code>melbad</code> and artwork cache with the desktop GUI (<a href="crates/melba-tui/README.md">TUI guide</a>)</sub>
+</p>
 
 ## Install
 

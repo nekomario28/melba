@@ -41,7 +41,8 @@ upgrade through their own package managers.
 The workflow rejects existing tags, version mismatches, invalid keys, failed
 glibc-2.35 ABI checks, or failed container smoke tests. After publishing it
 re-downloads and re-verifies the public assets. Only after those checks pass,
-update `crates/melba/nix/paired-release.nix` and the compatibility table in
+update `crates/melba/nix/paired-release.nix`, `packaging/aur-bin/PKGBUILD`
+(`.SRCINFO`), and the compatibility table in
 [Installation](installation.md#distro-compatibility-of-the-published-v050-release).
 
 ## Release history and compatibility notes
