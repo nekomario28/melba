@@ -8,8 +8,10 @@
 //! Keys never leave the CDM; this crate only passes challenges,
 //! licenses, and encrypted media through the public interface.
 
+use std::collections::HashMap;
 use std::ffi::{c_int, c_void, CString};
 use std::path::Path;
+use std::sync::{Mutex, OnceLock};
 
 #[allow(non_camel_case_types)]
 type MelbaCdm = c_void;
@@ -284,6 +286,7 @@ pub struct WebPlayback {
 #[derive(Debug)]
 pub struct Track {
     pub url_m3u8: String,
+    pub m3u8_text: String,
     pub kid: [u8; 16],
     pub kid_data_uri: String,
     pub license_url: String,
@@ -388,6 +391,7 @@ impl WebPlayback {
 
         Ok(Track {
             url_m3u8: m3u8_url,
+            m3u8_text: pl,
             kid,
             kid_data_uri: key_uri,
             license_url,
@@ -407,13 +411,16 @@ impl WebPlayback {
         )
     }
 
-    /// Fetch the Widevine service certificate.
+    /// Fetch the Widevine service certificate, caching verified responses per
+    /// allowlisted HTTPS URL across tracks.
     pub fn widevine_cert(&self, cert_url: &str) -> Res<Vec<u8>> {
-        let mut buf = Vec::new();
-        let mut resp = self.get(cert_url)?;
-        std::io::Read::read_to_end(&mut resp.body_mut().as_reader(), &mut buf)
-            .map_err(|e| Error::Http(e.to_string()))?;
-        Ok(buf)
+        widevine_cert_cached(cert_url, || {
+            let mut buf = Vec::new();
+            let mut resp = self.get(cert_url)?;
+            std::io::Read::read_to_end(&mut resp.body_mut().as_reader(), &mut buf)
+                .map_err(|e| Error::Http(e.to_string()))?;
+            Ok(buf)
+        })
     }
 
     /// Exchange a CDM challenge for a license (MusicKit request shape).
@@ -466,6 +473,48 @@ impl WebPlayback {
         .map_err(|e| Error::Parse(e.to_string()))?;
         Ok((lic, j["renew-after"].as_u64()))
     }
+}
+
+const WIDEVINE_CERT_CACHE_MAX: usize = 16;
+
+fn widevine_cert_cache() -> &'static Mutex<HashMap<String, Vec<u8>>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, Vec<u8>>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn widevine_cert_cached_in<F>(
+    cache: &Mutex<HashMap<String, Vec<u8>>>,
+    cert_url: &str,
+    fetch: F,
+) -> Res<Vec<u8>>
+where
+    F: FnOnce() -> Res<Vec<u8>>,
+{
+    stream::ensure_credential_url(cert_url)?;
+    if let Some(hit) = cache
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(cert_url)
+        .cloned()
+    {
+        return Ok(hit);
+    }
+    let cert = fetch()?;
+    if !cert.is_empty() {
+        let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.len() >= WIDEVINE_CERT_CACHE_MAX && !guard.contains_key(cert_url) {
+            guard.clear();
+        }
+        guard.insert(cert_url.to_string(), cert.clone());
+    }
+    Ok(cert)
+}
+
+fn widevine_cert_cached<F>(cert_url: &str, fetch: F) -> Res<Vec<u8>>
+where
+    F: FnOnce() -> Res<Vec<u8>>,
+{
+    widevine_cert_cached_in(widevine_cert_cache(), cert_url, fetch)
 }
 
 /// Parsed HLS media playlist for a ctrp track (fMP4 byte-range segments).
@@ -849,5 +898,38 @@ mod cdm_path_tests {
         std::fs::set_permissions(&target, perms).unwrap();
         assert!(validate_cdm_path(&link).is_err());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn widevine_cert_cache_reuses_trusted_url_and_still_rejects_untrusted_hosts() {
+        use crate::{widevine_cert_cached_in, HashMap, Mutex, WIDEVINE_CERT_CACHE_MAX};
+        let cache = Mutex::new(HashMap::new());
+        let url = "https://play.itunes.apple.com/WebObjects/MZPlay.woa/wa/widevineCert";
+        let mut calls = 0usize;
+        let first = widevine_cert_cached_in(&cache, url, || {
+            calls += 1;
+            Ok(vec![1, 2, 3, 4])
+        })
+        .unwrap();
+        let second = widevine_cert_cached_in(&cache, url, || {
+            calls += 1;
+            Ok(vec![9, 9, 9, 9])
+        })
+        .unwrap();
+        assert_eq!(calls, 1);
+        assert_eq!(first, vec![1, 2, 3, 4]);
+        assert_eq!(second, first);
+
+        // Security allowlist must still run before any cache lookup.
+        let bad = "https://evil.example/cert";
+        cache.lock().unwrap().insert(bad.to_string(), vec![7, 7]);
+        assert!(widevine_cert_cached_in(&cache, bad, || Ok(vec![8])).is_err());
+
+        // Cache stays strictly bounded.
+        for i in 0..(WIDEVINE_CERT_CACHE_MAX + 5) {
+            let u = format!("https://play.itunes.apple.com/cert/{i}");
+            let _ = widevine_cert_cached_in(&cache, &u, || Ok(vec![i as u8 + 1])).unwrap();
+        }
+        assert!(cache.lock().unwrap().len() <= WIDEVINE_CERT_CACHE_MAX);
     }
 }

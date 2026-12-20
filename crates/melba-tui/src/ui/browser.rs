@@ -124,8 +124,10 @@ where
     }
     fn fetch_data(&self, selected: &T, ctx: &Ctx) -> Result<()>;
     fn fetch_data_internal(&mut self, ctx: &Ctx) -> Result<()> {
-        // Only attempt to fetch for empty directories
-        if self.stack().next_dir_items().is_none_or(|d| d.is_empty())
+        // Only fetch directories not yet populated; an already-fetched empty
+        // directory (e.g. an empty playlist or Liked Songs) is `Some(&[])` and
+        // must not trigger an infinite refetch loop.
+        if self.stack().next_dir_items().is_none()
             && let Some(selected) = self.stack().current().selected()
             && !selected.is_file()
         {
@@ -191,6 +193,9 @@ where
         None
     }
     fn can_rename(&self, item: &T) -> bool {
+        false
+    }
+    fn can_create_empty_playlist(&self) -> bool {
         false
     }
     fn rename(item: &T, ctx: &Ctx) -> Result<()> {
@@ -916,10 +921,21 @@ where
             .collect_vec();
         let (current_items, _) = self.enqueue_items(false);
         let current_items = self.resolve_enqueue(current_items, ctx)?;
+        let delete_items = self.delete_items(false);
+        let can_create_empty = self.can_create_empty_playlist();
 
+        let has_song = self.items(false).any(|(_, item)| item.is_file());
         let modal = MenuModal::new(ctx)
             .list_section(ctx, |mut section| {
                 if !current_items.is_empty() {
+                    let play_items = current_items.clone();
+                    section.add_item("Play  (P)", move |ctx| {
+                        ctx.command(move |_, client| {
+                            client.enqueue_multiple(play_items, Some(0), None, true)?;
+                            Ok(())
+                        });
+                        Ok(())
+                    });
                     let next_items = current_items.clone();
                     section.add_item("Play next", move |ctx| {
                         ctx.command(move |_, client| {
@@ -934,82 +950,153 @@ where
                         Ok(())
                     });
                     let cloned_items = current_items.clone();
-                    section.add_item("Add to queue", move |ctx| {
+                    section.add_item("Add to queue  (a)", move |ctx| {
                         ctx.command(move |_, client| {
                             client.enqueue_multiple(cloned_items, None, None, false)?;
                             Ok(())
                         });
                         Ok(())
                     });
-                    let cloned_items = current_items.clone();
-                    section.add_item("Replace queue", move |ctx| {
-                        ctx.command(move |_, client| {
-                            client.enqueue_multiple(cloned_items, None, None, true)?;
-                            Ok(())
-                        });
+                }
+
+                if section.items.is_empty() {
+                    None
+                } else {
+                    Some(section)
+                }
+            })
+            .list_section(ctx, |mut section| {
+                if has_song && !list_songs_in_items.is_empty() {
+                    let fav_songs = list_songs_in_items.clone();
+                    section.add_item("Toggle favorite  (r)", move |ctx| {
+                        ctx.catalog_then(
+                            move |client| {
+                                let items: Vec<_> = fav_songs
+                                    .into_iter()
+                                    .map(|cb| -> Result<_> { cb(client) })
+                                    .collect::<Result<Vec<Vec<_>>>>()?
+                                    .into_iter()
+                                    .flatten()
+                                    .collect();
+                                Ok(items.into_iter().map(|s| s.file).collect::<Vec<String>>())
+                            },
+                            move |ctx, uris| {
+                                if uris.is_empty() {
+                                    status_warn!("No songs to favorite");
+                                    return Ok(());
+                                }
+                                let favorite =
+                                    uris.iter().any(|u| ctx.is_favorite(u) != Some(true));
+                                ctx.set_favorites_optimistic(&uris, favorite);
+                                ctx.catalog_command(move |_, client| {
+                                    client.set_favorite(&uris, favorite)?;
+                                    if favorite {
+                                        status_info!("Added to Favorites");
+                                    } else {
+                                        status_info!("Removed from Favorites");
+                                    }
+                                    Ok(())
+                                });
+                                Ok(())
+                            },
+                        );
                         Ok(())
                     });
                 }
 
                 let songs_in_items_clone = list_songs_in_items.clone();
                 let initial_playlist_name = self.initial_playlist_name(false);
-                section.add_item("Create playlist", move |ctx| {
-                    modal!(
-                        ctx,
-                        InputModal::new(ctx)
-                            .title("Create new playlist")
-                            .confirm_label("Save")
-                            .input_label("Playlist name:")
-                            .initial_value(initial_playlist_name.unwrap_or_default())
-                            .on_confirm(move |ctx, value| {
-                                let value = value.to_owned();
-                                ctx.catalog_command(move |_, client| {
-                                    let items: Vec<_> = songs_in_items_clone
-                                        .into_iter()
-                                        .map(|cb| -> Result<_> { cb(client) })
-                                        .collect::<Result<Vec<Vec<_>>>>()?
-                                        .into_iter()
-                                        .flatten()
-                                        .collect();
-                                    let playlist = client.create_playlist(&value)?;
-                                    client.add_to_playlist(
-                                        &playlist.id,
-                                        &items.into_iter().map(|s| s.file).collect_vec(),
-                                    )?;
-
-                                    Ok(())
-                                });
+                if !songs_in_items_clone.is_empty() {
+                    section.add_item("Add to playlist", move |ctx| {
+                        ctx.catalog_then(
+                            move |client| {
+                                let items: Vec<_> = list_songs_in_items
+                                    .into_iter()
+                                    .map(|cb| -> Result<_> { cb(client) })
+                                    .collect::<Result<Vec<Vec<_>>>>()?
+                                    .into_iter()
+                                    .flatten()
+                                    .collect();
+                                Ok(items.into_iter().map(|s| s.file).collect::<Vec<String>>())
+                            },
+                            move |ctx, uris| {
+                                add_to_playlist_or_show_modal(
+                                    uris,
+                                    crate::config::keys::actions::DuplicateStrategy::default(),
+                                    ctx,
+                                );
                                 Ok(())
-                            })
-                    );
-                    Ok(())
-                });
+                            },
+                        );
+                        Ok(())
+                    });
 
-                section.add_item("Add to playlist", move |ctx| {
-                    ctx.catalog_then(
-                        move |client| {
-                            let items: Vec<_> = list_songs_in_items
-                                .into_iter()
-                                .map(|cb| -> Result<_> { cb(client) })
-                                .collect::<Result<Vec<Vec<_>>>>()?
-                                .into_iter()
-                                .flatten()
-                                .collect();
-                            Ok(items.into_iter().map(|s| s.file).collect::<Vec<String>>())
-                        },
-                        move |ctx, uris| {
-                            add_to_playlist_or_show_modal(
-                                uris,
-                                crate::config::keys::actions::DuplicateStrategy::default(),
+                    if !can_create_empty {
+                        section.add_item("Save as new playlist", move |ctx| {
+                            modal!(
                                 ctx,
+                                InputModal::new(ctx)
+                                    .title("Create new playlist")
+                                    .confirm_label("Save")
+                                    .input_label("Playlist name:")
+                                    .initial_value(initial_playlist_name.unwrap_or_default())
+                                    .on_confirm(move |ctx, value| {
+                                        let value = value.to_owned();
+                                        ctx.catalog_command(move |_, client| {
+                                            let items: Vec<_> = songs_in_items_clone
+                                                .into_iter()
+                                                .map(|cb| -> Result<_> { cb(client) })
+                                                .collect::<Result<Vec<Vec<_>>>>()?
+                                                .into_iter()
+                                                .flatten()
+                                                .collect();
+                                            let playlist = client.create_playlist(&value)?;
+                                            client.add_to_playlist(
+                                                &playlist.id,
+                                                &items.into_iter().map(|s| s.file).collect_vec(),
+                                            )?;
+
+                                            Ok(())
+                                        });
+                                        Ok(())
+                                    })
                             );
                             Ok(())
-                        },
-                    );
-                    Ok(())
-                });
+                        });
+                    }
+                }
 
-                Some(section)
+                if can_create_empty {
+                    section.add_item("New playlist", move |ctx| {
+                        modal!(
+                            ctx,
+                            InputModal::new(ctx)
+                                .title("Create new playlist")
+                                .confirm_label("Create")
+                                .input_label("Playlist name:")
+                                .on_confirm(move |ctx, value| {
+                                    let name = value.trim().to_owned();
+                                    if name.is_empty() {
+                                        status_warn!("Playlist name cannot be empty");
+                                        return Ok(());
+                                    }
+                                    ctx.catalog_command(move |_, client| {
+                                        client.create_playlist(&name)?;
+                                        status_info!("Created playlist {name}");
+                                        Ok(())
+                                    });
+                                    Ok(())
+                                })
+                        );
+                        Ok(())
+                    });
+                }
+
+                if section.items.is_empty() {
+                    None
+                } else {
+                    Some(section)
+                }
             })
             .list_section(ctx, |mut section| {
                 let current_item = self.stack().current().selected().cloned();
@@ -1034,37 +1121,36 @@ where
                 }
             })
             .list_section(ctx, |mut section| {
-                // TODO Deletion cannot be currently done as we need to clear
-                // the marked items after the deletion occurs
-                // but do not have access to the pane's state in the
-                // callback. An event should be dispatched upon deletion to
-                // clear the items or better yet, the marked
-                // items need to be refactored directly into the
-                // `DirStackItem` directly.
-
-                // if !to_delete.is_empty() {
-                //     section.add_item("Delete", move |ctx| {
-                //         if !to_delete.is_empty() {
-                //             ctx.command(move |client| {
-                //                 client.delete_multiple(to_delete)?;
-                //                 Ok(())
-                //             });
-                //         }
-                //         Ok(())
-                //     });
-                // }
-                //
-                // if !all_to_delete.is_empty() {
-                //     section.add_item("Delete all", move |ctx| {
-                //         if !all_to_delete.is_empty() {
-                //             ctx.command(move |client| {
-                //                 client.delete_multiple(all_to_delete)?;
-                //                 Ok(())
-                //             });
-                //         }
-                //         Ok(())
-                //     });
-                // }
+                if !delete_items.is_empty() {
+                    let len = delete_items.len();
+                    section.add_item("Delete  (D)", move |ctx| {
+                        let items = delete_items.clone();
+                        modal!(
+                            ctx,
+                            ConfirmModal::builder()
+                                .ctx(ctx)
+                                .message(vec![
+                                    format!("Are you sure you want to delete {len} items?"),
+                                    "This action cannot be undone.".into(),
+                                ])
+                                .action(Action::Single {
+                                    confirm_label: Some("Delete"),
+                                    cancel_label: None,
+                                    on_confirm: Box::new(move |ctx| {
+                                        ctx.catalog_command(move |_, client| {
+                                            client.delete_multiple(items)?;
+                                            Ok(())
+                                        });
+                                        status_info!("Deleted {len} items");
+                                        Ok(())
+                                    }),
+                                })
+                                .size((45, 6))
+                                .build()
+                        );
+                        Ok(())
+                    });
+                }
 
                 if section.items.is_empty() {
                     None
@@ -1073,7 +1159,7 @@ where
                 }
             })
             .list_section(ctx, |section| {
-                let section = section.item("Cancel", |_ctx| Ok(()));
+                let section = section.item("Cancel  (Esc)", |_ctx| Ok(()));
                 Some(section)
             })
             .build();

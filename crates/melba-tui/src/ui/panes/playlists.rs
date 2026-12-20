@@ -105,6 +105,21 @@ impl PlaylistsPane {
                 })
             });
     }
+
+    fn fetch_playlist_songs(&self, playlist_id: String, ctx: &Ctx) {
+        let path = Some(crate::ui::dirstack::Path::from(playlist_id.as_str()));
+        ctx.query()
+            .id(FETCH_DATA)
+            .replace_id("playlists_data")
+            .target(PaneType::Playlists)
+            .lane(crate::backend::Lane::Catalog)
+            .query(move |client| {
+                Ok(QueryResult::SongsList {
+                    data: client.playlist_songs(&playlist_id)?,
+                    path,
+                })
+            });
+    }
 }
 
 impl Pane for PlaylistsPane {
@@ -178,9 +193,12 @@ impl Pane for PlaylistsPane {
                     return Ok(());
                 };
 
+                let at_current = path == *self.stack.path();
                 self.stack_mut()
                     .insert(path, data.into_iter().map(DirOrSong::Song).collect());
-                self.fetch_data_internal(ctx)?;
+                if at_current {
+                    self.fetch_data_internal(ctx)?;
+                }
                 ctx.render()?;
             }
             (INIT, QueryResult::PlaylistList { data, .. })
@@ -190,8 +208,8 @@ impl Pane for PlaylistsPane {
                     && let [playlist_id] = self.stack.path().as_slice()
                 {
                     // Preserve position inside the open playlist across
-                    // re-inits: reselect the same playlist dir when it still
-                    // exists.
+                    // re-inits and immediately re-fetch its songs so adds/deletes
+                    // reflect live instead of rendering an empty directory.
                     let playlist_id = playlist_id.clone();
                     let idx = items.iter().position(|item| item.as_path() == playlist_id);
                     self.stack = DirStack::new(items);
@@ -200,6 +218,7 @@ impl Pane for PlaylistsPane {
                             .current_mut()
                             .select_idx(idx, ctx.config.scrolloff);
                         self.stack_mut().enter();
+                        self.fetch_playlist_songs(playlist_id, ctx);
                     }
                 } else if id == REINIT {
                     // Root list refresh: keep the same playlist selected by
@@ -352,6 +371,10 @@ impl BrowserPane<DirOrSong> for PlaylistsPane {
     /// Library playlists cannot be renamed in Apple Music.
     fn can_rename(&self, _item: &DirOrSong) -> bool {
         false
+    }
+
+    fn can_create_empty_playlist(&self) -> bool {
+        self.stack().path().as_slice().is_empty()
     }
 
     /// Inside an editable playlist, `DeleteFromPlaylist` removes the selected songs.

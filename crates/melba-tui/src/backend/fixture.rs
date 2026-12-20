@@ -932,6 +932,20 @@ impl Backend for FixtureState {
         Ok(())
     }
 
+    fn seek_current_ms(&mut self, position_ms: u64) -> Result<()> {
+        self.paused_elapsed = Duration::from_millis(position_ms);
+        if self.state == State::Play {
+            self.started_at = Some(
+                Instant::now()
+                    .checked_sub(self.paused_elapsed)
+                    .unwrap_or_else(Instant::now),
+            );
+        }
+        self.emit(crate::model::BackendEvent::Player);
+        self.bump();
+        Ok(())
+    }
+
     fn volume(&mut self, change: ValueChange) -> Result<()> {
         match change {
             ValueChange::Increase(v) => self.volume.inc_by(v),
@@ -1040,7 +1054,7 @@ impl Backend for FixtureState {
         Ok(())
     }
 
-    fn add_to_queue(&mut self, file: &str, _position: Option<QueuePosition>) -> Result<()> {
+    fn add_to_queue(&mut self, file: &str, position: Option<QueuePosition>) -> Result<()> {
         let id = self.queue.iter().map(|s| s.id).max().unwrap_or(0) + 1;
         let mut song = self
             .library
@@ -1061,7 +1075,25 @@ impl Backend for FixtureState {
                 )
             });
         song.id = id;
-        self.queue.push(song);
+        let insert_at = position.map(|pos| {
+            let idx = self.current.unwrap_or(0);
+            let target = match pos {
+                QueuePosition::Absolute(n) => n,
+                QueuePosition::RelativeAdd(n) => idx + 1 + n,
+                QueuePosition::RelativeSub(n) => idx.saturating_sub(n),
+            };
+            target.min(self.queue.len())
+        });
+        if let Some(at) = insert_at {
+            self.queue.insert(at, song);
+            if let Some(cur) = self.current.as_mut()
+                && at <= *cur
+            {
+                *cur += 1;
+            }
+        } else {
+            self.queue.push(song);
+        }
         self.emit(crate::model::BackendEvent::Playlist);
         self.bump();
         Ok(())
@@ -1457,13 +1489,20 @@ impl Backend for Fixture {
     }
 
     fn take_events(&mut self) -> Vec<crate::model::BackendEvent> {
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         if self.lane_only {
-            return Vec::new();
+            let mut out = Vec::new();
+            inner.events.retain(|ev| {
+                if *ev == crate::model::BackendEvent::StoredPlaylist {
+                    out.push(*ev);
+                    false
+                } else {
+                    true
+                }
+            });
+            return out;
         }
-        self.inner
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .take_events()
+        inner.take_events()
     }
 
     fn lyrics(&mut self, song: &Song) -> Result<Option<crate::model::Lyrics>> {
@@ -1538,6 +1577,14 @@ impl Backend for Fixture {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .seek_current(value)
+    }
+
+    fn seek_current_ms(&mut self, position_ms: u64) -> Result<()> {
+        self.player_op()?;
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .seek_current_ms(position_ms)
     }
 
     fn volume(&mut self, change: ValueChange) -> Result<()> {

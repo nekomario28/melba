@@ -403,8 +403,16 @@ fn lyrics_synced_80x20(ctx: Ctx, terminal: ratatui::Terminal<ratatui::backend::T
         ],
     };
     let mut pane = LyricsPane::new(&ctx);
-    pane.on_query_finished(LYRICS, QueryResult::Lyrics(Some(lyrics)), true, &ctx)
-        .expect("lyrics query");
+    pane.on_query_finished(
+        LYRICS,
+        QueryResult::Lyrics {
+            uri: String::new(),
+            lyrics: Some(lyrics),
+        },
+        true,
+        &ctx,
+    )
+    .expect("lyrics query");
 
     terminal
         .draw(|frame| pane.render(frame, frame.area(), &ctx).expect("render"))

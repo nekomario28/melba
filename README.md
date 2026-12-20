@@ -32,7 +32,7 @@ sh packaging/install.sh
 melba
 ```
 
-`packaging/install.sh` installs `melba`, `melbad`, and `melba-tui` under `~/.local/opt/melba`, links them in `~/.local/bin`, and adds a desktop entry. The desktop starts `melbad` on demand; run `melba-tui` in a terminal to attach to the running daemon (or `melba-tui --fixture` for demo data). See [Installation](docs/installation.md) for packaging options, alternate roots (Melba never bundles the wrapper, rootfs, or account credentials).
+`packaging/install.sh` installs `melba`, `melbad`, and `melba-tui` under `~/.local/opt/melba`, links them in `~/.local/bin`, and adds a desktop entry. Both `melba` and `melba-tui` automatically start `melbad` on demand, share a single daemon when open together, and stop it cleanly once the last frontend exits (run `melba-tui --fixture` for offline demo data). See [Installation](docs/installation.md) for packaging options, alternate roots (Melba never bundles the wrapper, rootfs, or account credentials).
 
 ## First play
 

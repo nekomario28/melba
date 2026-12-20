@@ -185,6 +185,19 @@ impl Commands {
             Err(_) => None,
         }
     }
+    pub(super) fn take_seek(&self) -> Option<u64> {
+        match self.raw_try_recv() {
+            Ok(command @ Cmd::Seek(ms)) => {
+                self.delivered(command);
+                Some(ms)
+            }
+            Ok(command) => {
+                self.pending.replace(Some(command));
+                None
+            }
+            Err(_) => None,
+        }
+    }
 }
 impl Drop for Commands {
     fn drop(&mut self) {
@@ -271,6 +284,34 @@ mod tests {
             3
         );
         assert!(!commands.begin().is_cancelled());
+        sender.send(Cmd::Quit).unwrap();
+    }
+
+    #[test]
+    fn take_seek_coalesces_consecutive_seeks_without_losing_following_commands() {
+        let (sender, receiver) = mpsc::channel();
+        let commands = Commands::routed(Shared::new(), receiver);
+        sender.send(Cmd::Seek(10_000)).unwrap();
+        sender.send(Cmd::Seek(25_000)).unwrap();
+        sender.send(Cmd::Seek(42_500)).unwrap();
+        sender.send(Cmd::Pause).unwrap();
+        let mut latest = match commands.recv().unwrap() {
+            Cmd::Seek(ms) => ms,
+            other => panic!("expected first seek, got {other:?}"),
+        };
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        loop {
+            while let Some(ms) = commands.take_seek() {
+                latest = ms;
+            }
+            if commands.has_pending() {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(latest, 42_500);
+        assert!(matches!(commands.recv().unwrap(), Cmd::Pause));
         sender.send(Cmd::Quit).unwrap();
     }
 }

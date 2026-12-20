@@ -216,6 +216,14 @@ impl DaemonDirs {
             ("XDG_CACHE_HOME", self.cache.parent()),
         ]
     }
+
+    fn lease_path(&self) -> std::path::PathBuf {
+        if self.state.as_os_str().is_empty() {
+            melba_core::frontend_lease_path()
+        } else {
+            melba_core::frontend_lease_path_in(&self.state)
+        }
+    }
 }
 
 /// A cache key becomes a directory or file name, so it must not name a path.
@@ -273,10 +281,7 @@ fn daemon_command(
     dirs: &DaemonDirs,
 ) -> std::process::Command {
     // Cargo's bin directory need not be in the desktop session's PATH.
-    let daemon = executable
-        .and_then(|exe| exe.parent().map(|directory| directory.join("melbad")))
-        .filter(|path| path.is_file())
-        .unwrap_or_else(|| "melbad".into());
+    let daemon = melba_core::resolve_melbad_binary(executable.as_deref());
     let mut command = std::process::Command::new(daemon);
     // State first: the daemon must write where this app reads, whatever the
     // environment it inherited says.
@@ -1466,7 +1471,12 @@ impl DaemonWorker {
     /// child handle so a failed start or shutdown cannot orphan our process.
     fn start_daemon(&self) -> Option<std::process::Child> {
         let mut command = daemon_command(std::env::current_exe().ok(), &self.dirs);
-        command.args(["serve", "--paused"]);
+        command.args(["serve", "--paused", "--exit-with-frontends"]);
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt as _;
+            command.process_group(0);
+        }
         self.start_daemon_command(command)
     }
 
@@ -1503,12 +1513,20 @@ impl DaemonWorker {
                 return Some(child);
             }
             if !matches!(child.try_wait(), Ok(None)) {
+                let _ = child.wait();
+                if self.daemon_available() {
+                    // Another frontend launched melbad concurrently and won the bus name.
+                    return None;
+                }
                 break;
             }
             std::thread::sleep(Duration::from_millis(25));
         }
         let _ = child.kill();
         let _ = child.wait();
+        if self.daemon_available() {
+            return None;
+        }
         self.emit(Event::Error(
             "The playback daemon did not become ready.".into(),
         ));
@@ -1529,6 +1547,7 @@ impl DaemonWorker {
     }
 
     fn stop_daemon(&self, mut child: Option<std::process::Child>) {
+        let lease_path = self.dirs.lease_path();
         let deadline = Instant::now() + Duration::from_secs(4);
         if let (Some(connection), Some(owner)) = (&self.conn, self.mpris_owner()) {
             // Pin the unique owner: a replacement frontend must never receive
@@ -1541,12 +1560,26 @@ impl DaemonWorker {
             );
             let mut sent = false;
             while Instant::now() < deadline {
+                if !sent && melba_core::any_frontend_active_at(&lease_path) {
+                    log::info!(
+                        "another Melba frontend started during shutdown; keeping playback daemon running"
+                    );
+                    drop(child);
+                    return;
+                }
                 let present: Result<(bool,), _> =
                     bus.method_call("org.freedesktop.DBus", "NameHasOwner", (owner.as_str(),));
                 if matches!(present, Ok((false,))) {
                     break;
                 }
                 if !sent && let Ok(metadata) = remote.get::<dbus::arg::PropMap>(IFACE, "Metadata") {
+                    if melba_core::any_frontend_active_at(&lease_path) {
+                        log::info!(
+                            "another Melba frontend started during shutdown; keeping playback daemon running"
+                        );
+                        drop(child);
+                        return;
+                    }
                     // A successful foreign-player probe is not a slow daemon.
                     if !metadata.contains_key("melba:idx") {
                         break;
@@ -1562,9 +1595,21 @@ impl DaemonWorker {
         }
         if let Some(child) = &mut child {
             while matches!(child.try_wait(), Ok(None)) && Instant::now() < deadline {
+                if melba_core::any_frontend_active_at(&lease_path) {
+                    log::info!(
+                        "another Melba frontend started during shutdown; keeping playback daemon running"
+                    );
+                    return;
+                }
                 std::thread::sleep(Duration::from_millis(10));
             }
             if matches!(child.try_wait(), Ok(None)) {
+                if melba_core::any_frontend_active_at(&lease_path) {
+                    log::info!(
+                        "another Melba frontend started during shutdown; keeping playback daemon running"
+                    );
+                    return;
+                }
                 let _ = child.kill();
             }
             let _ = child.wait();
@@ -1580,6 +1625,14 @@ impl DaemonWorker {
         restore_sign_in: bool,
         manage_daemon: bool,
     ) {
+        let lease_path = self.dirs.lease_path();
+        let frontend_lease = manage_daemon
+            .then(|| {
+                melba_core::FrontendLease::acquire_at(lease_path.clone())
+                    .inspect_err(|err| log::warn!("could not acquire frontend lease: {err}"))
+                    .ok()
+            })
+            .flatten();
         let owned_daemon = manage_daemon.then(|| self.start_daemon()).flatten();
         let daemon_managed = owned_daemon.is_some();
         self.daemon = owned_daemon;
@@ -1764,9 +1817,15 @@ impl DaemonWorker {
         if let Some(job) = self.sign_in.take() {
             job.cancel();
         }
+        drop(frontend_lease);
         if manage_daemon {
             let owned = self.daemon.take();
-            self.stop_daemon(owned);
+            if melba_core::any_frontend_active_at(&lease_path) {
+                log::info!("another Melba frontend is active; keeping playback daemon running");
+                drop(owned);
+            } else {
+                self.stop_daemon(owned);
+            }
         }
     }
 }

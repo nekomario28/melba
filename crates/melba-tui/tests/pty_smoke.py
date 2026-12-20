@@ -74,7 +74,7 @@ def read_until(master_fd, needles, timeout, buf, state):
     return all(n in buf for n in needles), buf
 
 
-def run_pass(binary, label, extra_argv_prefix=None, extra_env=None):
+def run_pass(binary, label, extra_argv_prefix=None, extra_env=None, quit_bytes=b"q"):
     print(f"--- {label} ---")
     # The fixture backend is explicit: the default backend is melbad, which
     # needs a running daemon the smoke does not provide.
@@ -148,8 +148,8 @@ def run_pass(binary, label, extra_argv_prefix=None, extra_env=None):
         set_winsize(master_fd, 100, 30)
         os.kill(pid, signal.SIGWINCH)
 
-        # Send default quit key.
-        os.write(master_fd, b"q")
+        # Send quit sequence (default `q` or Ctrl+C `\x03`).
+        os.write(master_fd, quit_bytes)
 
         deadline = time.monotonic() + 5.0
         exited = False
@@ -215,6 +215,7 @@ def main():
         return 1
 
     ok = run_pass(binary, "pty")
+    ok = run_pass(binary, "pty (ctrl-c)", quit_bytes=b"\x03") and ok
 
     # Optional network-isolated pass (fixture backend opens no sockets today,
     # but if one ever leaks in, this keeps it from reaching out).

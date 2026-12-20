@@ -18,8 +18,9 @@ use crate::{
     backend::{QueryResult, run_status_update},
     config::{tabs::PaneType, theme::properties::Alignment},
     ctx::Ctx,
-    model::{Lyrics, State, ValueChange},
+    model::{Lyrics, State},
     shared::{
+        id::{self, Id},
         keys::ActionEvent,
         mouse_event::{MouseEvent, MouseEventKind},
     },
@@ -37,6 +38,7 @@ pub struct LyricsPane {
     current_lyrics: Option<Lyrics>,
     initialized: bool,
     last_requested_line_idx: usize,
+    next_line_schedule_id: Id,
     /// Manual scroll offset for unsynced lyrics.
     scroll: usize,
 }
@@ -49,6 +51,7 @@ impl LyricsPane {
             current_lyrics: None,
             initialized: false,
             last_requested_line_idx: 0,
+            next_line_schedule_id: id::new(),
             scroll: 0,
         }
     }
@@ -64,7 +67,13 @@ impl LyricsPane {
             .replace_id(LYRICS)
             .target(PaneType::Lyrics)
             .lane(crate::backend::Lane::Catalog)
-            .query(move |client| Ok(QueryResult::Lyrics(client.lyrics(&song)?)));
+            .query(move |client| {
+                let uri = song.file.clone();
+                Ok(QueryResult::Lyrics {
+                    uri,
+                    lyrics: client.lyrics(&song)?,
+                })
+            });
     }
 
     /// Millisecond position used to pick the current line, with the
@@ -99,6 +108,7 @@ impl LyricsPane {
     fn render_synced(
         rendered_line_ms: &mut Vec<Option<u32>>,
         last_requested_line_idx: &mut usize,
+        next_line_schedule_id: Id,
         lyrics: &Lyrics,
         frame: &mut Frame,
         area: Rect,
@@ -201,8 +211,9 @@ impl LyricsPane {
             }
         }
 
-        // Schedule a status update so the next line lights up on time.
-        if *last_requested_line_idx != current_line_idx + 1
+        // Schedule a status update so the next line lights up on time while playing.
+        if ctx.status.state == State::Play
+            && *last_requested_line_idx != current_line_idx + 1
             && let Some(line) = lyrics.lines.get(current_line_idx + 1)
             && let Some(at_ms) = line.at_ms
         {
@@ -210,10 +221,11 @@ impl LyricsPane {
             let wait = std::time::Duration::from_millis(
                 u64::from(at_ms).saturating_sub(u64::from(position_ms)),
             );
-            ctx.scheduler.schedule(wait, |t| {
-                run_status_update(t);
-                Ok(())
-            });
+            ctx.scheduler
+                .schedule_replace(next_line_schedule_id, wait, |t| {
+                    run_status_update(t);
+                    Ok(())
+                });
         }
     }
 
@@ -280,6 +292,7 @@ impl Pane for LyricsPane {
                     Self::render_synced(
                         &mut self.rendered_line_ms,
                         &mut self.last_requested_line_idx,
+                        self.next_line_schedule_id,
                         lyrics,
                         frame,
                         area,
@@ -316,11 +329,13 @@ impl Pane for LyricsPane {
             {
                 let row = usize::from(event.y.saturating_sub(self.area.y));
                 if let Some(Some(at_ms)) = self.rendered_line_ms.get(row).copied() {
-                    let target = std::time::Duration::from_millis(u64::from(at_ms));
-                    let secs = target.as_secs();
+                    let target_ms = i64::from(at_ms)
+                        .saturating_sub(ctx.config.lyrics_offset_ms)
+                        .max(0) as u64;
+                    let target = std::time::Duration::from_millis(target_ms);
                     ctx.seek_optimistic(target);
                     ctx.command(move |_, client| {
-                        client.seek_current(ValueChange::Set(u32::try_from(secs)?))?;
+                        client.seek_current_ms(target_ms)?;
                         Ok(())
                     });
                 }
@@ -357,12 +372,22 @@ impl Pane for LyricsPane {
         id: &'static str,
         data: QueryResult,
         _is_visible: bool,
-        _ctx: &Ctx,
+        ctx: &Ctx,
     ) -> Result<()> {
-        if let (LYRICS, QueryResult::Lyrics(lyrics)) = (id, data) {
+        if let (LYRICS, QueryResult::Lyrics { uri, lyrics }) = (id, data) {
+            let current_uri = ctx.current_song().map(|s| s.file.as_str());
+            if !uri.is_empty() && current_uri != Some(uri.as_str()) {
+                log::debug!(
+                    response_uri = uri.as_str(),
+                    current_uri:?;
+                    "Dropping stale lyrics response"
+                );
+                return Ok(());
+            }
             self.current_lyrics = lyrics;
             self.scroll = 0;
             self.last_requested_line_idx = 0;
+            ctx.render()?;
         }
         Ok(())
     }
@@ -374,6 +399,13 @@ impl Pane for LyricsPane {
                 self.scroll = 0;
                 self.last_requested_line_idx = 0;
                 self.request_lyrics(ctx);
+                ctx.render()?;
+            }
+            UiEvent::Player | UiEvent::PlaybackStateChanged => {
+                self.last_requested_line_idx = 0;
+                if ctx.current_song().is_none() {
+                    self.current_lyrics = None;
+                }
                 ctx.render()?;
             }
             _ => {}

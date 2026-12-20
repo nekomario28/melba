@@ -171,6 +171,41 @@ impl QueuePane {
             .collect();
     }
 
+    /// Rebuild the displayed queue from `ctx.queue` + `ctx.status.next_indices`,
+    /// update viewport dimensions, and keep cursor selection valid and anchored.
+    fn sync_queue(&mut self, ctx: &Ctx, reset_filter: bool) {
+        let prev_selected = self.queue.selected().map(|s| (s.id, s.file.clone()));
+        let prev_idx = self.queue.selected_idx();
+        if reset_filter {
+            self.queue.filter_active = false;
+            self.queue.unmark_all();
+        }
+        self.queue.items = Self::ordered_queue(ctx);
+        self.recalculate_album_indices();
+        self.queue.state.set_content_and_viewport_len(
+            self.queue.len(),
+            self.areas[Areas::Table].height as usize,
+        );
+        if self.queue.is_empty() {
+            self.queue.select_idx_opt(None, 0);
+            self.queue.unmark_all();
+            return;
+        }
+        let max_idx = self.queue.len() - 1;
+        let to_select = prev_selected
+            .and_then(|(id, file)| {
+                self.queue
+                    .items
+                    .iter()
+                    .position(|s| s.id == id && s.file == file)
+            })
+            .or_else(|| prev_idx.map(|i| i.min(max_idx)))
+            .or_else(|| self.current_display_index(ctx))
+            .or(Some(0));
+        self.queue.select_idx_opt(to_select, ctx.config.scrolloff);
+        self.queue.marked_mut().retain(|&idx| idx <= max_idx);
+    }
+
     fn highlight_timeout(&mut self, ctx: &Ctx) {
         if let Some(delay) = ctx.config.queue_disable_current_item_style_timeout_ms {
             self.highlight_enabled = true;
@@ -233,7 +268,7 @@ impl QueuePane {
         let current_song_idx = ctx.status.song;
         let modal = MenuModal::new(ctx)
             .list_section(ctx, |mut section| {
-                section.add_item("Play", move |ctx| {
+                section.add_item("Play  (Enter)", move |ctx| {
                     if let Some(id) = selected_song_id {
                         ctx.command(move |_, client| {
                             client.play_id(id)?;
@@ -256,7 +291,7 @@ impl QueuePane {
                         Ok(())
                     });
                 }
-                section.add_item("Show info", move |ctx| {
+                section.add_item("Show info  (i)", move |ctx| {
                     if let Some(song) = selected_song {
                         modal!(
                             ctx,
@@ -269,6 +304,24 @@ impl QueuePane {
                     }
                     Ok(())
                 });
+                let fav_uris = selected_items.clone();
+                if !fav_uris.is_empty() {
+                    section.add_item("Toggle favorite  (r)", move |ctx| {
+                        let favorite = fav_uris.iter().any(|u| ctx.is_favorite(u) != Some(true));
+                        ctx.set_favorites_optimistic(&fav_uris, favorite);
+                        let uris = fav_uris.clone();
+                        ctx.catalog_command(move |_, client| {
+                            client.set_favorite(&uris, favorite)?;
+                            if favorite {
+                                status_info!("Added to Favorites");
+                            } else {
+                                status_info!("Removed from Favorites");
+                            }
+                            Ok(())
+                        });
+                        Ok(())
+                    });
+                }
                 Some(section)
             })
             .list_section(ctx, |mut section| {
@@ -310,7 +363,7 @@ impl QueuePane {
             })
             .list_section(ctx, |section| {
                 let section = section
-                    .item("Remove", move |ctx| {
+                    .item("Remove  (d)", move |ctx| {
                         if let Some(id) = selected_song_id {
                             ctx.command(move |_, client| {
                                 client.delete_from_queue(vec![id])?;
@@ -319,7 +372,7 @@ impl QueuePane {
                         }
                         Ok(())
                     })
-                    .item("Clear queue", |ctx| {
+                    .item("Clear queue  (D)", |ctx| {
                         ctx.command(|_, client| {
                             client.clear_queue()?;
                             Ok(())
@@ -329,7 +382,7 @@ impl QueuePane {
                 Some(section)
             })
             .list_section(ctx, |section| {
-                let section = section.item("Cancel", |_ctx| Ok(()));
+                let section = section.item("Cancel  (Esc)", |_ctx| Ok(()));
                 Some(section)
             })
             .build();
@@ -515,10 +568,7 @@ impl Pane for QueuePane {
     }
 
     fn before_show(&mut self, ctx: &Ctx) -> Result<()> {
-        self.queue.state.set_content_and_viewport_len(
-            self.queue.len(),
-            self.areas[Areas::Table].height as usize,
-        );
+        self.sync_queue(ctx, false);
 
         if self.should_center_cursor_on_current {
             let to_select = self
@@ -527,7 +577,7 @@ impl Pane for QueuePane {
                 .or(Some(0));
             self.queue.select_idx_opt(to_select, usize::MAX);
             self.should_center_cursor_on_current = false;
-        } else {
+        } else if !self.queue.is_empty() {
             let to_select = self
                 .queue
                 .selected_idx()
@@ -559,16 +609,22 @@ impl Pane for QueuePane {
     fn on_event(&mut self, event: &mut UiEvent, is_visible: bool, ctx: &Ctx) -> Result<()> {
         match event {
             UiEvent::Database => {
-                self.queue.filter_active = false;
-                self.queue.items = Self::ordered_queue(ctx);
-                self.queue.unmark_all();
-                self.recalculate_album_indices();
+                self.sync_queue(ctx, true);
+                ctx.render()?;
             }
             UiEvent::QueueChanged => {
-                self.queue.items = Self::ordered_queue(ctx);
-                self.recalculate_album_indices();
+                self.sync_queue(ctx, false);
+                ctx.render()?;
             }
             UiEvent::SongChanged => {
+                if self.queue.len() == ctx.queue.len() {
+                    self.queue.state.set_content_and_viewport_len(
+                        self.queue.len(),
+                        self.areas[Areas::Table].height as usize,
+                    );
+                } else {
+                    self.sync_queue(ctx, false);
+                }
                 if let Some(idx) = self.current_display_index(ctx)
                     && ctx.config.select_current_song_on_change
                 {
@@ -590,7 +646,6 @@ impl Pane for QueuePane {
             }
             UiEvent::Reconnected => {
                 self.before_show(ctx)?;
-                self.recalculate_album_indices();
             }
             UiEvent::ConfigChanged => {
                 let (column_widths, column_formats) = Self::init(ctx);
@@ -955,11 +1010,18 @@ impl Pane for QueuePane {
                     }
 
                     let new_idx = idx.saturating_sub(1);
-                    ctx.app_event_sender
-                        .send(AppEvent::IgnoreBackendEvent(BackendEvent::Playlist))?;
+                    let raw_a = self.queue.items[idx].id as usize;
+                    let raw_b = self.queue.items[new_idx].id as usize;
+                    let shuffled = ctx.status.random;
+                    if !shuffled {
+                        ctx.app_event_sender
+                            .send(AppEvent::IgnoreBackendEvent(BackendEvent::Playlist))?;
+                    }
                     ctx.command(move |tx, client| {
-                        client.swap_in_queue(idx, new_idx)?;
-                        tx.send(AppEvent::UnIgnoreBackendEvent(BackendEvent::Playlist))?;
+                        client.swap_in_queue(raw_a, raw_b)?;
+                        if !shuffled {
+                            tx.send(AppEvent::UnIgnoreBackendEvent(BackendEvent::Playlist))?;
+                        }
                         Ok(())
                     });
                     self.queue.select_idx(new_idx, ctx.config.scrolloff);
@@ -976,11 +1038,21 @@ impl Pane for QueuePane {
                     };
 
                     let new_idx = (idx + 1).min(self.queue.len() - 1);
-                    ctx.app_event_sender
-                        .send(AppEvent::IgnoreBackendEvent(BackendEvent::Playlist))?;
+                    if new_idx == idx {
+                        return Ok(());
+                    }
+                    let raw_a = self.queue.items[idx].id as usize;
+                    let raw_b = self.queue.items[new_idx].id as usize;
+                    let shuffled = ctx.status.random;
+                    if !shuffled {
+                        ctx.app_event_sender
+                            .send(AppEvent::IgnoreBackendEvent(BackendEvent::Playlist))?;
+                    }
                     ctx.command(move |tx, client| {
-                        client.swap_in_queue(idx, new_idx)?;
-                        tx.send(AppEvent::UnIgnoreBackendEvent(BackendEvent::Playlist))?;
+                        client.swap_in_queue(raw_a, raw_b)?;
+                        if !shuffled {
+                            tx.send(AppEvent::UnIgnoreBackendEvent(BackendEvent::Playlist))?;
+                        }
                         Ok(())
                     });
                     self.queue.select_idx(new_idx, ctx.config.scrolloff);

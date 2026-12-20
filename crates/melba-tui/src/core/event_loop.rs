@@ -81,7 +81,7 @@ fn main_task<B: RatatuiBackend + std::io::Write>(
         let _ = client.library_albums();
         Ok(())
     });
-    let mut _update_loop_guard = None;
+    let mut update_loop_guard = None;
     let mut _update_db_loop_guard = None;
     let mut events_to_ignore: EnumMap<BackendEvent, usize> = EnumMap::default();
     let mut reconcile_pending: EnumMap<BackendEvent, bool> = EnumMap::default();
@@ -90,7 +90,7 @@ fn main_task<B: RatatuiBackend + std::io::Write>(
     match ctx.status.state {
         State::Play => {
             // Start update loop since a song is playing on startup
-            _update_loop_guard = ctx
+            update_loop_guard = ctx
                 .config
                 .status_update_interval_ms
                 .map(Duration::from_millis)
@@ -226,6 +226,14 @@ fn main_task<B: RatatuiBackend + std::io::Write>(
                     render_wanted = true;
                 }
                 AppEvent::UserKeyInput(key) => {
+                    if key.modifiers == crossterm::event::KeyModifiers::CONTROL
+                        && matches!(key.code, crossterm::event::KeyCode::Char('c' | 'C'))
+                    {
+                        if let Err(err) = ui.on_event(UiEvent::Exit, &mut ctx) {
+                            log::error!(error:? = err; "UI failed to handle quit event");
+                        }
+                        break;
+                    }
                     ctx.key_resolver.handle_key_event(key.into(), &ctx);
                     render_wanted = true;
                 }
@@ -325,10 +333,17 @@ fn main_task<B: RatatuiBackend + std::io::Write>(
                 AppEvent::RequestRender => {
                     render_wanted = true;
                 }
+                AppEvent::UiEvent(UiEvent::Exit) => {
+                    if let Err(err) = ui.on_event(UiEvent::Exit, &mut ctx) {
+                        log::error!(error:? = err; "UI failed to handle quit event");
+                    }
+                    break;
+                }
                 AppEvent::UiEvent(ev) => {
                     if let Err(err) = ui.on_event(ev, &mut ctx) {
                         log::error!(error:? = err; "UI failed to handle ui event");
                     }
+                    render_wanted = true;
                 }
                 AppEvent::WorkDone(Ok(result)) => match result {
                     WorkDone::ImageResized { data } => {
@@ -347,7 +362,8 @@ fn main_task<B: RatatuiBackend + std::io::Write>(
                                 current_song: new_current_song,
                                 ..
                             } = *update;
-                            let current_song_id = ctx.current_song().map(|s| s.id);
+                            let prev_song_key = ctx.current_song_key();
+                            let prev_art_url = ctx.current_art_url();
                             let previous_state = ctx.status.state;
                             let previous_next_indices = ctx.status.next_indices.clone();
                             let previous_random = ctx.status.random;
@@ -395,56 +411,75 @@ fn main_task<B: RatatuiBackend + std::io::Write>(
                             }
 
                             match ctx.status.state {
-                                State::Play if previous_state == ctx.status.state => {
-                                    if let Some(played) = &mut ctx.song_played {
+                                State::Play => {
+                                    if previous_state == State::Play
+                                        && let Some(played) = &mut ctx.song_played
+                                    {
                                         *played += ctx.last_status_update.elapsed();
                                     }
+                                    if update_loop_guard.is_none() {
+                                        update_loop_guard = ctx
+                                            .config
+                                            .status_update_interval_ms
+                                            .map(Duration::from_millis)
+                                            .map(|interval| {
+                                                ctx.scheduler.repeated(interval, |t| {
+                                                    run_status_update(t);
+                                                    Ok(())
+                                                })
+                                            });
+                                    }
                                 }
-                                State::Play if previous_state != ctx.status.state => {
-                                    _update_loop_guard = ctx
-                                        .config
-                                        .status_update_interval_ms
-                                        .map(Duration::from_millis)
-                                        .map(|interval| {
-                                            ctx.scheduler.repeated(interval, |t| {
-                                                run_status_update(t);
-                                                Ok(())
-                                            })
-                                        });
-                                }
-                                State::Play => {}
                                 State::Pause => {
-                                    _update_loop_guard = None;
+                                    update_loop_guard = None;
                                 }
                                 State::Stop => {
                                     song_changed = true;
                                     ctx.clear_pending_seek();
                                     ctx.song_played = None;
-                                    _update_loop_guard = None;
+                                    update_loop_guard = None;
                                 }
                             }
 
-                            let new_song_id = new_current_song.as_ref().map(|s| s.id);
-                            let is_new_song =
-                                new_song_id.is_some() && new_song_id != current_song_id;
-
                             ctx.set_current_song(new_current_song);
 
-                            if is_new_song {
+                            let new_song_key = ctx.current_song_key();
+                            let new_art_url = ctx.current_art_url();
+                            if new_song_key != prev_song_key {
                                 song_changed = true;
                                 ctx.clear_pending_seek();
-                                ctx.song_played = Some(Duration::ZERO);
+                                ctx.song_played = new_song_key.as_ref().map(|_| Duration::ZERO);
                             }
 
-                            if song_changed
-                                && let Err(err) = ui.on_event(UiEvent::SongChanged, &mut ctx)
-                            {
-                                status_error!(error:? = err; "UI failed to handle idle event, error: '{}'", err.to_status());
-                            }
                             if queue_order_changed
                                 && let Err(err) = ui.on_event(UiEvent::QueueChanged, &mut ctx)
                             {
                                 status_error!(error:? = err; "UI failed to handle queue order update, error: '{}'", err.to_status());
+                            }
+                            if song_changed
+                                && let Err(err) = ui.on_event(UiEvent::SongChanged, &mut ctx)
+                            {
+                                status_error!(error:? = err; "UI failed to handle idle event, error: '{}'", err.to_status());
+                            } else if !song_changed
+                                && new_art_url != prev_art_url
+                                && let Err(err) = ui.on_event(UiEvent::ArtworkChanged, &mut ctx)
+                            {
+                                status_error!(error:? = err; "UI failed to handle artwork update, error: '{}'", err.to_status());
+                            }
+                            // Self-heal queue drift if status reports a different queue length
+                            // (e.g. a playlist event was missed during reconnect or edit race).
+                            if ctx.status.playlistlength as usize != ctx.queue.len()
+                                && events_to_ignore[BackendEvent::Playlist] == 0
+                                && !reconcile_pending[BackendEvent::Playlist]
+                            {
+                                ctx.query()
+                                    .id(GLOBAL_QUEUE_UPDATE)
+                                    .replace_id("playlist")
+                                    .query(move |client| {
+                                        Ok(QueryResult::Queue(
+                                            client.playlist_info()?.unwrap_or_default(),
+                                        ))
+                                    });
                             }
 
                             ctx.last_status_update = Instant::now();
@@ -461,10 +496,16 @@ fn main_task<B: RatatuiBackend + std::io::Write>(
                                 entries,
                             },
                         ) => {
-                            ctx.merge_favorite_states(generation, entries);
+                            if ctx.merge_favorite_states(generation, entries)
+                                && let Err(err) = ui.on_event(UiEvent::FavoritesChanged, &mut ctx)
+                            {
+                                status_error!(error:? = err; "Ui failed to handle favorites update, error: '{}'", err.to_status());
+                            }
                             render_wanted = true;
                         }
                         (GLOBAL_QUEUE_UPDATE, None, QueryResult::Queue(queue)) => {
+                            let prev_song_key = ctx.current_song_key();
+                            let prev_art_url = ctx.current_art_url();
                             ctx.request_favorite_states(
                                 queue.iter().map(|s| s.file.clone()).collect(),
                             );
@@ -475,12 +516,28 @@ fn main_task<B: RatatuiBackend + std::io::Write>(
                             if let Err(err) = ui.on_event(UiEvent::QueueChanged, &mut ctx) {
                                 status_error!(error:? = err; "Ui failed to handle queue changed event, error: '{}'", err.to_status());
                             }
+                            if ctx.current_song_key() != prev_song_key {
+                                ctx.clear_pending_seek();
+                                if let Err(err) = ui.on_event(UiEvent::SongChanged, &mut ctx) {
+                                    status_error!(error:? = err; "Ui failed to handle song changed after queue update, error: '{}'", err.to_status());
+                                }
+                            } else if ctx.current_art_url() != prev_art_url
+                                && let Err(err) = ui.on_event(UiEvent::ArtworkChanged, &mut ctx)
+                            {
+                                status_error!(error:? = err; "Ui failed to handle artwork update after queue update, error: '{}'", err.to_status());
+                            }
                         }
                         (GLOBAL_QUEUE_HYDRATE, None, QueryResult::HydratedSongs(hydrated)) => {
+                            let prev_art_url = ctx.current_art_url();
                             if ctx.merge_hydrated_songs(&hydrated) {
                                 render_wanted = true;
                                 if let Err(err) = ui.on_event(UiEvent::QueueChanged, &mut ctx) {
                                     status_error!(error:? = err; "Ui failed to handle hydrated queue event, error: '{}'", err.to_status());
+                                }
+                                if ctx.current_art_url() != prev_art_url
+                                    && let Err(err) = ui.on_event(UiEvent::ArtworkChanged, &mut ctx)
+                                {
+                                    status_error!(error:? = err; "Ui failed to handle artwork update after hydration, error: '{}'", err.to_status());
                                 }
                             }
                         }
@@ -575,7 +632,7 @@ fn main_task<B: RatatuiBackend + std::io::Write>(
                 }
                 AppEvent::LostConnection => {
                     if ctx.status.state != State::Stop {
-                        _update_loop_guard = None;
+                        update_loop_guard = None;
                         ctx.status.state = State::Stop;
                     }
                     if connected {

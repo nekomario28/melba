@@ -2,7 +2,8 @@
 //! and `melba-tui` (TUI) with zero external dependencies.
 
 use std::fmt::Write as _;
-use std::path::PathBuf;
+use std::fs::{File, OpenOptions, TryLockError};
+use std::path::{Path, PathBuf};
 
 /// Validate and normalize a two-letter Apple Music storefront code (e.g. `jp`, `us`, `gb`).
 pub fn normalize_storefront(raw: &str) -> Option<String> {
@@ -257,6 +258,133 @@ pub fn accounts_cache_dir() -> PathBuf {
     xdg_melba_path("XDG_CACHE_HOME", ".cache", "accounts")
 }
 
+/// Lock filename under the Melba state directory shared by `melbad`, `melba`
+/// (GUI), and `melba-tui` (TUI) to track live frontends via kernel file locks.
+pub const FRONTEND_LEASE_FILE: &str = "frontends.lock";
+
+/// Default path of the shared frontend lease lock (`$XDG_STATE_HOME/melba/frontends.lock`).
+pub fn frontend_lease_path() -> PathBuf {
+    xdg_melba_path("XDG_STATE_HOME", ".local/state", FRONTEND_LEASE_FILE)
+}
+
+/// Frontend lease lock path inside an explicit Melba state directory (`<state_dir>/frontends.lock`).
+pub fn frontend_lease_path_in(state_dir: &Path) -> PathBuf {
+    state_dir.join(FRONTEND_LEASE_FILE)
+}
+
+/// Kernel-backed shared file lock held by each running Melba frontend (`melba`
+/// GUI or `melba-tui`).
+///
+/// Multiple frontends hold shared locks simultaneously; when the last frontend
+/// exits — cleanly or abruptly via `SIGHUP` / `SIGTERM` / `SIGKILL` — the OS
+/// immediately releases its lock and [`any_frontend_active_at`] becomes `false`.
+/// Rust opens files with `O_CLOEXEC` on Unix, so a child `melbad` process
+/// spawned by a frontend never inherits the lease descriptor.
+#[derive(Debug)]
+pub struct FrontendLease {
+    _file: File,
+    path: PathBuf,
+}
+
+impl FrontendLease {
+    /// Acquire a frontend lease at the default state path.
+    pub fn acquire() -> std::io::Result<Self> {
+        Self::acquire_at(frontend_lease_path())
+    }
+
+    /// Acquire a frontend lease inside an explicit Melba state directory.
+    pub fn acquire_in(state_dir: &Path) -> std::io::Result<Self> {
+        Self::acquire_at(frontend_lease_path_in(state_dir))
+    }
+
+    /// Acquire a frontend lease at an explicit lock file path.
+    pub fn acquire_at(path: PathBuf) -> std::io::Result<Self> {
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent)?;
+            }
+        }
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&path)?;
+        file.lock_shared()?;
+        Ok(Self { _file: file, path })
+    }
+
+    /// The lock file path held by this lease.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+/// Returns `true` while at least one Melba frontend holds a [`FrontendLease`]
+/// at the default state path.
+pub fn any_frontend_active() -> bool {
+    any_frontend_active_at(&frontend_lease_path())
+}
+
+/// Returns `true` while at least one Melba frontend holds a [`FrontendLease`]
+/// inside `state_dir`.
+pub fn any_frontend_active_in(state_dir: &Path) -> bool {
+    any_frontend_active_at(&frontend_lease_path_in(state_dir))
+}
+
+/// Returns `true` while at least one Melba frontend holds a [`FrontendLease`]
+/// at `path`.
+pub fn any_frontend_active_at(path: &Path) -> bool {
+    let file = match OpenOptions::new().read(true).write(true).open(path) {
+        Ok(file) => file,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return false,
+        Err(_) => return true,
+    };
+    match file.try_lock() {
+        Ok(()) => {
+            // Exclusive lock succeeded -> zero shared leases are held.
+            let _ = file.unlock();
+            false
+        }
+        Err(TryLockError::WouldBlock) => true,
+        Err(TryLockError::Error(_)) => true,
+    }
+}
+
+/// Locate the `melbad` executable for a frontend binary:
+/// 1. Sibling `melbad` next to `current_exe` (installed / portable layout).
+/// 2. Workspace root `target/<profile>/melbad` when running an uninstalled
+///    frontend binary from `<repo>/crates/<frontend>/target/<profile>/<bin>`.
+/// 3. Bare `"melbad"` resolved via `PATH`.
+pub fn resolve_melbad_binary(current_exe: Option<&Path>) -> PathBuf {
+    if let Some(exe) = current_exe {
+        if let Some(dir) = exe.parent() {
+            let sibling = dir.join("melbad");
+            if sibling.is_file() {
+                return sibling;
+            }
+            // Dev checkout: `<repo>/crates/<crate>/target/<profile>/<bin>`
+            if let Some(profile) = dir.file_name() {
+                let target_dir = dir.parent();
+                let crate_dir = target_dir.and_then(Path::parent);
+                let crates_dir = crate_dir.and_then(Path::parent);
+                let repo_root = crates_dir.and_then(Path::parent);
+                if target_dir.and_then(Path::file_name) == Some(std::ffi::OsStr::new("target"))
+                    && crates_dir.and_then(Path::file_name) == Some(std::ffi::OsStr::new("crates"))
+                {
+                    if let Some(root) = repo_root {
+                        let dev_bin = root.join("target").join(profile).join("melbad");
+                        if dev_bin.is_file() {
+                            return dev_bin;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    PathBuf::from("melbad")
+}
+
 /// Exact artwork cache filename matching `crates/melba/src/images.rs` (`sha1(url)` hex).
 pub fn art_cache_filename(url: &str) -> String {
     let digest = sha1(url.as_bytes());
@@ -354,5 +482,72 @@ mod tests {
         assert_eq!(normalize_storefront(" JP "), Some("jp".into()));
         assert_eq!(normalize_storefront("usa"), None);
         assert_eq!(truncate_utf8("あいう", 4), "あ");
+    }
+
+    #[test]
+    fn frontend_lease_tracks_multiple_concurrent_holders_until_last_drops() {
+        let dir = std::env::temp_dir().join(format!(
+            "melba-core-lease-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let path = frontend_lease_path_in(&dir);
+        assert!(!any_frontend_active_at(&path));
+
+        let gui = FrontendLease::acquire_at(path.clone()).unwrap();
+        assert!(any_frontend_active_at(&path));
+
+        let tui = FrontendLease::acquire_at(path.clone()).unwrap();
+        assert!(any_frontend_active_at(&path));
+
+        // Dropping one frontend must keep the lease active for the remaining one.
+        drop(gui);
+        assert!(any_frontend_active_at(&path));
+
+        // Dropping the last frontend clears the lease immediately.
+        drop(tui);
+        assert!(!any_frontend_active_at(&path));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resolve_melbad_binary_prefers_sibling_then_workspace_root_then_path() {
+        let dir = std::env::temp_dir().join(format!(
+            "melba-core-bin-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let tui_dir = dir.join("crates/melba-tui/target/debug");
+        let root_dir = dir.join("target/debug");
+        std::fs::create_dir_all(&tui_dir).unwrap();
+        std::fs::create_dir_all(&root_dir).unwrap();
+        let tui_exe = tui_dir.join("melba-tui");
+        std::fs::write(&tui_exe, b"").unwrap();
+
+        // Neither sibling nor root melbad exists -> PATH fallback.
+        assert_eq!(
+            resolve_melbad_binary(Some(&tui_exe)),
+            PathBuf::from("melbad")
+        );
+
+        // Workspace root melbad exists -> dev checkout fallback finds it.
+        let root_melbad = root_dir.join("melbad");
+        std::fs::write(&root_melbad, b"").unwrap();
+        assert_eq!(resolve_melbad_binary(Some(&tui_exe)), root_melbad);
+
+        // Installed sibling melbad takes highest priority.
+        let sibling_melbad = tui_dir.join("melbad");
+        std::fs::write(&sibling_melbad, b"").unwrap();
+        assert_eq!(resolve_melbad_binary(Some(&tui_exe)), sibling_melbad);
+
+        assert_eq!(resolve_melbad_binary(None), PathBuf::from("melbad"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

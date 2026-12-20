@@ -5,7 +5,10 @@ use std::time::Duration;
 use crossbeam::channel::Sender;
 use crossterm::event::Event;
 
-use crate::shared::{events::AppEvent, mouse_event::MouseEventTracker};
+use crate::{
+    shared::{events::AppEvent, mouse_event::MouseEventTracker},
+    ui::UiEvent,
+};
 
 pub fn init(event_tx: Sender<AppEvent>) -> std::io::Result<std::thread::JoinHandle<()>> {
     std::thread::Builder::new()
@@ -49,17 +52,53 @@ fn input_poll_task(event_tx: &Sender<AppEvent>) {
                     log::warn!(ev:?; "Unexpected event");
                 }
                 Err(err) => {
+                    if is_terminal_closed(&err) {
+                        log::info!(error:? = err; "Terminal input closed; exiting");
+                        let _ = event_tx.send(AppEvent::UiEvent(UiEvent::Exit));
+                        break;
+                    }
                     log::warn!(error:? = err; "Failed to read input event");
                 }
             },
             Ok(_) => {}
-            Err(e) => log::warn!(error:? = e; "Error when polling for event"),
+            Err(err) => {
+                if is_terminal_closed(&err) {
+                    log::info!(error:? = err; "Terminal poll closed; exiting");
+                    let _ = event_tx.send(AppEvent::UiEvent(UiEvent::Exit));
+                    break;
+                }
+                log::warn!(error:? = err; "Error when polling for event");
+            }
         }
     }
+}
+
+fn is_terminal_closed(err: &std::io::Error) -> bool {
+    matches!(
+        err.kind(),
+        std::io::ErrorKind::UnexpectedEof | std::io::ErrorKind::BrokenPipe
+    ) || matches!(err.raw_os_error(), Some(5 | 9))
 }
 
 fn drain_crossterm_events() {
     while crossterm::event::poll(Duration::from_millis(0)).unwrap_or(false) {
         let _ = crossterm::event::read();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{Error, ErrorKind};
+
+    use super::is_terminal_closed;
+
+    #[test]
+    fn terminal_closed_recognizes_eof_broken_pipe_eio_and_ebadf() {
+        assert!(is_terminal_closed(&Error::from(ErrorKind::UnexpectedEof)));
+        assert!(is_terminal_closed(&Error::from(ErrorKind::BrokenPipe)));
+        assert!(is_terminal_closed(&Error::from_raw_os_error(5)));
+        assert!(is_terminal_closed(&Error::from_raw_os_error(9)));
+        assert!(!is_terminal_closed(&Error::from(ErrorKind::Interrupted)));
+        assert!(!is_terminal_closed(&Error::from(ErrorKind::WouldBlock)));
     }
 }

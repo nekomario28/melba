@@ -9,6 +9,7 @@ use std::{
     cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
     ops::AddAssign,
+    sync::LazyLock,
     time::{Duration, Instant},
 };
 
@@ -18,22 +19,40 @@ use crossbeam::channel::{SendError, Sender};
 
 use crate::{
     AppEvent, BackendCommand, BackendQuery, QueryResult, WorkRequest,
-    backend::{Backend, FAVORITES_UPDATE, GLOBAL_QUEUE_HYDRATE, Lane, catalog},
+    backend::{Backend, FAVORITES_UPDATE, GLOBAL_QUEUE_HYDRATE, Lane, catalog, run_status_update},
     config::{
         Config,
         tabs::{PaneType, TabName},
     },
     core::scheduler::{Scheduler, time_provider::DefaultTimeProvider},
     model::{Song, State, Status},
-    shared::{events::ClientRequest, keys::KeyResolver, ring_vec::RingVec, version::Version},
+    shared::{
+        events::ClientRequest,
+        id::{self, Id},
+        keys::KeyResolver,
+        ring_vec::RingVec,
+        version::Version,
+    },
     ui::{StatusMessage, input::InputManager},
 };
 
 /// How long an optimistic seek position is held while waiting for `melbad` to
 /// confirm the new playback position (matches `crates/melba/src/app.rs`).
 const OPTIMISTIC_SEEK_HOLD: Duration = Duration::from_millis(2500);
-/// Tolerance within which a daemon position confirms an optimistic seek.
-const SEEK_CONFIRM_TOLERANCE: Duration = Duration::from_secs(2);
+/// Tolerance within which a post-seek daemon position confirms an optimistic seek.
+const SEEK_CONFIRM_TOLERANCE: Duration = Duration::from_millis(1200);
+/// Delay before issuing one status refresh after an optimistic seek so paused
+/// seeks settle and playing seeks reconcile after `melbad` applies `Cmd::Seek`.
+const SEEK_RECONCILE_DELAY: Duration = Duration::from_millis(300);
+
+static SEEK_RECONCILE_SCHEDULE_ID: LazyLock<Id> = LazyLock::new(id::new);
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct PendingSeek {
+    pub(crate) origin: Duration,
+    pub(crate) target: Duration,
+    pub(crate) at: Instant,
+}
 
 #[derive(derive_more::Debug)]
 pub struct Ctx {
@@ -75,7 +94,7 @@ pub struct Ctx {
     pub(crate) favorites_generation: Cell<u64>,
     /// Optimistic seek position held on the UI thread until `melbad` confirms
     /// it, preventing progress-bar/lyrics lag and backward flicker.
-    pub(crate) pending_seek: Cell<Option<(Duration, Instant)>>,
+    pub(crate) pending_seek: Cell<Option<PendingSeek>>,
 }
 
 /// One favorite-state entry in `Ctx::favorites`.
@@ -152,12 +171,12 @@ impl Ctx {
     /// optimistic seek so the progress bar, clock and synced lyrics jump
     /// immediately on click or `f`/`b` without waiting for `melbad`.
     pub(crate) fn effective_elapsed(&self) -> Duration {
-        if let Some((target, at)) = self.pending_seek.get() {
-            if at.elapsed() < OPTIMISTIC_SEEK_HOLD {
+        if let Some(pending) = self.pending_seek.get() {
+            if pending.at.elapsed() < OPTIMISTIC_SEEK_HOLD {
                 let pos = if self.status.state == State::Play {
-                    target.saturating_add(at.elapsed())
+                    pending.target.saturating_add(pending.at.elapsed())
                 } else {
-                    target
+                    pending.target
                 };
                 return if self.status.duration > Duration::ZERO {
                     pos.min(self.status.duration)
@@ -172,12 +191,22 @@ impl Ctx {
 
     /// Record an optimistic seek target on the UI thread and trigger a render.
     pub(crate) fn seek_optimistic(&self, target: Duration) {
+        let origin = self.effective_elapsed();
         let clamped = if self.status.duration > Duration::ZERO {
             target.min(self.status.duration)
         } else {
             target
         };
-        self.pending_seek.set(Some((clamped, Instant::now())));
+        self.pending_seek.set(Some(PendingSeek {
+            origin,
+            target: clamped,
+            at: Instant::now(),
+        }));
+        self.scheduler
+            .schedule_replace(*SEEK_RECONCILE_SCHEDULE_ID, SEEK_RECONCILE_DELAY, |t| {
+                run_status_update(t);
+                Ok(())
+            });
         let _ = self.render();
     }
 
@@ -185,22 +214,24 @@ impl Ctx {
     /// optimistic seek, holding the optimistic position while stale pre-seek
     /// snapshots arrive.
     pub(crate) fn reconcile_seek(&mut self, reported: Duration) {
-        let Some((target, at)) = self.pending_seek.get() else {
+        let Some(pending) = self.pending_seek.get() else {
             return;
         };
         let expected = if self.status.state == State::Play {
-            target.saturating_add(at.elapsed())
+            pending.target.saturating_add(pending.at.elapsed())
         } else {
-            target
+            pending.target
         };
         let expected = if self.status.duration > Duration::ZERO {
             expected.min(self.status.duration)
         } else {
             expected
         };
-        if reported.abs_diff(expected) <= SEEK_CONFIRM_TOLERANCE
-            || at.elapsed() >= OPTIMISTIC_SEEK_HOLD
-        {
+        let expired = pending.at.elapsed() >= OPTIMISTIC_SEEK_HOLD;
+        let within_tolerance = reported.abs_diff(expected) <= SEEK_CONFIRM_TOLERANCE;
+        let before_target = reported < pending.target;
+        let stale_backward = pending.target < pending.origin && reported >= pending.origin;
+        if expired || (within_tolerance && !before_target && !stale_backward) {
             self.pending_seek.set(None);
         } else {
             self.status.elapsed = expected;
@@ -236,7 +267,8 @@ impl Ctx {
     }
 
     /// Optimistically record `favorite` for `uris` (writes a fresh
-    /// generation so already-in-flight answers lose to it).
+    /// generation so already-in-flight answers lose to it) and notify panes
+    /// (such as Home "Liked Songs") that favorite membership changed.
     pub(crate) fn set_favorites_optimistic(&self, uris: &[String], favorite: bool) {
         let generation = self.next_favorites_generation();
         let mut favorites = self.favorites.borrow_mut();
@@ -249,6 +281,10 @@ impl Ctx {
                 },
             );
         }
+        drop(favorites);
+        let _ = self
+            .app_event_sender
+            .send(AppEvent::UiEvent(crate::ui::UiEvent::FavoritesChanged));
     }
 
     /// Ask the backend for the favorite state of `uris` on the catalog lane
@@ -327,17 +363,26 @@ impl Ctx {
 
     /// Merge an `is_favorite` answer; an answer issued before a newer
     /// optimistic write (`generation` order) is dropped for those uris.
-    pub(crate) fn merge_favorite_states(&self, generation: u64, entries: Vec<(String, bool)>) {
+    /// Returns `true` when an already-known URI flipped its favorite state.
+    pub(crate) fn merge_favorite_states(
+        &self,
+        generation: u64,
+        entries: Vec<(String, bool)>,
+    ) -> bool {
         // Later writes (optimistic toggles or new requests) must outrank any
         // answer seen so far, so keep the counter at or above this merge.
         if generation > self.favorites_generation.get() {
             self.favorites_generation.replace(generation);
         }
         let mut favorites = self.favorites.borrow_mut();
+        let mut flipped = false;
         for (uri, favorite) in entries {
             match favorites.get(&uri) {
                 Some(entry) if entry.generation > generation => {}
-                _ => {
+                existing => {
+                    if existing.is_some_and(|e| e.favorite != favorite) {
+                        flipped = true;
+                    }
                     favorites.insert(
                         uri,
                         FavoriteEntry {
@@ -348,6 +393,7 @@ impl Ctx {
                 }
             }
         }
+        flipped
     }
 
     /// Favorite-state refresh after a Database event: re-ask for every uri
@@ -360,11 +406,39 @@ impl Ctx {
         self.request_favorite_states(uris);
     }
 
-    /// Queue refresh path shared with the event loop: replaces the queue and
-    /// recomputes the cached total duration rendered in the queue header.
-    pub(crate) fn set_queue(&mut self, queue: Vec<Song>) {
+    /// Queue refresh path shared with the event loop: replaces the queue while
+    /// preserving already-hydrated Apple Music metadata by URI, recomputes the
+    /// cached total duration rendered in the queue header, and reconciles
+    /// `current_song` when the queue empties or changes under the cursor.
+    pub(crate) fn set_queue(&mut self, mut queue: Vec<Song>) {
+        if !self.queue.is_empty() && !queue.is_empty() {
+            let prev_by_uri: HashMap<&str, &Song> =
+                self.queue.iter().map(|s| (s.file.as_str(), s)).collect();
+            for song in &mut queue {
+                if let Some(prev) = prev_by_uri.get(song.file.as_str()) {
+                    catalog::merge_song_metadata(song, prev);
+                }
+            }
+        }
         self.queue = queue;
         self.cached_queue_time_total = self.queue.iter().filter_map(|s| s.duration).sum();
+        if self.queue.is_empty() {
+            self.current_song = None;
+            self.status.song = None;
+            self.status.songid = None;
+        } else if let Some(idx) = self.status.song
+            && let Some(row) = self.queue.get(idx).cloned()
+        {
+            let needs_reconcile = self
+                .current_song
+                .as_ref()
+                .is_none_or(|cur| cur.id != row.id || cur.file != row.file);
+            if needs_reconcile {
+                self.set_current_song(Some(row));
+            } else if let Some(cur) = self.current_song.as_mut() {
+                catalog::merge_song_metadata(cur, &row);
+            }
+        }
     }
 
     // TODO: Error comes from crossebeam, try to remove later if it gets solved
@@ -508,7 +582,27 @@ impl Ctx {
         });
     }
 
-    pub(crate) fn set_current_song(&mut self, song: Option<Song>) {
+    pub(crate) fn set_current_song(&mut self, mut song: Option<Song>) {
+        if let Some(ref mut next) = song {
+            if let Some(prev) = self.current_song.as_ref().filter(|p| p.file == next.file) {
+                catalog::merge_song_metadata(next, prev);
+            }
+            if let Some(qsong) = self.queue.iter().find(|s| s.file == next.file) {
+                catalog::merge_song_metadata(next, qsong);
+            }
+            if let Some(qsong) = self
+                .queue
+                .get_mut(next.id as usize)
+                .filter(|s| s.file == next.file)
+            {
+                let old_dur = qsong.duration;
+                catalog::merge_song_metadata(qsong, next);
+                if qsong.duration != old_dur {
+                    self.cached_queue_time_total =
+                        self.queue.iter().filter_map(|s| s.duration).sum();
+                }
+            }
+        }
         self.current_song = song;
     }
 
@@ -517,6 +611,22 @@ impl Ctx {
             return None;
         }
         self.current_song.as_ref()
+    }
+
+    /// Stable track identity for change detection: combines queue row id with
+    /// normalized track URI so replacing queue row 0 with a different song
+    /// still triggers `UiEvent::SongChanged`.
+    pub(crate) fn current_song_key(&self) -> Option<(u32, String)> {
+        self.current_song().map(|s| (s.id, s.file.clone()))
+    }
+
+    /// Current track's artwork URL (if known) so late-arriving `mpris:artUrl`
+    /// or queue hydration triggers a cover refresh even on the same track.
+    pub(crate) fn current_art_url(&self) -> Option<String> {
+        self.current_song()
+            .and_then(|s| s.metadata.get("art_url"))
+            .map(|t| t.first().to_owned())
+            .filter(|u| !u.is_empty())
     }
 
     pub(crate) fn current_song_index(&self) -> Option<usize> {

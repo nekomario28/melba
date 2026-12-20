@@ -74,10 +74,10 @@ impl<'content> PropertyPane<'content> {
                 PropertyKindOrText::Property(PropertyKind::Status(StatusProperty::State {
                     ..
                 })) => return Some(HeaderClickAction::TogglePause),
-                PropertyKindOrText::Text(t) if t.trim() == "⏮" => {
+                PropertyKindOrText::Text(t) if t.contains('⏮') => {
                     return Some(HeaderClickAction::PrevTrack);
                 }
-                PropertyKindOrText::Text(t) if t.trim() == "⏭" => {
+                PropertyKindOrText::Text(t) if t.contains('⏭') => {
                     return Some(HeaderClickAction::NextTrack);
                 }
                 _ => {}

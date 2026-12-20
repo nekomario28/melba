@@ -136,6 +136,10 @@ where
             .insert(path, Dir::new_with_state(items, new_state));
     }
 
+    pub fn remove(&mut self, path: &Path) {
+        self.dirs.remove(path);
+    }
+
     pub fn insert_or_append(&mut self, path: Path, items: Vec<T>) {
         if let Some(existing) = self.dirs.get_mut(&path) {
             existing.items.extend(items);

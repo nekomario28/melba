@@ -155,6 +155,13 @@ impl Backend for Gated {
         self.fixture.seek_current(value)
     }
 
+    fn seek_current_ms(&mut self, position_ms: u64) -> Result<()> {
+        if self.lane {
+            anyhow::bail!("internal: player operation on the catalog lane");
+        }
+        self.fixture.seek_current_ms(position_ms)
+    }
+
     fn volume(&mut self, change: ValueChange) -> Result<()> {
         if self.lane {
             anyhow::bail!("internal: player operation on the catalog lane");
@@ -407,4 +414,34 @@ fn catalog_then_delivers_via_run_on_ui() {
     };
     cb.0(&ctx).unwrap();
     assert!(flag.load(std::sync::atomic::Ordering::Relaxed) > 0);
+}
+
+#[test]
+fn catalog_pool_drains_stored_playlist_events_after_command() {
+    let (catalog_tx, catalog_rx) = unbounded::<ClientRequest>();
+    let (event_tx, event_rx) = unbounded::<AppEvent>();
+    let mut fixture = Fixture::default();
+    let lane = fixture.catalog_lane().unwrap();
+    let _pool =
+        crate::core::backend_thread::init_catalog_pool(vec![lane], &catalog_rx, &event_tx).unwrap();
+
+    catalog_tx
+        .send(ClientRequest::Command(crate::backend::BackendCommand {
+            callback: Box::new(|client| {
+                let _ = client.create_playlist("Synced Playlist")?;
+                Ok(())
+            }),
+        }))
+        .unwrap();
+
+    let got = event_rx.recv_timeout(Duration::from_secs(2)).expect(
+        "catalog pool worker must emit BackendEvent::StoredPlaylist after playlist mutation",
+    );
+    assert!(
+        matches!(
+            got,
+            AppEvent::BackendEvent(crate::model::BackendEvent::StoredPlaylist)
+        ),
+        "expected StoredPlaylist event from catalog pool, got {got:?}"
+    );
 }

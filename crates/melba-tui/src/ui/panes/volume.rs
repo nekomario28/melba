@@ -42,7 +42,8 @@ impl Pane for VolumePane {
 
                 let symbols = &config.symbols;
                 let filled_len = (f64::from(area.width - 1) * f64::from(*ctx.status.volume.value())
-                    / 100.0) as u16;
+                    / 100.0)
+                    .round() as u16;
 
                 for i in 0..area.width {
                     let style = if i <= filled_len && filled_len > 0 {
@@ -76,9 +77,9 @@ impl Pane for VolumePane {
                 }
 
                 let symbols = &config.symbols;
-                let filled_len = (f64::from(area.height - 1)
-                    * f64::from(*ctx.status.volume.value())
-                    / 100.0) as u16;
+                let filled_len =
+                    (f64::from(area.height - 1) * f64::from(*ctx.status.volume.value()) / 100.0)
+                        .round() as u16;
 
                 for i in 0..area.height {
                     let inv_i = area.height - 1 - i;
@@ -119,8 +120,16 @@ impl Pane for VolumePane {
 
     fn handle_mouse_event(&mut self, event: MouseEvent, ctx: &Ctx) -> Result<()> {
         match event.kind {
-            MouseEventKind::LeftClick | MouseEventKind::DoubleClick => {
-                if !self.area.contains(event.into()) {
+            MouseEventKind::LeftClick
+            | MouseEventKind::DoubleClick
+            | MouseEventKind::Drag { .. } => {
+                let in_bar = match event.kind {
+                    MouseEventKind::Drag {
+                        drag_start_position,
+                    } => self.area.contains(drag_start_position),
+                    _ => self.area.contains(event.into()),
+                };
+                if !in_bar {
                     return Ok(());
                 }
                 // Avoid division by zero (if width or height is set to 0)
@@ -174,44 +183,6 @@ impl Pane for VolumePane {
                     client.volume(ValueChange::Decrease(volume_step))?;
                     Ok(())
                 });
-            }
-            MouseEventKind::Drag {
-                drag_start_position,
-            } => {
-                if !self.area.contains(drag_start_position) {
-                    return Ok(());
-                }
-
-                match &self.config {
-                    VolumeType::Slider(_) if self.area.width == 0 => return Ok(()),
-                    VolumeType::VerticalSlider(_) if self.area.height == 0 => return Ok(()),
-                    _ => {}
-                }
-
-                let volume_ratio = match &self.config {
-                    VolumeType::Slider(_) => {
-                        let max_x = self.area.right().saturating_sub(1);
-                        let x = event.x.clamp(self.area.x, max_x);
-                        let denom = f32::from(self.area.width.saturating_sub(1).max(1));
-                        f32::from(x.saturating_sub(self.area.x)) / denom
-                    }
-                    VolumeType::VerticalSlider(_) => {
-                        let max_y = self.area.bottom().saturating_sub(1);
-                        let y = event.y.clamp(self.area.y, max_y);
-                        let denom = f32::from(self.area.height.saturating_sub(1).max(1));
-                        1.0 - f32::from(y.saturating_sub(self.area.y)) / denom
-                    }
-                };
-                // Safe conversion: clamped to 0-100 range and rounded, so cast
-                // is always valid
-                let new_volume = (volume_ratio * 100.0).clamp(0.0, 100.0).round() as u32;
-
-                ctx.command(move |_, client| {
-                    client.volume(ValueChange::Set(new_volume))?;
-                    Ok(())
-                });
-
-                ctx.render()?;
             }
             _ => {}
         }
@@ -309,5 +280,39 @@ mod tests {
         assert_eq!(buf[(2, 0)].symbol(), "●");
         assert_eq!(buf[(3, 0)].symbol(), "─");
         assert_eq!(buf[(4, 0)].symbol(), "♪");
+    }
+
+    #[rstest]
+    fn volume_click_ratio_lands_thumb_on_exact_clicked_column(mut ctx: Ctx) {
+        let width: u16 = 19;
+        let last_idx = width - 1;
+        for col in 0..=last_idx {
+            let ratio = f32::from(col) / f32::from(last_idx);
+            let vol = (ratio * 100.0).clamp(0.0, 100.0).round() as u32;
+            ctx.status.volume = Volume::new(vol);
+            let mut pane = VolumePane::new(VolumeType::Slider(VolumeSliderConfig {
+                symbols: crate::config::theme::volume_slider::Symbols {
+                    start: None,
+                    filled: "━".to_string(),
+                    thumb: "╸".to_string(),
+                    track: "━".to_string(),
+                    end: None,
+                },
+                ..Default::default()
+            }));
+            let backend = TestBackend::new(width, 1);
+            let mut terminal = Terminal::new(backend).unwrap();
+            terminal
+                .draw(|frame| {
+                    pane.render(frame, Rect::new(0, 0, width, 1), &ctx).unwrap();
+                })
+                .unwrap();
+            let buf = terminal.backend().buffer();
+            assert_eq!(
+                buf[(col, 0)].symbol(),
+                "╸",
+                "clicking volume col {col}/{last_idx} (vol={vol}%) must place thumb at col {col}"
+            );
+        }
     }
 }

@@ -3,7 +3,7 @@
 // Adapted: `MpdClient`/`State`/`ValueChange` -> `crate::model`.
 use std::time::Duration;
 
-use crate::model::{State, ValueChange};
+use crate::model::State;
 use anyhow::Result;
 use ratatui::{Frame, prelude::Rect, widgets::Paragraph};
 
@@ -98,10 +98,27 @@ impl Pane for ProgressBarPane {
                 let ratio =
                     (f32::from(clamped_x.saturating_sub(self.area.x)) / denom).clamp(0.0, 1.0);
                 let target = ctx.status.duration.mul_f32(ratio);
-                let second_to_seek_to = target.as_secs();
+                let target_ms = u64::try_from(target.as_millis()).unwrap_or(u64::MAX);
                 ctx.seek_optimistic(target);
                 ctx.command(move |_, client| {
-                    client.seek_current(ValueChange::Set(u32::try_from(second_to_seek_to)?))?;
+                    client.seek_current_ms(target_ms)?;
+                    Ok(())
+                });
+            }
+            MouseEventKind::ScrollUp | MouseEventKind::ScrollDown
+                if matches!(ctx.status.state, State::Play | State::Pause)
+                    && ctx.status.duration > Duration::ZERO =>
+            {
+                let step = Duration::from_secs(5);
+                let cur = ctx.effective_elapsed();
+                let target = match event.kind {
+                    MouseEventKind::ScrollUp => cur.saturating_add(step).min(ctx.status.duration),
+                    _ => cur.saturating_sub(step),
+                };
+                let target_ms = u64::try_from(target.as_millis()).unwrap_or(u64::MAX);
+                ctx.seek_optimistic(target);
+                ctx.command(move |_, client| {
+                    client.seek_current_ms(target_ms)?;
                     Ok(())
                 });
             }

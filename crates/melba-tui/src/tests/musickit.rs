@@ -573,3 +573,90 @@ fn optimistic_seek_holds_target_against_stale_snapshots() {
     assert_eq!(ctx.status.elapsed, std::time::Duration::from_secs(121));
     assert!(ctx.pending_seek.get().is_none());
 }
+
+#[test]
+fn optimistic_seek_rejects_short_forward_and_backward_stale_snapshots() {
+    use std::time::Duration;
+
+    use crate::tests::browse_panes::{CtxKit, kit as pane_kit};
+    let CtxKit { mut ctx, .. } = pane_kit(crate::backend::Fixture::default());
+    ctx.status.state = crate::model::State::Play;
+    ctx.status.duration = Duration::from_secs(240);
+
+    // Clicking the next synced lyric line 850ms ahead (within 1.2s tolerance):
+    // a stale pre-seek snapshot (44_900ms) or a truncated report (45_000ms)
+    // is strictly before `target` (45_650ms) and must NOT clear `pending_seek`
+    // or snap the lyric line backwards.
+    ctx.status.elapsed = Duration::from_millis(44_800);
+    ctx.seek_optimistic(Duration::from_millis(45_650));
+
+    for stale in [44_900u64, 45_000] {
+        ctx.status.elapsed = Duration::from_millis(stale);
+        ctx.reconcile_seek(Duration::from_millis(stale));
+        assert!(
+            ctx.status.elapsed >= Duration::from_millis(45_650),
+            "stale report {stale}ms snapped elapsed backwards to {:?}",
+            ctx.status.elapsed
+        );
+        assert!(ctx.pending_seek.get().is_some());
+    }
+
+    // Post-seek daemon report at/after target confirms cleanly.
+    ctx.status.elapsed = Duration::from_millis(45_800);
+    ctx.reconcile_seek(Duration::from_millis(45_800));
+    assert_eq!(ctx.status.elapsed, Duration::from_millis(45_800));
+    assert!(ctx.pending_seek.get().is_none());
+
+    // Clicking an earlier lyric line 350ms behind (46_000ms -> 45_650ms):
+    // a stale pre-seek report still at/past `origin` (46_050ms) must NOT
+    // clear `pending_seek` and jump back forward.
+    ctx.status.elapsed = Duration::from_millis(46_000);
+    ctx.seek_optimistic(Duration::from_millis(45_650));
+    ctx.status.elapsed = Duration::from_millis(46_050);
+    ctx.reconcile_seek(Duration::from_millis(46_050));
+    assert!(ctx.pending_seek.get().is_some());
+    assert!(ctx.status.elapsed < Duration::from_millis(46_000));
+
+    // Real post-seek report between target and origin confirms cleanly.
+    ctx.status.elapsed = Duration::from_millis(45_700);
+    ctx.reconcile_seek(Duration::from_millis(45_700));
+    assert_eq!(ctx.status.elapsed, Duration::from_millis(45_700));
+    assert!(ctx.pending_seek.get().is_none());
+}
+
+#[test]
+fn catalog_lane_emits_stored_playlist_on_mutations() {
+    use crate::{
+        backend::{Backend as _, Catalog, CatalogLane},
+        model::BackendEvent,
+    };
+
+    let fake = Fake::start();
+    let dir = tempdir("catalog-stored-playlist");
+    std::fs::write(dir.join("dev-token"), fake_jwt(now() + 3600)).unwrap();
+    std::fs::write(dir.join("music-user-token"), "u").unwrap();
+    fake.on(
+        "POST",
+        "/v1/me/library/playlists",
+        201,
+        r#"{"data":[{"id":"p.new","attributes":{"name":"Created","canEdit":true}}]}"#,
+    );
+    fake.on("POST", "/v1/me/library/playlists/p.new/tracks", 204, "");
+    fake.on("DELETE", "/v1/me/library/playlists/p.new", 204, "");
+
+    let mk = std::sync::Arc::new(kit(&fake.base, &dir));
+    let catalog = Catalog::new(mk);
+    let mut lane = CatalogLane::new(catalog);
+
+    let created = lane.create_playlist("Created").unwrap();
+    assert_eq!(created.id, "p.new");
+    assert_eq!(lane.take_events(), vec![BackendEvent::StoredPlaylist]);
+    assert_eq!(lane.take_events(), Vec::new());
+
+    lane.add_to_playlist("p.new", &["stream:42".to_owned()])
+        .unwrap();
+    assert_eq!(lane.take_events(), vec![BackendEvent::StoredPlaylist]);
+
+    lane.delete_playlist("p.new").unwrap();
+    assert_eq!(lane.take_events(), vec![BackendEvent::StoredPlaylist]);
+}

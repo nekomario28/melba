@@ -23,9 +23,10 @@ pub struct AlbumArtPane {
     album_art: AlbumArtFacade,
     is_modal_open: bool,
     fetch_needed: bool,
-    /// URI of the artwork currently displayed or requested so repeated
-    /// status/song events for the same track do not re-fetch and re-encode.
-    last_uri: Option<String>,
+    /// `(uri, art_url)` of the artwork currently displayed or requested so
+    /// repeated status/song events for the same track+URL do not re-fetch and
+    /// re-encode, while a late-arriving `mpris:artUrl` still refreshes.
+    last_art_key: Option<(String, Option<String>)>,
 }
 
 impl AlbumArtPane {
@@ -34,8 +35,13 @@ impl AlbumArtPane {
             album_art: AlbumArtFacade::new(ctx),
             is_modal_open: false,
             fetch_needed: false,
-            last_uri: None,
+            last_art_key: None,
         }
+    }
+
+    fn current_art_key(ctx: &Ctx) -> Option<(String, Option<String>)> {
+        ctx.current_song()
+            .map(|s| (s.file.clone(), ctx.current_art_url()))
     }
 }
 
@@ -67,12 +73,12 @@ impl Pane for AlbumArtPane {
     }
 
     fn before_show(&mut self, ctx: &Ctx) -> Result<()> {
-        let current_uri = ctx.current_song().map(|s| s.file.clone());
-        if current_uri.is_some() && current_uri == self.last_uri {
+        let current_key = Self::current_art_key(ctx);
+        if current_key.is_some() && current_key == self.last_art_key {
             self.album_art.show_current(ctx)?;
             return Ok(());
         }
-        self.last_uri = current_uri;
+        self.last_art_key = current_key;
         if album_art::fetch_album_art(ctx).is_none() {
             self.album_art.show_default(ctx)?;
         }
@@ -88,10 +94,10 @@ impl Pane for AlbumArtPane {
     ) -> Result<()> {
         if !is_visible || self.is_modal_open {
             if id == ALBUM_ART {
-                // This fetch was dropped before being displayed; clear `last_uri`
+                // This fetch was dropped before being displayed; clear `last_art_key`
                 // so the next `before_show` / `ModalClosed` re-fetches instead of
                 // keeping stale artwork on screen.
-                self.last_uri = None;
+                self.last_art_key = None;
                 if self.is_modal_open {
                     self.fetch_needed = true;
                 }
@@ -99,11 +105,22 @@ impl Pane for AlbumArtPane {
             return Ok(());
         }
         match (id, data) {
-            (ALBUM_ART, QueryResult::AlbumArt(Some(data))) => {
-                self.album_art.show(data, ctx)?;
-            }
-            (ALBUM_ART, QueryResult::AlbumArt(None)) => {
-                self.album_art.show_default(ctx)?;
+            (ALBUM_ART, QueryResult::AlbumArt { uri, data }) => {
+                // Drop out-of-order responses from the parallel catalog pool
+                // that belong to a previously playing track.
+                let current_uri = ctx.current_song().map(|s| s.file.as_str());
+                if !uri.is_empty() && current_uri != Some(uri.as_str()) {
+                    log::debug!(
+                        response_uri = uri.as_str(),
+                        current_uri:?;
+                        "Dropping stale album art response"
+                    );
+                    return Ok(());
+                }
+                match data {
+                    Some(data) => self.album_art.show(data, ctx)?,
+                    None => self.album_art.show_default(ctx)?,
+                }
             }
             _ => {}
         }
@@ -112,8 +129,13 @@ impl Pane for AlbumArtPane {
 
     fn on_event(&mut self, event: &mut UiEvent, is_visible: bool, ctx: &Ctx) -> Result<()> {
         match event {
-            UiEvent::SongChanged | UiEvent::Reconnected if is_visible => {
+            UiEvent::SongChanged | UiEvent::ArtworkChanged | UiEvent::Reconnected => {
+                if !is_visible {
+                    self.last_art_key = None;
+                    return Ok(());
+                }
                 if self.is_modal_open {
+                    self.last_art_key = None;
                     self.fetch_needed = true;
                     return Ok(());
                 }

@@ -24,7 +24,8 @@ use serde::{Deserialize, Serialize};
 use crate::config::keys::actions::CopyContentsFile;
 use crate::config::keys::{
     actions::{
-        CopyContentFile, CopyContentsFile, CopyContentsKindFile, DuplicateStrategy, SaveKind,
+        AddKind, AddOpts, AutoplayKind, CopyContentFile, CopyContentsFile, CopyContentsKindFile,
+        DuplicateStrategy, Position, SaveKind,
     },
     key::KeySequence,
 };
@@ -75,6 +76,7 @@ impl Default for KeyConfigFile {
 
         let global = HashMap::from([
             (s().char('q'),                       G::Quit),
+            (s().char('c').ctrl(),                G::Quit),
             (s().char('?'),                       G::ShowHelp),
             (s().char('o').char('I'),             G::ShowCurrentSongInfo),
             (s().char('z'),                       G::ToggleRepeat),
@@ -101,7 +103,6 @@ impl Default for KeyConfigFile {
 
         let navigation = HashMap::from([
             (s().esc(),                           C::Close),
-            (s().char('c').ctrl(),                C::Close),
             (s().cr(),                            C::Confirm),
             (s().char('k'),                       C::Up),
             (s().up(),                            C::Up),
@@ -139,6 +140,7 @@ impl Default for KeyConfigFile {
             (s().char(' ').ctrl(),                C::InvertSelection),
             (s().char('Y'),                       C::CopyToClipboard { kind: CopyContentsKindFile::default() }),
             (s().char('y'),                       C::CopyToClipboard { kind: CopyContentsKindFile::Content(CopyContentsFile { all: false, content: CopyContentFile::DisplayedValue })}),
+            (s().char('P'),                       C::AddOptions { kind: AddKind::Action(AddOpts { autoplay: AutoplayKind::First, position: Position::Replace, all: false, preserve_order: true }) }),
             (s().char('a'),                       C::Add),
             (s().char('A'),                       C::AddAll),
             (s().char('D'),                       C::Delete),
@@ -375,5 +377,17 @@ mod tests {
         let result: KeyConfig = input.try_into().unwrap();
 
         assert_eq!(result, default);
+    }
+
+    #[test]
+    fn ctrl_c_is_bound_to_global_quit() {
+        let keys = KeyConfig::default();
+        let ctrl_c: super::KeySequence = Key {
+            key: KeyCode::Char('c'),
+            modifiers: KeyModifiers::CONTROL,
+        }
+        .into();
+        assert_eq!(keys.global.get(&ctrl_c), Some(&GlobalAction::Quit));
+        assert!(!keys.navigation.contains_key(&ctrl_c));
     }
 }

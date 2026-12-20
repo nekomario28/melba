@@ -227,6 +227,11 @@ impl InputGroups {
         }
     }
 
+    pub fn focus_query_insert(&mut self, ctx: &Ctx) {
+        self.focused_idx = 0;
+        self.enter_insert_mode(ctx);
+    }
+
     pub fn next_non_wrapping(&mut self) {
         self.focused_idx = (self.focused_idx + 1).min(self.inputs.len() - 1);
 

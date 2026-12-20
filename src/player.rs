@@ -371,12 +371,14 @@ pub fn playback_thread(shared: Arc<Shared>, rx: Receiver<Cmd>, dev: String) {
     // 1 never opens ended up playing index 2 again).
     let mut backwards = false;
     let mut stopped = false;
+    let mut next_prefetch: Option<NextPrefetch> = None;
     'outer: loop {
         if shared.quit.load(Ordering::SeqCst) {
             persist_queue(&shared);
             return;
         }
         if stopped {
+            next_prefetch = None;
             if !wait_stopped(&shared, &rx, &mut backwards) {
                 return;
             }
@@ -385,6 +387,7 @@ pub fn playback_thread(shared: Arc<Shared>, rx: Receiver<Cmd>, dev: String) {
         let operation = rx.begin();
         let _scope = operation.enter();
         if shared.bitperfect_blocked.load(Ordering::SeqCst) {
+            next_prefetch = None;
             if !wait_bitperfect(&shared, &rx) {
                 persist_queue(&shared);
                 return;
@@ -406,6 +409,7 @@ pub fn playback_thread(shared: Arc<Shared>, rx: Receiver<Cmd>, dev: String) {
             match entry {
                 Some(p) => (i, p),
                 None => {
+                    next_prefetch = None;
                     // A paused skip carries pause only to a valid next entry,
                     // not to a later explicit append after queue exhaustion.
                     shared.start_paused.store(false, Ordering::SeqCst);
@@ -677,13 +681,13 @@ pub fn playback_thread(shared: Arc<Shared>, rx: Receiver<Cmd>, dev: String) {
         // wrapper, else AAC-256 via CDM). Output and metadata both use
         // the codec configuration validated by audio::open_media.
         let (src, pf): (SourceFormat, audio::ProbedFile) = if let Some((cc, id)) = stream_id {
-            let opened = crate::stream::open(&cc, &id);
+            let (opened, prefetched) = take_prefetched_or_open(&mut next_prefetch, &orig, &cc, &id);
             if source_commands(&shared, &rx, &mut backwards, &stream, &mut stopped) {
                 continue 'outer;
             }
             match opened {
                 Ok(o) => {
-                    let probed = o.probe(&orig);
+                    let probed = o.probe_with(&orig, prefetched);
                     if source_commands(&shared, &rx, &mut backwards, &stream, &mut stopped) {
                         continue 'outer;
                     }
@@ -743,6 +747,7 @@ pub fn playback_thread(shared: Arc<Shared>, rx: Receiver<Cmd>, dev: String) {
                 }
             }
         } else {
+            next_prefetch = None;
             let probed = audio::open_source(path.to_str().unwrap_or(""));
             if source_commands(&shared, &rx, &mut backwards, &stream, &mut stopped) {
                 continue 'outer;
@@ -768,6 +773,7 @@ pub fn playback_thread(shared: Arc<Shared>, rx: Receiver<Cmd>, dev: String) {
         // desktop is open (measured on hw:1,7: `fuser` listed the daemon and
         // nothing else could have the card).
         if shared.start_paused.load(Ordering::SeqCst) {
+            next_prefetch = None;
             shared.set_state(PlayState::Paused);
             let mut paused_source = src.clone();
             paused_source.path = orig.clone();
@@ -991,7 +997,7 @@ pub fn playback_thread(shared: Arc<Shared>, rx: Receiver<Cmd>, dev: String) {
         shared.play_seq.fetch_add(1, Ordering::SeqCst);
         shared.set_state(PlayState::Playing);
         backwards = false;
-        match play_controlled(pcm, granted, &src, pf, &shared, &rx) {
+        match play_controlled(pcm, granted, &src, pf, &shared, &rx, &mut next_prefetch) {
             Flow::Quit => {
                 persist_queue_now(&shared);
                 return;
@@ -1000,10 +1006,12 @@ pub fn playback_thread(shared: Arc<Shared>, rx: Receiver<Cmd>, dev: String) {
             flow @ (Flow::Reload | Flow::Previous) => {
                 backwards = matches!(flow, Flow::Previous);
                 if shared.start_paused.load(Ordering::SeqCst) {
+                    next_prefetch = None;
                     stream.take();
                 }
             }
             Flow::Reopen => {
+                next_prefetch = None;
                 // snd_pcm_drop() stops samples, but does NOT close the ALSA
                 // handle. Close it here so a software-paused selection does
                 // not continue reserving the user's output device.
@@ -1013,6 +1021,7 @@ pub fn playback_thread(shared: Arc<Shared>, rx: Receiver<Cmd>, dev: String) {
             // until a command selects something to play. The stream is left
             // dropped; 'outer's reuse path prepares or reopens it.
             Flow::Stopped => {
+                next_prefetch = None;
                 stop_selection(&shared);
                 stopped = true;
             }
@@ -1845,6 +1854,7 @@ fn seek_to(
     position_remainder: &mut u64,
 ) {
     use symphonia::core::formats::{SeekMode, SeekTo};
+    let started = std::time::Instant::now();
     let ts = (u128::from(ms) * u128::from(sr) / 1000).min(u128::from(u64::MAX)) as u64;
     if f.seek(SeekMode::Coarse, SeekTo::TimeStamp { ts, track_id })
         .is_ok()
@@ -1852,7 +1862,139 @@ fn seek_to(
         dec.reset();
         *position_remainder = 0;
         shared.pos_ms.store(ms, Ordering::SeqCst);
+        let elapsed_ms = started.elapsed().as_millis().min(u64::MAX as u128) as u64;
+        crate::diag::debug(
+            "seek_timing",
+            &[
+                ("target_ms", &ms.to_string()),
+                ("seek_ms", &elapsed_ms.to_string()),
+            ],
+        );
     }
+}
+
+/// Bounded single-slot background opener for the upcoming `stream:` track.
+/// Owned solely by the player thread: at most one speculative open can be
+/// alive at a time, and dropping or replacing it immediately cancels its
+/// operation so stale network/wrapper/CDM work aborts cleanly.
+struct NextPrefetch {
+    uri: String,
+    quality: crate::config::AudioQuality,
+    op: melba_cdm::operation::Operation,
+    rx: std::sync::mpsc::Receiver<Result<crate::stream::Opened, String>>,
+}
+
+impl NextPrefetch {
+    fn spawn(uri: String, cc: String, id: String, quality: crate::config::AudioQuality) -> Self {
+        let op = melba_cdm::operation::Operation::default();
+        let worker_op = op.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _scope = worker_op.enter();
+            let _ = tx.send(crate::stream::open(&cc, &id));
+        });
+        Self {
+            uri,
+            quality,
+            op,
+            rx,
+        }
+    }
+}
+
+impl Drop for NextPrefetch {
+    fn drop(&mut self) {
+        self.op.cancel();
+    }
+}
+
+const NEXT_PREFETCH_WINDOW_MS: u64 = 15_000;
+const NEXT_PREFETCH_MIN_ELAPSED_MS: u64 = 3_000;
+const NEXT_PREFETCH_DROP_FAR_MS: u64 = 30_000;
+
+fn should_prefetch_next(dur_ms: u64, pos_ms: u64) -> bool {
+    if dur_ms == 0 {
+        return false;
+    }
+    if dur_ms <= NEXT_PREFETCH_WINDOW_MS + NEXT_PREFETCH_MIN_ELAPSED_MS {
+        pos_ms >= dur_ms / 2
+    } else {
+        pos_ms >= NEXT_PREFETCH_MIN_ELAPSED_MS
+            && dur_ms.saturating_sub(pos_ms) <= NEXT_PREFETCH_WINDOW_MS
+    }
+}
+
+/// Peek the next `stream:` URI that `advance()` would select without mutating
+/// playback history. Follows the global lock order (`idx` → `queue` → `order` → `pending_idx`).
+fn peek_upcoming_stream_uri(shared: &Shared) -> Option<String> {
+    let cur = *shared.idx.lock().unwrap_or_else(|e| e.into_inner());
+    let queue = shared.queue.lock().unwrap_or_else(|e| e.into_inner());
+    let len = queue.len();
+    if len == 0 {
+        return None;
+    }
+    let next_idx =
+        if let Some(pending) = *shared.pending_idx.lock().unwrap_or_else(|e| e.into_inner()) {
+            pending
+        } else {
+            let mut order = shared.order.lock().unwrap_or_else(|e| e.into_inner());
+            let shuffle = shared.shuffle.load(Ordering::SeqCst);
+            let repeat = shared.repeat.load(Ordering::SeqCst);
+            *order.preview(cur, len, shuffle, repeat).first()?
+        };
+    let uri = queue.get(next_idx)?.to_string_lossy().to_string();
+    crate::stream::stream_parts(&uri).map(|_| uri)
+}
+
+fn maybe_prefetch_next(shared: &Shared, dur_ms: u64, pos_ms: u64, slot: &mut Option<NextPrefetch>) {
+    if !should_prefetch_next(dur_ms, pos_ms) {
+        if dur_ms.saturating_sub(pos_ms) > NEXT_PREFETCH_DROP_FAR_MS {
+            *slot = None;
+        }
+        return;
+    }
+    let Some(uri) = peek_upcoming_stream_uri(shared) else {
+        *slot = None;
+        return;
+    };
+    let quality = crate::config::audio_quality();
+    if slot
+        .as_ref()
+        .is_some_and(|s| s.uri == uri && s.quality == quality)
+    {
+        return;
+    }
+    if let Some((cc, id)) = crate::stream::stream_parts(&uri) {
+        *slot = Some(NextPrefetch::spawn(uri, cc, id, quality));
+    }
+}
+
+fn take_prefetched_or_open(
+    slot: &mut Option<NextPrefetch>,
+    orig: &str,
+    cc: &str,
+    id: &str,
+) -> (Result<crate::stream::Opened, String>, bool) {
+    let quality = crate::config::audio_quality();
+    if let Some(pf) = slot.take() {
+        if pf.uri == orig && pf.quality == quality {
+            loop {
+                if melba_cdm::operation::check().is_err() {
+                    drop(pf);
+                    return (Err("cancelled".into()), false);
+                }
+                match pf.rx.recv_timeout(std::time::Duration::from_millis(50)) {
+                    Ok(Ok(opened)) => return (Ok(opened), true),
+                    Ok(Err(_)) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                        break;
+                    }
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                }
+            }
+        }
+        // Mismatching slot drops here, cancelling its worker operation.
+    }
+    (crate::stream::open(cc, id), false)
 }
 
 fn play_controlled(
@@ -1862,6 +2004,7 @@ fn play_controlled(
     mut probed: audio::ProbedFile,
     shared: &Arc<Shared>,
     rx: &Commands,
+    next_prefetch: &mut Option<NextPrefetch>,
 ) -> Flow {
     use std::sync::mpsc::TryRecvError;
     let track_id = probed.track_id;
@@ -1904,6 +2047,7 @@ fn play_controlled(
     }
 
     let mut pause_on_start = shared.start_paused.swap(false, Ordering::SeqCst);
+    let mut last_prefetch_sec: Option<u64> = None;
     loop {
         let command = if pause_on_start {
             pause_on_start = false;
@@ -1913,6 +2057,7 @@ fn play_controlled(
         };
         match command {
             Ok(Cmd::Pause) => {
+                *next_prefetch = None;
                 let before_pause =
                     pcm.delay()
                         .map_err(|e| format!("running delay: {e}"))
@@ -2052,7 +2197,15 @@ fn play_controlled(
                 return Flow::Ended;
             }
             Ok(Cmd::Quit) | Err(TryRecvError::Disconnected) => return Flow::Quit,
-            Ok(Cmd::Seek(ms)) => {
+            Ok(Cmd::Seek(mut ms)) => {
+                while let Some(next_ms) = rx.take_seek() {
+                    ms = next_ms;
+                }
+                // Drop queued pre-seek audio sitting in the ALSA/PipeWire ring
+                // buffer so the new position starts playing immediately instead
+                // of draining up to BUFFER_MS of stale audio first.
+                let _ = pcm.drop();
+                let _ = pcm.prepare();
                 seek_to(
                     &mut *probed.format,
                     &mut *dec,
@@ -2062,6 +2215,7 @@ fn play_controlled(
                     shared,
                     &mut position_remainder,
                 );
+                last_prefetch_sec = None;
             }
             Ok(Cmd::Shuffle(on)) => shared.shuffle.store(on, Ordering::SeqCst),
             Ok(Cmd::SetLoop(m)) => shared.repeat.store(m, Ordering::SeqCst),
@@ -2196,10 +2350,16 @@ fn play_controlled(
             }
         }
         let frames = samples.len() as u64 / g.channels.max(1) as u64;
-        shared.pos_ms.fetch_add(
-            elapsed_ms(frames, sr, &mut position_remainder),
-            Ordering::SeqCst,
-        );
+        let delta = elapsed_ms(frames, sr, &mut position_remainder);
+        let pos_ms = shared
+            .pos_ms
+            .fetch_add(delta, Ordering::SeqCst)
+            .saturating_add(delta);
+        let sec = pos_ms / 1000;
+        if last_prefetch_sec != Some(sec) {
+            last_prefetch_sec = Some(sec);
+            maybe_prefetch_next(shared, src.dur_ms, pos_ms, next_prefetch);
+        }
     }
     // No tail wait here: the caller keeps the stream open across
     // same-format tracks (gapless), and waits only when closing it.
@@ -2534,11 +2694,12 @@ pub fn serve(
     device: String,
     paused: bool,
     require_bitperfect: bool,
+    exit_with_frontends: bool,
 ) -> Result<(), String> {
     use dbus::blocking::Connection;
     use dbus::channel::MatchingReceiver;
     use dbus::message::MatchRule;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     let conn = Connection::new_session().map_err(|e| format!("dbus: {e}"))?;
     use dbus::blocking::stdintf::org_freedesktop_dbus::RequestNameReply;
@@ -2561,8 +2722,13 @@ pub fn serve(
         .store(require_bitperfect, Ordering::SeqCst);
     shared.start_paused.store(paused, Ordering::SeqCst);
     let playback = shared.clone();
-    std::thread::spawn(move || playback_thread(playback, rx, device));
+    let (playback_done_tx, playback_done_rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        playback_thread(playback, rx, device);
+        let _ = playback_done_tx.send(());
+    });
     let tx = Arc::new(Mutex::new(tx));
+    let tx_watch = tx.clone();
     let shared2 = shared.clone();
 
     let mut cr = dbus_crossroads::Crossroads::new();
@@ -3056,13 +3222,43 @@ pub fn serve(
     // thread (auto-advance, ctl verbs) never pass through a method handler, so
     // the receive loop polls them and emits the signal itself — media widgets
     // depend on these to notice track and capability changes without polling.
+    const FRONTEND_STARTUP_GRACE: Duration = Duration::from_secs(5);
+    let lease_path = exit_with_frontends
+        .then(|| {
+            crate::config::xdg_dir("XDG_STATE_HOME", ".local/state")
+                .map(|base| melba_core::frontend_lease_path_in(&base.join("melba")))
+        })
+        .flatten();
+    let started_at = Instant::now();
+    let mut saw_frontend = lease_path
+        .as_deref()
+        .is_some_and(melba_core::any_frontend_active_at);
     let mut last_sig_state: Option<(u8, u64, u64, bool, bool)> = None;
     loop {
-        if conn.process(Duration::from_millis(400)).is_err() {
+        if conn.process(Duration::from_millis(250)).is_err() {
+            shared.quit.store(true, Ordering::SeqCst);
+            tx_watch
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .send(Cmd::Quit)
+                .ok();
             break;
         }
         if shared.quit.load(Ordering::SeqCst) {
             break;
+        }
+        if let Some(path) = lease_path.as_deref() {
+            if melba_core::any_frontend_active_at(path) {
+                saw_frontend = true;
+            } else if saw_frontend || started_at.elapsed() >= FRONTEND_STARTUP_GRACE {
+                shared.quit.store(true, Ordering::SeqCst);
+                tx_watch
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .send(Cmd::Quit)
+                    .ok();
+                break;
+            }
         }
         let can_next = can_go_next(&shared);
         let can_prev = can_go_previous(&shared);
@@ -3124,6 +3320,7 @@ pub fn serve(
             }
         }
     }
+    let _ = playback_done_rx.recv_timeout(Duration::from_millis(500));
     Ok(())
 }
 
@@ -3781,5 +3978,85 @@ mod tests {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .is_none());
+    }
+
+    #[test]
+    fn next_prefetch_window_and_upcoming_uri_selection() {
+        // Standard 3-minute track: only prefetch inside the final 15 seconds.
+        assert!(!super::should_prefetch_next(0, 10_000));
+        assert!(!super::should_prefetch_next(180_000, 1_000));
+        assert!(!super::should_prefetch_next(180_000, 164_999));
+        assert!(super::should_prefetch_next(180_000, 165_000));
+        assert!(super::should_prefetch_next(180_000, 179_000));
+        // Short 10-second track: prefetch once past halfway.
+        assert!(!super::should_prefetch_next(10_000, 4_999));
+        assert!(super::should_prefetch_next(10_000, 5_000));
+
+        // Upcoming URI selection respects queue order, pending_idx, repeat, and filters non-streams.
+        let shared = super::Shared::new();
+        *shared.queue.lock().unwrap_or_else(|e| e.into_inner()) = vec![
+            std::path::PathBuf::from("stream:111"),
+            std::path::PathBuf::from("stream:222"),
+            std::path::PathBuf::from("/local/song.flac"),
+        ];
+        assert_eq!(
+            super::peek_upcoming_stream_uri(&shared).as_deref(),
+            Some("stream:222")
+        );
+        // Repeat-One peeks the current track itself.
+        shared.repeat.store(2, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(
+            super::peek_upcoming_stream_uri(&shared).as_deref(),
+            Some("stream:111")
+        );
+        shared.repeat.store(0, std::sync::atomic::Ordering::SeqCst);
+        // Local file next returns None (no stream prefetch).
+        *shared.idx.lock().unwrap_or_else(|e| e.into_inner()) = 1;
+        assert_eq!(super::peek_upcoming_stream_uri(&shared), None);
+        // pending_idx overrides sequential preview.
+        *shared.pending_idx.lock().unwrap_or_else(|e| e.into_inner()) = Some(0);
+        assert_eq!(
+            super::peek_upcoming_stream_uri(&shared).as_deref(),
+            Some("stream:111")
+        );
+    }
+
+    #[test]
+    fn dropping_next_prefetch_immediately_cancels_its_operation() {
+        let op = melba_cdm::operation::Operation::default();
+        let observed = op.clone();
+        let (_tx, rx) = std::sync::mpsc::channel();
+        let slot = super::NextPrefetch {
+            uri: "stream:999".to_string(),
+            quality: crate::config::AudioQuality::Auto,
+            op,
+            rx,
+        };
+        assert!(!observed.is_cancelled());
+        drop(slot);
+        assert!(observed.is_cancelled());
+    }
+
+    #[test]
+    fn cancelling_outer_operation_cancels_waiting_prefetch_slot() {
+        let outer = melba_cdm::operation::Operation::default();
+        outer.cancel();
+        let _scope = outer.enter();
+
+        let worker_op = melba_cdm::operation::Operation::default();
+        let observed = worker_op.clone();
+        let (_tx, rx) = std::sync::mpsc::channel();
+        let mut slot = Some(super::NextPrefetch {
+            uri: "stream:us:999".to_string(),
+            quality: crate::config::audio_quality(),
+            op: worker_op,
+            rx,
+        });
+
+        let (res, used) = super::take_prefetched_or_open(&mut slot, "stream:us:999", "us", "999");
+        assert!(!used);
+        assert!(res.is_err());
+        assert!(slot.is_none());
+        assert!(observed.is_cancelled());
     }
 }

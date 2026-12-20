@@ -187,7 +187,7 @@ impl Default for ConfigFile {
             theme: None,
             cache_dir: None,
             image_method: None,
-            select_current_song_on_change: false,
+            select_current_song_on_change: true,
             center_current_song_on_change: false,
             album_art_max_size_px: Size::default(),
             album_art: AlbumArtConfigFile {

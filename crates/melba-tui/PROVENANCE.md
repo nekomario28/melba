@@ -41,13 +41,13 @@ ledger" section of `specs/melba-tui/plan.md`, not here.
 | `src/config/theme/volume_slider.rs` | `rmpc/src/config/theme/volume_slider.rs` | ported |
 | `src/core/config_watcher.rs` | `rmpc/src/core/config_watcher.rs` | ported |
 | `src/core/event_loop.rs` | `rmpc/src/core/event_loop.rs` | tmux/external-cmd/lyrics/ytdlp/art/IPC/sticker branches removed; IdleEvent -> BackendEvent |
-| `src/core/input.rs` | `rmpc/src/core/input.rs` | ported |
+| `src/core/input.rs` | `rmpc/src/core/input.rs` | ported; handles TTY EOF/BrokenPipe/EIO/EBADF as clean `UiEvent::Exit` |
 | `src/core/scheduler/job.rs` | `rmpc/src/core/scheduler/job.rs` | ported |
 | `src/core/scheduler/mod.rs` | `rmpc/src/core/scheduler/mod.rs` | ported |
 | `src/core/scheduler/repeated_job.rs` | `rmpc/src/core/scheduler/repeated_job.rs` | ported |
 | `src/core/scheduler/time_provider.rs` | `rmpc/src/core/scheduler/time_provider.rs` | ported |
 | `src/ctx.rs` | `rmpc/src/ctx.rs` | MPD client -> `Backend`; stickers/partitions/lrc/ytdlp removed |
-| `src/main.rs` | `rmpc/src/main.rs` | MPD connect/IPC/remote/cli_config removed; interactive shell on `Backend` (`melbad` default, `--fixture` demo) + 4-worker catalog pool |
+| `src/main.rs` | `rmpc/src/main.rs` | MPD connect/IPC/remote/cli_config removed; interactive shell on `Backend` (`melbad` default with `DaemonLifecycle`, `--fixture` demo) + 4-worker catalog pool |
 | `src/shared/clipboard.rs` | `rmpc/src/shared/clipboard.rs` | ported |
 | `src/shared/cmp.rs` | `rmpc/src/shared/cmp.rs` | ported |
 | `src/shared/config_read.rs` | `rmpc/src/shared/config_read.rs` | ported |
@@ -99,7 +99,7 @@ ledger" section of `specs/melba-tui/plan.md`, not here.
 | `src/ui/modals/menu/modal.rs` | `rmpc/src/ui/modals/menu/modal.rs` | `QueryResult` rename; single-click menu confirm + outside-click dismiss |
 | `src/ui/modals/menu/select_section.rs` | `rmpc/src/ui/modals/menu/select_section.rs` | `crate::model` types |
 | `src/ui/modals/mod.rs` | `rmpc/src/ui/modals/mod.rs` | module list drops add_random/decoders/downloads/outputs |
-| `src/ui/image/block.rs` | `rmpc/src/ui/image/block.rs` | `ansi_colours` dep replaced with local rgb->ansi256 lookup; cached `COLORTERM` check and buffered writes |
+| `src/ui/image/block.rs` | `rmpc/src/ui/image/block.rs` | `ansi_colours` dep replaced with local rgb->ansi256 lookup; pre-encoded ANSI `Arc<[u8]>` on image worker with run-color elision |
 | `src/ui/image/facade.rs` | `rmpc/src/ui/image/facade.rs` | ueberzug backend excluded; caches last encoded artwork for instant tab/modal redraw |
 | `src/ui/image/iterm2.rs` | `rmpc/src/ui/image/iterm2.rs` | `shared::tmux` -> `crate::tmux`; `Arc<str>` payload |
 | `src/ui/image/kitty.rs` | `rmpc/src/ui/image/kitty.rs` | `shared::tmux` -> `crate::tmux`; `Arc` payload |
