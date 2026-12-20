@@ -138,13 +138,19 @@ sudo pacman -S --needed base-devel cmake pkgconf dbus alsa-lib webkit2gtk-4.1 xd
 
 ### Arch PKGBUILD
 
-```sh
-cd packaging && makepkg -si
-```
+- **Prebuilt binary (`melba-bin`):** installs the verified published GitHub
+  Release archive without compiling Rust:
+  ```sh
+  cd packaging/aur-bin && makepkg -si
+  ```
+- **VCS source build (`melba-git`):** builds the remote default branch and
+  includes the optional systemd user unit:
+  ```sh
+  cd packaging && makepkg -si
+  ```
 
-Builds the repository's remote default branch and installs `melba`, `melbad`,
-`melba-tui`, generated third-party notices under
-`/usr/share/licenses/melba-git`, and the optional systemd user unit.
+Both install `melba`, `melbad`, `melba-tui`, desktop entry, icon, and full
+third-party license notices under `/usr/share/licenses/<pkgname>`.
 
 ### Nix and NixOS
 
