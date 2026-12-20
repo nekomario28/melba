@@ -45,6 +45,12 @@ pub(crate) fn handoff(
             "The staged companion changed. Download it again."
         );
     }
+    if let Some(expected) = tui_hash(&staged)? {
+        ensure!(
+            stage::hash(&staged.file(TUI))? == expected,
+            "The staged TUI changed. Download it again."
+        );
+    }
     let helper = match staged.installation.kind {
         Kind::MacBundle => crate::macos::helper(config, host, &staged)?,
         Kind::Portable | Kind::WindowsInstaller => {
@@ -161,8 +167,7 @@ fn replace_companion(host: &dyn Host, staged: &Staged) -> Result<()> {
     let target = companion_path(&staged.installation.executable);
     let backup = staged.file(PREVIOUS_COMPANION);
     if target.is_file() {
-        stage::backup_current(&target, &backup)
-            .context("Cannot back up the current daemon")?;
+        stage::backup_current(&target, &backup).context("Cannot back up the current daemon")?;
     }
     if let Err(error) = fs::rename(&new, &target) {
         return Err(error).context("Could not replace the daemon");
@@ -180,6 +185,59 @@ fn restore_companion(staged: &Staged) -> Result<()> {
     let backup = staged.file(PREVIOUS_COMPANION);
     if backup.is_file() {
         fs::copy(&backup, &target).context("Could not restore the previous daemon")?;
+    }
+    Ok(())
+}
+
+const TUI: &str = "melba-tui";
+const TUI_HASH: &str = "melba-tui.sha256";
+const PREVIOUS_TUI: &str = "previous-melba-tui";
+
+fn tui_path(target: &Path) -> PathBuf {
+    app_directory(target).join(TUI)
+}
+
+fn tui_hash(staged: &Staged) -> Result<Option<String>> {
+    let path = staged.file(TUI_HASH);
+    if !path.is_file() {
+        return Ok(None);
+    }
+    Ok(Some(fs::read_to_string(path)?.trim().to_owned()))
+}
+
+/// Replace or install the optional `melba-tui` binary beside the GUI.
+fn replace_tui(host: &dyn Host, staged: &Staged) -> Result<()> {
+    let new = staged.file(TUI);
+    if !new.is_file() {
+        return Ok(());
+    }
+    let target = tui_path(&staged.installation.executable);
+    let backup = staged.file(PREVIOUS_TUI);
+    if target.is_file() {
+        stage::backup_current(&target, &backup).context("Cannot back up the current TUI")?;
+    }
+    if let Err(error) = fs::rename(&new, &target) {
+        return Err(error).context("Could not replace the TUI");
+    }
+    let output = host.version_output(&target)?;
+    anyhow::ensure!(
+        output == format!("{TUI} {}", staged.version),
+        "The updated TUI reports the wrong version"
+    );
+    Ok(())
+}
+
+fn restore_tui(staged: &Staged) -> Result<()> {
+    let target = tui_path(&staged.installation.executable);
+    let backup = staged.file(PREVIOUS_TUI);
+    if backup.is_file() {
+        fs::copy(&backup, &target).context("Could not restore the previous TUI")?;
+    } else if staged.file(TUI_HASH).is_file() {
+        match fs::remove_file(&target) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error).context("Could not remove the newly installed TUI"),
+        }
     }
     Ok(())
 }
@@ -271,12 +329,20 @@ pub(crate) fn run(config: &UpdateConfig, host: &dyn Host, job: &Path) -> Result<
     // The update is kept; the old name's launchers follow the new one.
     let platform = crate::detect::Platform::current();
     match original.installation.kind {
-        Kind::Portable if executable != original.installation.executable => {
-            crate::shortcuts::repoint(
+        Kind::Portable => {
+            if executable != original.installation.executable {
+                crate::shortcuts::repoint(
+                    host,
+                    platform,
+                    &original.installation.executable,
+                    &executable,
+                );
+            }
+            crate::shortcuts::ensure_companion_link(
                 host,
                 platform,
-                &original.installation.executable,
                 &executable,
+                &tui_path(&executable),
             );
         }
         Kind::WindowsInstaller => {
@@ -322,9 +388,11 @@ fn replace(config: &UpdateConfig, host: &dyn Host, staged: &Staged) -> Result<Pa
                     return Err(error).context("Could not rename the app");
                 }
                 replace_companion(host, staged)?;
+                replace_tui(host, staged)?;
                 return Ok(installed);
             }
             replace_companion(host, staged)?;
+            replace_tui(host, staged)?;
         }
         Kind::WindowsInstaller => {
             stage::backup_current(target, &backup).context("Cannot back up the current app")?;
@@ -375,6 +443,7 @@ fn restore(config: &UpdateConfig, staged: &Staged, installed: Option<&Path>) -> 
             .context("Could not restore the previous app")?;
     }
     restore_companion(staged)?;
+    restore_tui(staged)?;
     Ok(())
 }
 
@@ -466,6 +535,41 @@ mod tests {
         assert_eq!(fs::read(&target).unwrap(), b"new daemon");
         restore(&ZAPFAST, &staged, None).unwrap();
         assert_eq!(fs::read(&target).unwrap(), b"old daemon");
+    }
+
+    #[test]
+    fn optional_tui_is_installed_replaced_and_rolled_back() {
+        // Freshly added TUI is removed on rollback.
+        let root = tempfile::tempdir().unwrap();
+        let staged = staged(root.path());
+        let target = tui_path(&staged.installation.executable);
+        fs::write(staged.file(TUI), b"new tui").unwrap();
+        fs::write(
+            staged.file(TUI_HASH),
+            stage::hash(&staged.file(TUI)).unwrap(),
+        )
+        .unwrap();
+        let host = FakeHost::default().with_version_output("melba-tui 0.17.0");
+        replace(&ZAPFAST, &host, &staged).unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"new tui");
+        restore(&ZAPFAST, &staged, None).unwrap();
+        assert!(!target.exists());
+
+        // Existing TUI is restored on rollback.
+        let root = tempfile::tempdir().unwrap();
+        let staged = self::staged(root.path());
+        let target = tui_path(&staged.installation.executable);
+        fs::write(&target, b"old tui").unwrap();
+        fs::write(staged.file(TUI), b"new tui").unwrap();
+        fs::write(
+            staged.file(TUI_HASH),
+            stage::hash(&staged.file(TUI)).unwrap(),
+        )
+        .unwrap();
+        replace(&ZAPFAST, &host, &staged).unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"new tui");
+        restore(&ZAPFAST, &staged, None).unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"old tui");
     }
 
     fn prepared(staged: Staged) -> Prepared {

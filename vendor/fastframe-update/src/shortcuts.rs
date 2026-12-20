@@ -170,6 +170,84 @@ fn repoint_links(folder: &Path, old: &Path, new: &Path) {
 #[cfg(not(unix))]
 fn repoint_links(_folder: &Path, _old: &Path, _new: &Path) {}
 
+/// Ensures a command symlink for `companion` (for example `melba-tui`) exists
+/// in any user bin directory that already symlinks `app` (for example `melba`).
+/// Existing regular files or directories are never overwritten.
+pub(crate) fn ensure_companion_link(
+    host: &dyn Host,
+    platform: Platform,
+    app: &Path,
+    companion: &Path,
+) {
+    if platform != Platform::Linux || !companion.is_file() {
+        return;
+    }
+    let home = host.var("HOME").map(PathBuf::from);
+    let mut folders = Vec::new();
+    if let Some(xdg_bin) = host
+        .var("XDG_BIN_HOME")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+    {
+        folders.push(xdg_bin);
+    }
+    if let Some(home) = &home {
+        for rel in [".local/bin", "bin"] {
+            let folder = home.join(rel);
+            if !folders.contains(&folder) {
+                folders.push(folder);
+            }
+        }
+    }
+    for folder in folders {
+        ensure_companion_link_in(&folder, app, companion);
+    }
+}
+
+#[cfg(unix)]
+fn ensure_companion_link_in(folder: &Path, app: &Path, companion: &Path) {
+    let Some(companion_name) = companion.file_name() else {
+        return;
+    };
+    let Ok(entries) = fs::read_dir(folder) else {
+        return;
+    };
+    let has_app_link = entries.flatten().any(|entry| {
+        fs::read_link(entry.path())
+            .map(|target| folder.join(target) == app)
+            .unwrap_or(false)
+    });
+    if !has_app_link {
+        return;
+    }
+    let link = folder.join(companion_name);
+    match fs::symlink_metadata(&link) {
+        Ok(meta) if !meta.file_type().is_symlink() => return,
+        Ok(_) => {
+            if fs::read_link(&link)
+                .map(|target| folder.join(target) == companion)
+                .unwrap_or(false)
+            {
+                return;
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => return,
+    }
+    let mut temporary = companion_name.to_owned();
+    temporary.push(".fastframe-update");
+    let temporary = folder.join(temporary);
+    let _ = fs::remove_file(&temporary);
+    if std::os::unix::fs::symlink(companion, &temporary).is_ok()
+        && fs::rename(&temporary, &link).is_err()
+    {
+        let _ = fs::remove_file(&temporary);
+    }
+}
+
+#[cfg(not(unix))]
+fn ensure_companion_link_in(_folder: &Path, _app: &Path, _companion: &Path) {}
+
 /// Replaces `path` with `contents` through a sibling file, keeping its
 /// permissions (a trusted desktop launcher is executable).
 fn replace_file(path: &Path, contents: &[u8]) -> std::io::Result<()> {
@@ -331,6 +409,37 @@ mod tests {
         let bare = FakeHost::default();
         repoint(&bare, Platform::Windows, old, new);
         assert!(bare.repointed_shortcuts().is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ensure_companion_link_creates_tui_symlink_beside_app_link() {
+        let home = tempfile::tempdir().unwrap();
+        let app_dir = home.path().join(".local/opt/melba");
+        let bin = home.path().join(".local/bin");
+        fs::create_dir_all(&app_dir).unwrap();
+        fs::create_dir_all(&bin).unwrap();
+        let app = app_dir.join("melba");
+        let tui = app_dir.join("melba-tui");
+        fs::write(&app, b"app").unwrap();
+        fs::write(&tui, b"tui").unwrap();
+        std::os::unix::fs::symlink(&app, bin.join("melba")).unwrap();
+
+        let host = FakeHost::default().with_var("HOME", home.path().to_str().unwrap());
+        ensure_companion_link(&host, Platform::Linux, &app, &tui);
+        assert_eq!(fs::read_link(bin.join("melba-tui")).unwrap(), tui);
+
+        // Regular files are never overwritten.
+        fs::remove_file(bin.join("melba-tui")).unwrap();
+        fs::write(bin.join("melba-tui"), b"user script").unwrap();
+        ensure_companion_link(&host, Platform::Linux, &app, &tui);
+        assert!(
+            !fs::symlink_metadata(bin.join("melba-tui"))
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(fs::read(bin.join("melba-tui")).unwrap(), b"user script");
     }
 
     #[test]

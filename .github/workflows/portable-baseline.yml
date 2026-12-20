@@ -79,12 +79,11 @@ jobs:
           cargo fetch --locked
           cargo fetch --locked --manifest-path crates/melba/Cargo.toml
           cargo fetch --locked --manifest-path crates/melba-tui/Cargo.toml
-          ./ci/licenses.sh target/third-party target/third-party-tui
+          python3 packaging/licenses.py --graphs melbad,melba,melba-tui target/third-party
       - name: Package complete unsigned candidate archives
         env:
           RELEASE_TARGET: ${{ matrix.target }}
           MELBA_TUI_BIN: crates/melba-tui/target/release/melba-tui
-          MELBA_TUI_NOTICES: target/third-party-tui
         run: |
           set -eu
           version=$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -1)

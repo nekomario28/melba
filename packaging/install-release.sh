@@ -288,6 +288,12 @@ case "${SHELL:-}" in
                 echo "PATH hint: fish_add_path '$bin_dir'" >&2
         fi;;
 esac
+case ":$PATH:" in
+    *":$bin_dir:"*) ;;
+    *) echo "Note: $bin_dir is not on PATH; add it before running 'melba' or 'melba-tui'." >&2
+       echo "  fish: fish_add_path '$bin_dir'" >&2
+       echo "  bash/zsh: export PATH=\"$bin_dir:\$PATH\"" >&2;;
+esac
 
 # New signed archives carry the icon; older releases use the system theme.
 desktop_icon=multimedia-audio-player

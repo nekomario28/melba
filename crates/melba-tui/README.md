@@ -17,7 +17,7 @@ melba-tui              # attach to the running melbad daemon
 melba-tui --fixture    # offline demo using built-in synthetic data
 melba-tui --clean      # ignore user config and run with built-in defaults
 melba-tui --config FILE --theme FILE
-melba-tui debug-config # print the effective keybind map
+melba-tui debugconfig  # print the effective keybind map
 ```
 
 Sign in once with `melba` or `melbad auth open` before browsing `/v1/me`

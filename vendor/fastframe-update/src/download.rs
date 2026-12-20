@@ -206,6 +206,19 @@ pub(crate) fn download(
                     check_named_version(host, &companion, "melbad", &release.version)?;
                     fs::write(directory.join("melbad.sha256"), stage::hash(&companion)?)?;
                 }
+                let tui = directory.join("melba-tui");
+                let tui_has = host
+                    .extract(&archive, &format!("{stem}/melba-tui"), &tui)
+                    .is_ok();
+                if tui_has {
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::PermissionsExt;
+                        fs::set_permissions(&tui, fs::Permissions::from_mode(0o755))?;
+                    }
+                    check_named_version(host, &tui, "melba-tui", &release.version)?;
+                    fs::write(directory.join("melba-tui.sha256"), stage::hash(&tui)?)?;
+                }
                 fs::remove_file(&archive)?;
                 payload
             }
