@@ -582,6 +582,9 @@ pub struct App {
     /// A session connected and its account's cache is still to be read,
     /// once `Me` says which account it is.
     account_caches_due: bool,
+    /// Auth epoch at which the current `Me` lookup was issued; any reply
+    /// arriving after a sign-out or newer sign-in attempt is discarded.
+    me_epoch: Option<u64>,
     /// The library playlist that turns out to be the account's Favorites
     /// list, found by the daemon from what the playlist contains. Liked Songs
     /// then opens the playlist Apple actually keeps, so the page shows the
@@ -1036,6 +1039,7 @@ impl App {
             last_album_queue: None,
             account_caches_generation: 0,
             account_caches_due: false,
+            me_epoch: None,
             favorites_playlist: None,
             favorites_pending: false,
             favorites_generation: 0,
@@ -1748,49 +1752,59 @@ impl App {
             _ => {}
         }
         match response {
-            ApiResponse::Me(result) => match result {
-                Ok(user) => {
-                    // Playback needs a subscription: an account without
-                    // one is told once rather than left pressing play.
-                    let free = user
-                        .product
-                        .as_deref()
-                        .is_some_and(|product| product != "premium");
-                    if free && !self.premium_notice_shown {
-                        self.premium_notice_shown = true;
-                        self.dialog = Some(Dialog::PremiumNeeded);
+            ApiResponse::Me(result) => {
+                if self
+                    .me_epoch
+                    .is_some_and(|epoch| epoch != self.backend.auth_epoch())
+                {
+                    return;
+                }
+                match result {
+                    Ok(user) => {
+                        // Playback needs a subscription: an account without
+                        // one is told once rather than left pressing play.
+                        let free = user
+                            .product
+                            .as_deref()
+                            .is_some_and(|product| product != "premium");
+                        if free && !self.premium_notice_shown {
+                            self.premium_notice_shown = true;
+                            self.dialog = Some(Dialog::PremiumNeeded);
+                        }
+                        let due = std::mem::take(&mut self.account_caches_due);
+                        let changed = self.user_id() != Some(user.id.as_str());
+                        // Set `self.user` before requesting account caches so
+                        // `self.user_id()` supplies the real account id instead of `None`.
+                        self.user = Some(user);
+                        if changed || due {
+                            self.request_account_caches();
+                        }
+                        self.stamp_owned_playlists();
+                        let page = self.page().clone();
+                        self.ensure_loaded(page);
+                        if let Some(now) = self.now_playing() {
+                            self.request_contains(vec![now.uri]);
+                        }
                     }
-                    let due = std::mem::take(&mut self.account_caches_due);
-                    let changed = self.user_id() != Some(user.id.as_str());
-                    if changed || due {
-                        self.request_account_caches();
-                    }
-                    self.user = Some(user);
-                    self.stamp_owned_playlists();
-                    let page = self.page().clone();
-                    self.ensure_loaded(page);
-                    if let Some(now) = self.now_playing() {
-                        self.request_contains(vec![now.uri]);
+                    Err(error) => {
+                        if matches!(error, crate::api::ApiError::SignInExpired { .. }) {
+                            self.auth = AuthStatus::Failed(
+                                gettext(
+                                    self.locale,
+                                    "Your Apple Music sign-in expired. Please sign in again.",
+                                )
+                                .into_owned(),
+                            );
+                        } else {
+                            self.toast_error(
+                                // Translators: {error} is an error message.
+                                gettext(self.locale, "Couldn't load your profile: {error}")
+                                    .replace("{error}", &error.to_string()),
+                            );
+                        }
                     }
                 }
-                Err(error) => {
-                    if matches!(error, crate::api::ApiError::SignInExpired { .. }) {
-                        self.auth = AuthStatus::Failed(
-                            gettext(
-                                self.locale,
-                                "Your Apple Music sign-in expired. Please sign in again.",
-                            )
-                            .into_owned(),
-                        );
-                    } else {
-                        self.toast_error(
-                            // Translators: {error} is an error message.
-                            gettext(self.locale, "Couldn't load your profile: {error}")
-                                .replace("{error}", &error.to_string()),
-                        );
-                    }
-                }
-            },
+            }
             ApiResponse::Devices(result) => {
                 self.devices_loading = false;
                 self.devices_fetched_at = Some(Instant::now());
@@ -3581,6 +3595,7 @@ impl App {
                 self.reset_data();
                 // `Me` follows and reads the cache, even for the same
                 // account signing in again.
+                self.me_epoch = Some(self.backend.auth_epoch());
                 self.backend.api(ApiRequest::Me);
                 self.account_caches_due = true;
                 self.load_playlists();
@@ -3590,6 +3605,7 @@ impl App {
             AuthStatus::SignedOut => {
                 self.uploaded_covers.clear();
                 self.user = None;
+                self.me_epoch = Some(u64::MAX);
                 self.premium_notice_shown = false;
                 self.local = LocalState::default();
                 self.local_ready = false;

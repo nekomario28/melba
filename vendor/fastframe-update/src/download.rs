@@ -190,14 +190,19 @@ pub(crate) fn download(
                     fs::set_permissions(&payload, fs::Permissions::from_mode(0o755))?;
                 }
                 check_version(config, host, &payload, &release.version)?;
-                // Melba publishes its daemon inside the GUI archive so the
-                // helper can replace both in one transaction. Other apps do
-                // not need a companion, and an archive without it is valid.
+                // Melba publishes both `melbad` and `melba-tui` inside its Linux
+                // archive so the helper replaces all three in one transaction.
+                // Missing companions in a Melba archive fail closed instead of
+                // leaving a mismatched daemon or TUI behind; other apps without
+                // companions remain supported.
+                let require_companions = config.slug == "melba";
                 let companion = directory.join("melbad");
-                let companion_has = host
-                    .extract(&archive, &format!("{stem}/melbad"), &companion)
-                    .is_ok();
-                if companion_has {
+                let companion_extract =
+                    host.extract(&archive, &format!("{stem}/melbad"), &companion);
+                if require_companions {
+                    companion_extract.context("The downloaded archive is missing melbad")?;
+                }
+                if companion.is_file() {
                     #[cfg(unix)]
                     {
                         use std::os::unix::fs::PermissionsExt;
@@ -207,10 +212,12 @@ pub(crate) fn download(
                     fs::write(directory.join("melbad.sha256"), stage::hash(&companion)?)?;
                 }
                 let tui = directory.join("melba-tui");
-                let tui_has = host
-                    .extract(&archive, &format!("{stem}/melba-tui"), &tui)
-                    .is_ok();
-                if tui_has {
+                let tui_extract =
+                    host.extract(&archive, &format!("{stem}/melba-tui"), &tui);
+                if require_companions {
+                    tui_extract.context("The downloaded archive is missing melba-tui")?;
+                }
+                if tui.is_file() {
                     #[cfg(unix)]
                     {
                         use std::os::unix::fs::PermissionsExt;

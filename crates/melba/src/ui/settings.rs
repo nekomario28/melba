@@ -13,7 +13,6 @@ use super::widgets;
 
 const PLAYBACK_DIRTY_ID: &str = "playback-settings-dirty";
 const SETTINGS_FILTER_ID: &str = "settings-filter";
-const ALAC_STATUS_ID: &str = "alac-setup-status";
 const ALAC_SETUP_URL: &str =
     "https://github.com/nekomario28/melba/blob/main/docs/installation.md#enable-alac-lossless";
 
@@ -73,7 +72,10 @@ fn config_file_for_user() -> Option<std::path::PathBuf> {
         .map(std::path::PathBuf::from)
         .filter(|path| path.is_absolute())
         .or_else(|| {
-            std::env::var_os("HOME").map(|home| std::path::PathBuf::from(home).join(".config"))
+            std::env::var_os("HOME")
+                .map(std::path::PathBuf::from)
+                .filter(|path| path.is_absolute())
+                .map(|home| home.join(".config"))
         })?;
     Some(base.join("melba/config.json"))
 }
@@ -92,8 +94,23 @@ fn read_stream_quality_for_user() -> StreamQuality {
     read_stream_quality(&path)
 }
 
-/// Write the preference, keeping every other key in the file.
+/// Write the preference, keeping every other key in the file. Serialized with
+/// a sibling advisory lock and unique temp file so concurrent writers cannot
+/// corrupt `config.json` or drop each other's keys.
 fn write_stream_quality(path: &std::path::Path, quality: StreamQuality) -> Result<(), String> {
+    static WRITE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    let lock_path = path.with_extension("lock");
+    let lock_file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&lock_path)
+        .map_err(|e| e.to_string())?;
+    lock_file.lock().map_err(|e| e.to_string())?;
     let mut doc = std::fs::read(path)
         .ok()
         .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
@@ -107,13 +124,15 @@ fn write_stream_quality(path: &std::path::Path, quality: StreamQuality) -> Resul
             object.remove("audio_quality");
         }
     }
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    }
     let body = serde_json::to_vec_pretty(&doc).map_err(|e| e.to_string())?;
-    let tmp = path.with_extension("json.tmp");
+    let seq = WRITE_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = path.with_extension(format!("json.{}.{}.tmp", std::process::id(), seq));
     std::fs::write(&tmp, body).map_err(|e| e.to_string())?;
-    std::fs::rename(&tmp, path).map_err(|e| e.to_string())
+    let renamed = std::fs::rename(&tmp, path);
+    if renamed.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    renamed.map_err(|e| e.to_string())
 }
 
 fn write_stream_quality_for_user(quality: StreamQuality) -> Result<(), String> {
@@ -127,7 +146,10 @@ fn alac_service_configured_for_user() -> bool {
             .map(std::path::PathBuf::from)
             .filter(|path| path.is_absolute())
             .or_else(|| {
-                std::env::var_os("HOME").map(|home| std::path::PathBuf::from(home).join(fallback))
+                std::env::var_os("HOME")
+                    .map(std::path::PathBuf::from)
+                    .filter(|path| path.is_absolute())
+                    .map(|home| home.join(fallback))
             })
     };
     match (
@@ -137,6 +159,121 @@ fn alac_service_configured_for_user() -> bool {
         (Some(config), Some(data)) => alac_service_configured(&config, &data),
         _ => false,
     }
+}
+
+#[derive(Clone)]
+struct DaemonConfigSnapshot {
+    alac_configured: bool,
+    stream_quality: StreamQuality,
+    quality_error: Option<String>,
+    refreshed_at: Option<std::time::Instant>,
+    refresh_in_flight: bool,
+    write_seq: u64,
+}
+
+impl Default for DaemonConfigSnapshot {
+    fn default() -> Self {
+        Self {
+            alac_configured: false,
+            stream_quality: StreamQuality::Auto,
+            quality_error: None,
+            refreshed_at: None,
+            refresh_in_flight: false,
+            write_seq: 0,
+        }
+    }
+}
+
+enum DaemonConfigJob {
+    Refresh(egui::Context),
+    WriteQuality {
+        quality: StreamQuality,
+        seq: u64,
+        ctx: egui::Context,
+    },
+}
+
+struct DaemonConfigHandle {
+    state: std::sync::Arc<std::sync::Mutex<DaemonConfigSnapshot>>,
+    tx: std::sync::mpsc::Sender<DaemonConfigJob>,
+}
+
+fn daemon_config_worker() -> &'static DaemonConfigHandle {
+    static WORKER: std::sync::OnceLock<DaemonConfigHandle> = std::sync::OnceLock::new();
+    WORKER.get_or_init(|| {
+        let state = std::sync::Arc::new(std::sync::Mutex::new(DaemonConfigSnapshot::default()));
+        let (tx, rx) = std::sync::mpsc::channel::<DaemonConfigJob>();
+        let worker_state = std::sync::Arc::clone(&state);
+        std::thread::Builder::new()
+            .name("melba-settings-io".into())
+            .spawn(move || {
+                while let Ok(job) = rx.recv() {
+                    match job {
+                        DaemonConfigJob::Refresh(ctx) => {
+                            let alac_configured = alac_service_configured_for_user();
+                            let stream_quality = read_stream_quality_for_user();
+                            let mut guard =
+                                worker_state.lock().unwrap_or_else(|err| err.into_inner());
+                            guard.alac_configured = alac_configured;
+                            guard.stream_quality = stream_quality;
+                            guard.refreshed_at = Some(std::time::Instant::now());
+                            guard.refresh_in_flight = false;
+                            drop(guard);
+                            ctx.request_repaint();
+                        }
+                        DaemonConfigJob::WriteQuality { quality, seq, ctx } => {
+                            let result = write_stream_quality_for_user(quality);
+                            let mut guard =
+                                worker_state.lock().unwrap_or_else(|err| err.into_inner());
+                            if guard.write_seq == seq {
+                                match result {
+                                    Ok(()) => {
+                                        guard.stream_quality = quality;
+                                        guard.quality_error = None;
+                                    }
+                                    Err(err) => {
+                                        guard.stream_quality = read_stream_quality_for_user();
+                                        guard.quality_error = Some(err);
+                                    }
+                                }
+                                guard.refreshed_at = Some(std::time::Instant::now());
+                            }
+                            drop(guard);
+                            ctx.request_repaint();
+                        }
+                    }
+                }
+            })
+            .expect("spawn settings config worker");
+        DaemonConfigHandle { state, tx }
+    })
+}
+
+fn poll_daemon_config(ctx: &egui::Context) -> DaemonConfigSnapshot {
+    let worker = daemon_config_worker();
+    let mut guard = worker.state.lock().unwrap_or_else(|err| err.into_inner());
+    let stale = guard
+        .refreshed_at
+        .is_none_or(|at| at.elapsed() >= std::time::Duration::from_secs(15));
+    if stale && !guard.refresh_in_flight {
+        guard.refresh_in_flight = true;
+        let _ = worker.tx.send(DaemonConfigJob::Refresh(ctx.clone()));
+    }
+    guard.clone()
+}
+
+fn enqueue_stream_quality_write(quality: StreamQuality, ctx: &egui::Context) {
+    let worker = daemon_config_worker();
+    let mut guard = worker.state.lock().unwrap_or_else(|err| err.into_inner());
+    guard.write_seq = guard.write_seq.wrapping_add(1);
+    let seq = guard.write_seq;
+    guard.stream_quality = quality;
+    guard.quality_error = None;
+    let _ = worker.tx.send(DaemonConfigJob::WriteQuality {
+        quality,
+        seq,
+        ctx: ctx.clone(),
+    });
 }
 
 /// Whether a settings row matches the filter query (case-insensitive).
@@ -371,18 +508,10 @@ fn show_contents(app: &mut App, ui: &mut egui::Ui) {
     }
 
     let alac_title = gettext(locale, "Lossless audio (ALAC)");
-    // Local file checks are cached so they do not run on every paint.
-    // An external installation is detected on return to Settings.
-    let now = ui.input(|input| input.time);
-    let status_id = egui::Id::new(ALAC_STATUS_ID);
-    let alac_configured = match ui.data(|data| data.get_temp::<(f64, bool)>(status_id)) {
-        Some((checked_at, configured)) if now - checked_at < 15.0 => configured,
-        _ => {
-            let configured = alac_service_configured_for_user();
-            ui.data_mut(|data| data.insert_temp(status_id, (now, configured)));
-            configured
-        }
-    };
+    // Local file checks and config writes run on the settings I/O worker
+    // thread so painting Settings never blocks the UI thread on disk I/O.
+    let daemon_cfg = poll_daemon_config(ui.ctx());
+    let alac_configured = daemon_cfg.alac_configured;
     let alac_detail = if alac_configured {
         gettext(
             locale,
@@ -424,7 +553,12 @@ fn show_contents(app: &mut App, ui: &mut egui::Ui) {
     )];
     if section_matches(&needle, &quality_title, &quality_rows) {
         any_visible = true;
-        let current = read_stream_quality_for_user();
+        let current = daemon_cfg.stream_quality;
+        if let Some(error) = daemon_cfg.quality_error {
+            ui.data_mut(|data| data.insert_temp(egui::Id::new("quality-error"), error));
+        } else {
+            ui.data_mut(|data| data.remove_temp::<String>(egui::Id::new("quality-error")));
+        }
         section(ui, &palette, &quality_title, |ui| {
             let choices = [
                 (StreamQuality::Auto, gettext(locale, "Auto")),
@@ -451,11 +585,8 @@ fn show_contents(app: &mut App, ui: &mut egui::Ui) {
                         if theme::pill_button_sized(ui, &palette, label, quality == current, width)
                             .clicked()
                             && quality != current
-                            && let Err(error) = write_stream_quality_for_user(quality)
                         {
-                            ui.data_mut(|data| {
-                                data.insert_temp(egui::Id::new("quality-error"), error)
-                            });
+                            enqueue_stream_quality_write(quality, ui.ctx());
                         }
                     };
                     if ui.available_width() >= pills_width {
