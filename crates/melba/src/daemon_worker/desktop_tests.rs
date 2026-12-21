@@ -172,6 +172,11 @@ fn fake_daemon() {
                     );
                 }
                 Some("MelbaSetAudioDevice") => {}
+                Some("MelbaQuitIfIdle") => {
+                    if !melba_core::any_frontend_active() {
+                        quit.store(true, Ordering::Release);
+                    }
+                }
                 Some("Quit") => quit.store(true, Ordering::Release),
                 _ => {}
             }

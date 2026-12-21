@@ -29,14 +29,16 @@ impl PlayOrder {
         // The generated tail starts after the last visited forward occurrence.
         let current = self.forward.back().copied().unwrap_or(current);
         let key = (current, len, shuffle, repeat);
-        if self.key != Some(key) {
+        let key_changed = self.key != Some(key);
+        if key_changed {
             self.upcoming.clear();
             self.key = Some(key);
             if !shuffle && current < len {
                 self.upcoming.extend(current + 1..len);
             }
         }
-        if current >= len || !self.upcoming.is_empty() {
+        if current >= len || !self.upcoming.is_empty() || (!key_changed && !self.forward.is_empty())
+        {
             return;
         }
         if shuffle && len > 1 {
@@ -158,6 +160,28 @@ impl PlayOrder {
         self.upcoming.clear();
         self.key = None;
     }
+
+    /// Pin newly appended queue indices to play immediately next (in order),
+    /// preserving the existing upcoming/shuffle tail instead of discarding it.
+    pub(super) fn insert_next(
+        &mut self,
+        current: usize,
+        len_before: usize,
+        new_indices: &[usize],
+        shuffle: bool,
+        repeat: u8,
+    ) {
+        if new_indices.is_empty() {
+            return;
+        }
+        let len_after = len_before + new_indices.len();
+        self.plan(current, len_before, shuffle, repeat);
+        for &idx in new_indices.iter().rev() {
+            self.forward.push_front(idx);
+        }
+        let tail_anchor = self.forward.back().copied().unwrap_or(current);
+        self.key = Some((tail_anchor, len_after, shuffle, repeat));
+    }
 }
 
 #[cfg(test)]
@@ -270,5 +294,25 @@ mod tests {
         assert_eq!(order.previous(0, 1, true, 0), 0);
         assert!(order.preview(0, 1, true, 0).is_empty());
         assert_eq!(order.next(0, 0, true, 0, false), 0);
+    }
+
+    #[test]
+    fn insert_next_pins_tracks_immediately_next_under_shuffle_and_sequential() {
+        for shuffle in [false, true] {
+            let mut order = PlayOrder::default();
+            let before = order.preview(0, 5, shuffle, 0);
+            order.insert_next(0, 5, &[5, 6], shuffle, 0);
+            let after = order.preview(0, 7, shuffle, 0);
+            assert_eq!(&after[..2], &[5, 6]);
+            assert_eq!(&after[2..], before.as_slice());
+            assert_eq!(order.next(0, 7, shuffle, 0, true), 5);
+            assert_eq!(order.next(5, 7, shuffle, 0, true), 6);
+            assert_eq!(order.next(6, 7, shuffle, 0, true), before[0]);
+        }
+        // Single-track queue with shuffle on: inserting next must not loop track 0 into preview.
+        let mut single = PlayOrder::default();
+        single.insert_next(0, 1, &[1], true, 0);
+        assert_eq!(single.preview(0, 2, true, 0), vec![1]);
+        assert_eq!(single.next(0, 2, true, 0, true), 1);
     }
 }

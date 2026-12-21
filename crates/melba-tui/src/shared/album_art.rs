@@ -38,10 +38,16 @@ pub fn fetch_album_art(ctx: &Ctx) -> Option<()> {
             let start = std::time::Instant::now();
             log::debug!(uri = song.file.as_str(); "Fetching album art");
             let uri = song.file.clone();
-            let result = client.album_art(&song)?;
-            log::debug!(elapsed:? = start.elapsed(), size = result.as_ref().map(Vec::len); "Fetched album art");
-
-            Ok(QueryResult::AlbumArt { uri, data: result })
+            match client.album_art(&song) {
+                Ok(result) => {
+                    log::debug!(elapsed:? = start.elapsed(), size = result.as_ref().map(Vec::len); "Fetched album art");
+                    Ok(QueryResult::AlbumArt { uri, data: result })
+                }
+                Err(err) => {
+                    log::warn!(err:?, uri = uri.as_str(); "Failed to fetch album art");
+                    Ok(QueryResult::AlbumArtFailed { uri })
+                }
+            }
         });
 
     Some(())

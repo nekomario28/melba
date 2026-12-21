@@ -822,7 +822,11 @@ impl<'ui> Ui<'ui> {
         // Favorites: any pane that loads songs gets their favorite state
         // merged into `ctx.favorites` (async; never blocks the UI thread).
         {
-            let uris: Vec<String> = match &data {
+            let inner = match &data {
+                crate::backend::QueryResult::Generated { inner, .. } => inner.as_ref(),
+                other => other,
+            };
+            let uris: Vec<String> = match inner {
                 crate::backend::QueryResult::SongsList { data, .. }
                 | crate::backend::QueryResult::RecentlyPlayedList(data) => {
                     data.iter().map(|s| s.file.clone()).collect()

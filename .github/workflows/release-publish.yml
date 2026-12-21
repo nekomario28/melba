@@ -20,6 +20,9 @@ jobs:
   preflight:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      checks: read
     outputs:
       tag: ${{ steps.version.outputs.tag }}
       kind: ${{ steps.version.outputs.kind }}
@@ -49,6 +52,48 @@ jobs:
           fi
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "kind=$kind" >> "$GITHUB_OUTPUT"
+      - name: Verify exact-head CI checks succeeded
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          checks_json=$(gh api --paginate "repos/$REPO/commits/$SHA/check-runs?per_page=100" --jq '.check_runs')
+          python3 - "$checks_json" <<'PY'
+          import json, sys
+
+          raw = sys.argv[1].strip()
+          runs = []
+          for line in raw.splitlines():
+              if line.strip():
+                  runs.extend(json.loads(line))
+          required = ("gates", "windows-check", "cargo-audit", "gitleaks")
+          latest = {}
+          for run in runs:
+              name = run.get("name")
+              if name in required:
+                  prev = latest.get(name)
+                  if prev is None or int(run.get("id", 0)) > int(prev.get("id", 0)):
+                      latest[name] = run
+          missing = [
+              f"{name}={latest[name].get('status')}/{latest[name].get('conclusion')}"
+              if name in latest else f"{name}=missing"
+              for name in required
+              if name not in latest
+              or latest[name].get("status") != "completed"
+              or latest[name].get("conclusion") != "success"
+          ]
+          if missing:
+              sys.stderr.write(
+                  "Refusing to publish: exact-head CI checks not green: "
+                  + ", ".join(missing)
+                  + "\n"
+              )
+              sys.exit(1)
+          print("Exact-head CI checks verified green:", ", ".join(required))
+          PY
 
   # Reuse the exact tested ABI-build jobs and the 8 real Linux consumer smokes.
   verified-candidates:

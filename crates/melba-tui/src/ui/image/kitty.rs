@@ -145,7 +145,7 @@ impl Backend for Kitty {
     }
 }
 
-fn create_unicode_placeholder_grid(
+pub(crate) fn create_unicode_placeholder_grid(
     w: &mut impl Write,
     bg_color: Option<crossterm::style::Color>,
     area: Rect,
@@ -154,19 +154,16 @@ fn create_unicode_placeholder_grid(
         background: bg_color,
         foreground: None,
     };
-    let mut buf = Vec::with_capacity(area.width as usize * area.height as usize * 2);
+    let max_rows = usize::from(area.height).min(GRID.len());
+    let max_cols = usize::from(area.width).min(GRID.len());
+    let mut buf = Vec::with_capacity(max_cols * max_rows * 2);
     execute!(buf, SetColors(colors))?;
-    for y in 0..area.height {
-        csi_move!(buf, area.left(), area.top() + y)?;
+    for (y, &row) in GRID.iter().enumerate().take(max_rows) {
+        csi_move!(buf, area.left(), area.top() + y as u16)?;
         write!(buf, "\x1b[38;5;1m")?;
 
-        for x in 0..area.width {
-            write!(
-                buf,
-                "{DELIM}{row}{col}",
-                row = GRID[y as usize],
-                col = GRID[x as usize]
-            )?;
+        for &col in GRID.iter().take(max_cols) {
+            write!(buf, "{DELIM}{row}{col}")?;
         }
 
         write!(buf, "\x1b[39m")?;

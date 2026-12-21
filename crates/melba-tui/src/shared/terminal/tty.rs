@@ -70,6 +70,10 @@ impl TtyWriter {
     pub fn lock(&self) -> MutexGuard<'_, BufWriter<Stdout>> {
         self.stdout.lock()
     }
+
+    pub fn try_lock(&self) -> Option<MutexGuard<'_, BufWriter<Stdout>>> {
+        self.stdout.try_lock()
+    }
 }
 
 impl Write for TtyWriter {

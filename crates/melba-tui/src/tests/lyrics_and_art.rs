@@ -805,4 +805,69 @@ fn album_art_drops_stale_response_and_refreshes_on_artwork_changed(
         client_rx.try_recv().is_ok(),
         "hidden SongChanged must invalidate cached art key for next before_show"
     );
+
+    // AlbumArtFailed for the current URI must clear last_art_key so the next
+    // before_show retries fetching instead of staying stuck on stale artwork.
+    pane.on_query_finished(
+        ALBUM_ART,
+        QueryResult::AlbumArtFailed {
+            uri: "stream:track-1".to_owned(),
+        },
+        true,
+        &ctx,
+    )
+    .unwrap();
+    pane.before_show(&ctx).unwrap();
+    assert!(
+        client_rx.try_recv().is_ok(),
+        "AlbumArtFailed must reset cached art key so subsequent show retries"
+    );
+}
+
+#[test]
+fn sixel_encoder_handles_all_256_colors_in_one_band() {
+    use image::{DynamicImage, Rgba, RgbaImage};
+    // 256 distinct colors across a single 6-row band exercises slot 255.
+    let mut img = RgbaImage::new(256, 6);
+    for x in 0..256u32 {
+        let px = Rgba([(x * 7) as u8, (x * 13) as u8, (x * 29) as u8, 255]);
+        for y in 0..6u32 {
+            img.put_pixel(x, y, px);
+        }
+    }
+    let mut png = Vec::new();
+    DynamicImage::ImageRgba8(img)
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .unwrap();
+    let encoded = Sixel::create_data(
+        &png,
+        ratatui::prelude::Rect::new(0, 0, 32, 6),
+        crate::config::Size {
+            width: 256,
+            height: 6,
+        },
+        HorizontalAlign::default(),
+        VerticalAlign::default(),
+    )
+    .unwrap();
+    let mut out = Vec::new();
+    let app_ch = crossbeam::channel::unbounded();
+    let work_ch = crossbeam::channel::unbounded();
+    let client_ch = crossbeam::channel::unbounded();
+    let ctx = ctx(app_ch, work_ch, client_ch);
+    Sixel.display(&mut out, encoded, &ctx).unwrap();
+    assert!(out.windows(2).any(|w| w == b"\x1bP"));
+    assert!(out.windows(2).any(|w| w == b"\x1b\\"));
+}
+
+#[test]
+fn kitty_placeholder_grid_clamps_oversized_areas_without_panicking() {
+    let mut out = Vec::new();
+    crate::ui::image::kitty::create_unicode_placeholder_grid(
+        &mut out,
+        None,
+        ratatui::prelude::Rect::new(0, 0, 400, 400),
+    )
+    .unwrap();
+    assert_ne!(out.len(), 0);
 }

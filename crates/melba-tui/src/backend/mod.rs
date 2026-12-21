@@ -191,6 +191,14 @@ pub trait Backend {
     fn swap_in_queue(&mut self, a: usize, b: usize) -> Result<()>;
     fn add_to_queue(&mut self, file: &str, position: Option<QueuePosition>) -> Result<()>;
     fn play_next(&mut self, file: &str) -> Result<()>;
+    /// Insert `files` immediately after the current track in forward order,
+    /// preserving shuffle plans when the backend supports atomic `MelbaPlayNext`.
+    fn play_next_batch(&mut self, files: &[String]) -> Result<()> {
+        for uri in files.iter().rev() {
+            self.add_to_queue(uri, Some(QueuePosition::RelativeAdd(0)))?;
+        }
+        Ok(())
+    }
     fn clear_queue(&mut self) -> Result<()>;
 
     /// Play a queue entry by position, tolerating a stale index the way
@@ -202,54 +210,15 @@ pub trait Backend {
         Ok(())
     }
 
-    /// Append multiple song URIs to the end of the queue in order.
-    fn append_to_queue(&mut self, files: &[String]) -> Result<()> {
-        for uri in files {
-            self.add_to_queue(uri, None)?;
-        }
-        Ok(())
-    }
+    /// Resolve albums, playlists, and artists in `items` into concrete song
+    /// URIs. Safe to run on `Lane::Catalog` so `Lane::Player` never blocks on
+    /// `MusicKit` HTTP fetches. Returns `(resolved_uris, failed_item_count)`.
+    fn resolve_enqueue_uris(&mut self, items: &[crate::model::Enqueue]) -> (Vec<String>, usize) {
+        use crate::model::Enqueue;
 
-    /// Replace the queue with `files` in order and optionally start playback at
-    /// `autoplay_idx`.
-    fn replace_queue(&mut self, files: &[String], autoplay_idx: Option<usize>) -> Result<()> {
-        self.clear_queue()?;
-        for uri in files {
-            self.add_to_queue(uri, None)?;
-        }
-        if let Some(idx) = autoplay_idx {
-            self.play_position_safe(idx)?;
-        }
-        Ok(())
-    }
-
-    /// Upstream `MpdClientExt::enqueue_multiple` adapted: `Enqueue::Song`
-    /// maps onto `add_to_queue`; `Enqueue::Album`/`Playlist`/`Artist` resolve to
-    /// their songs first so replacements and appends can be batched atomically
-    /// and Play-next preserves forward track order.
-    fn enqueue_multiple(
-        &mut self,
-        items: Vec<crate::model::Enqueue>,
-        autoplay_idx: Option<usize>,
-        position: Option<crate::model::QueuePosition>,
-        replace: bool,
-    ) -> Result<()> {
-        use crate::model::{Enqueue, QueuePosition};
-
-        if items.is_empty() {
-            return Ok(());
-        }
-        let should_reverse = match position {
-            Some(QueuePosition::RelativeAdd(_)) => true,
-            Some(QueuePosition::RelativeSub(_)) => false,
-            Some(QueuePosition::Absolute(_)) => true,
-            None => false,
-        };
-
-        let items_len = items.len();
         let mut errors = 0usize;
         let mut uris = Vec::new();
-        for item in &items {
+        for item in items {
             match item {
                 Enqueue::Song { uri } => uris.push(uri.clone()),
                 Enqueue::Album { id } => match self.album_songs(id) {
@@ -302,6 +271,55 @@ pub trait Backend {
                 }
             }
         }
+        (uris, errors)
+    }
+
+    /// Append multiple song URIs to the end of the queue in order.
+    fn append_to_queue(&mut self, files: &[String]) -> Result<()> {
+        for uri in files {
+            self.add_to_queue(uri, None)?;
+        }
+        Ok(())
+    }
+
+    /// Replace the queue with `files` in order and optionally start playback at
+    /// `autoplay_idx`.
+    fn replace_queue(&mut self, files: &[String], autoplay_idx: Option<usize>) -> Result<()> {
+        self.clear_queue()?;
+        for uri in files {
+            self.add_to_queue(uri, None)?;
+        }
+        if let Some(idx) = autoplay_idx {
+            self.play_position_safe(idx)?;
+        }
+        Ok(())
+    }
+
+    /// Upstream `MpdClientExt::enqueue_multiple` adapted: `Enqueue::Song`
+    /// maps onto `add_to_queue`; `Enqueue::Album`/`Playlist`/`Artist` resolve to
+    /// their songs first so replacements and appends can be batched atomically
+    /// and Play-next preserves forward track order.
+    fn enqueue_multiple(
+        &mut self,
+        items: Vec<crate::model::Enqueue>,
+        autoplay_idx: Option<usize>,
+        position: Option<crate::model::QueuePosition>,
+        replace: bool,
+    ) -> Result<()> {
+        use crate::model::QueuePosition;
+
+        if items.is_empty() {
+            return Ok(());
+        }
+        let should_reverse = match position {
+            Some(QueuePosition::RelativeAdd(_)) => true,
+            Some(QueuePosition::RelativeSub(_)) => false,
+            Some(QueuePosition::Absolute(_)) => true,
+            None => false,
+        };
+
+        let items_len = items.len();
+        let (mut uris, mut errors) = self.resolve_enqueue_uris(&items);
 
         if uris.is_empty() {
             if errors > 0 {
@@ -317,6 +335,11 @@ pub trait Backend {
             self.replace_queue(&uris, autoplay_idx)?;
         } else if position.is_none() {
             self.append_to_queue(&uris)?;
+            if let Some(autoplay_idx) = autoplay_idx {
+                self.play_position_safe(autoplay_idx)?;
+            }
+        } else if matches!(position, Some(QueuePosition::RelativeAdd(0))) {
+            self.play_next_batch(&uris)?;
             if let Some(autoplay_idx) = autoplay_idx {
                 self.play_position_safe(autoplay_idx)?;
             }
@@ -414,6 +437,17 @@ pub enum QueryResult {
     AlbumArt {
         uri: String,
         data: Option<Vec<u8>>,
+    },
+    /// Delivered when an album-art fetch errored so `AlbumArtPane` clears the
+    /// previous track's cover and drops its dedup key to allow a later retry.
+    AlbumArtFailed {
+        uri: String,
+    },
+    /// Wraps a catalog-lane result with a pane-owned generation counter so
+    /// out-of-order responses from the parallel catalog pool are discarded.
+    Generated {
+        generation: u64,
+        inner: Box<QueryResult>,
     },
     Any(Box<dyn std::any::Any + Send + Sync>),
 }
@@ -617,9 +651,60 @@ impl PreviewGroup {
     }
 }
 
+/// Two-stage enqueue helper: if `items` contains any `Album`, `Playlist`, or
+/// `Artist`, resolve them into concrete song URIs on `Lane::Catalog` first so
+/// `Lane::Player` never blocks on `MusicKit` HTTP fetches, then send the plain
+/// `Enqueue::Song` list to `Lane::Player`.
+pub(crate) fn enqueue_on_catalog_then_player(
+    ctx: &crate::ctx::Ctx,
+    items: Vec<crate::model::Enqueue>,
+    autoplay_idx: Option<usize>,
+    position: Option<crate::model::QueuePosition>,
+    replace: bool,
+) {
+    use crate::model::Enqueue;
+
+    if items.is_empty() {
+        return;
+    }
+    if items
+        .iter()
+        .all(|item| matches!(item, Enqueue::Song { .. }))
+    {
+        ctx.command(move |_, client| {
+            client.enqueue_multiple(items, autoplay_idx, position, replace)?;
+            Ok(())
+        });
+        return;
+    }
+    let player_tx = ctx.client_request_sender.clone();
+    ctx.catalog_command(move |_, client| {
+        let (uris, errors) = client.resolve_enqueue_uris(&items);
+        if uris.is_empty() {
+            if errors > 0 {
+                crate::status_info!("No items added to the queue, an error occurred");
+            } else {
+                crate::status_warn!("No songs found to enqueue");
+            }
+            return Ok(());
+        }
+        let resolved: Vec<Enqueue> = uris.into_iter().map(|uri| Enqueue::Song { uri }).collect();
+        let command = BackendCommand {
+            callback: Box::new(move |client| {
+                client.enqueue_multiple(resolved, autoplay_idx, position, replace)?;
+                Ok(())
+            }),
+        };
+        if let Err(err) = player_tx.send(crate::shared::events::ClientRequest::Command(command)) {
+            log::error!(error:? = err; "Failed to send resolved enqueue command");
+        }
+        Ok(())
+    });
+}
+
 /// Upstream `MpdClientExt::resolve_and_enqueue` (a static helper that takes
 /// `&Ctx`): resolves `AddOpts` into a queue position + autoplay index and
-/// enqueues via `enqueue_multiple`.
+/// enqueues via `enqueue_on_catalog_then_player`.
 pub(crate) fn resolve_and_enqueue(
     ctx: &crate::ctx::Ctx,
     items: Vec<crate::model::Enqueue>,
@@ -649,10 +734,7 @@ pub(crate) fn resolve_and_enqueue(
         }
     };
 
-    ctx.command(move |_, client| {
-        client.enqueue_multiple(items, autoplay_idx, position, replace)?;
-        Ok(())
-    });
+    enqueue_on_catalog_then_player(ctx, items, autoplay_idx, position, replace);
 }
 
 /// Query ids for the periodic global updates (upstream

@@ -66,19 +66,6 @@ pub fn is_passthrough_enabled() -> anyhow::Result<bool> {
     Ok(val.ends_with("on") || val.ends_with("all"))
 }
 
-pub fn enable_passthrough() -> anyhow::Result<()> {
-    if !*IS_TMUX {
-        return Ok(());
-    }
-
-    let mut cmd = std::process::Command::new("tmux");
-    let cmd = cmd.args(["set", "-p", "allow-passthrough"]);
-    match cmd.output() {
-        Ok(_) => Ok(()),
-        Err(e) => Err(anyhow::anyhow!("Failed to enable tmux passthrough, '{e}'")),
-    }
-}
-
 pub fn input_buffer_limit() -> anyhow::Result<usize> {
     if !*IS_TMUX {
         bail!("Cannot get tmux input buffer limit outside of tmux");

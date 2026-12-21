@@ -88,6 +88,10 @@ pub(crate) struct Catalog {
     pub(crate) mk: Arc<MusicKit>,
     cache: Arc<RwLock<CatalogCache>>,
     events: Arc<Mutex<Vec<BackendEvent>>>,
+    /// Serializes Apple Music write operations (favorites, playlist mutations)
+    /// across the parallel catalog worker pool so concurrent requests cannot
+    /// reorder or race on read-modify-write sequences.
+    write_lock: Arc<Mutex<()>>,
 }
 
 impl Catalog {
@@ -100,6 +104,7 @@ impl Catalog {
             mk,
             cache: Arc::new(RwLock::new(cache)),
             events: Arc::new(Mutex::new(Vec::new())),
+            write_lock: Arc::new(Mutex::new(())),
         }
     }
 
@@ -194,6 +199,7 @@ impl Catalog {
     }
 
     pub(crate) fn set_favorite(&self, uris: &[String], favorite: bool) -> Result<()> {
+        let _guard = self.write_lock.lock();
         let res = if favorite {
             self.mk.save(uris)
         } else {
@@ -206,6 +212,7 @@ impl Catalog {
     }
 
     pub(crate) fn add_to_playlist(&self, playlist_id: &str, uris: &[String]) -> Result<()> {
+        let _guard = self.write_lock.lock();
         self.mk.playlist_add(playlist_id, uris)?;
         self.cache.write().playlist_songs.remove(playlist_id);
         self.push_event(BackendEvent::StoredPlaylist);
@@ -213,6 +220,7 @@ impl Catalog {
     }
 
     pub(crate) fn create_playlist(&self, name: &str) -> Result<PlaylistSummary> {
+        let _guard = self.write_lock.lock();
         let created = self.mk.playlist_create(name, "")?;
         self.cache.write().library_playlists = None;
         self.push_event(BackendEvent::StoredPlaylist);
@@ -220,6 +228,7 @@ impl Catalog {
     }
 
     pub(crate) fn remove_from_playlist(&self, playlist_id: &str, uris: &[String]) -> Result<()> {
+        let _guard = self.write_lock.lock();
         self.mk.playlist_remove(playlist_id, uris)?;
         self.cache.write().playlist_songs.remove(playlist_id);
         self.push_event(BackendEvent::StoredPlaylist);
@@ -227,6 +236,7 @@ impl Catalog {
     }
 
     pub(crate) fn delete_playlist(&self, playlist_id: &str) -> Result<()> {
+        let _guard = self.write_lock.lock();
         self.mk.playlist_delete(playlist_id)?;
         let mut c = self.cache.write();
         c.library_playlists = None;
@@ -780,7 +790,9 @@ impl Catalog {
         let disk_path = self
             .mk
             .is_apple_hosts()
-            .then(|| melba_core::art_cache_dir().join(melba_core::art_cache_filename(&url)));
+            .then(melba_core::art_cache_dir)
+            .filter(|dir| dir.is_absolute())
+            .map(|dir| dir.join(melba_core::art_cache_filename(&url)));
         if let Some(path) = &disk_path
             && let Ok(bytes) = std::fs::read(path)
             && !bytes.is_empty()
@@ -833,6 +845,9 @@ fn write_atomic_cache(path: &std::path::Path, bytes: &[u8]) {
 /// the Playlists tab on cold start is 0ms instant while live refreshes catch up.
 fn seed_from_melba_disk_cache(cache: &mut CatalogCache) {
     let root = melba_core::accounts_cache_dir();
+    if !root.is_absolute() {
+        return;
+    }
     let Ok(entries) = std::fs::read_dir(&root) else {
         return;
     };

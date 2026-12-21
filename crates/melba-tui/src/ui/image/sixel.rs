@@ -158,42 +158,54 @@ fn encode_sixel_bands(width: usize, height: usize, palette_rgb: &[u8], indices: 
         push_usize(&mut buf, usize::from(b));
     }
 
+    // Single-pass per-band bitmask accumulation: avoids rescanning all `width * 6`
+    // pixels once for every active color (up to 256x faster on colorful art).
+    let mut color_to_slot = [u16::MAX; 256];
+    let mut active_colors = [0u8; 256];
+    let mut band_masks = Vec::<u8>::new();
+
     let mut band_y = 0;
     while band_y < height {
         let band_h = (height - band_y).min(6);
-        let mut present = [false; 256];
-        let mut active_colors = [0u8; 256];
         let mut active_len = 0usize;
 
         for dy in 0..band_h {
+            let bit = 1u8 << dy;
             let row = &indices[(band_y + dy) * width..(band_y + dy + 1) * width];
-            for &c in row {
-                let idx = usize::from(c);
-                if !present[idx] {
-                    present[idx] = true;
+            for (x, &c) in row.iter().enumerate() {
+                let c_idx = usize::from(c);
+                let slot = if color_to_slot[c_idx] == u16::MAX {
+                    let s = active_len as u16;
+                    color_to_slot[c_idx] = s;
                     active_colors[active_len] = c;
                     active_len += 1;
-                }
+                    let needed = active_len * width;
+                    if band_masks.len() < needed {
+                        band_masks.resize(needed, 0);
+                    } else {
+                        band_masks[usize::from(s) * width..needed].fill(0);
+                    }
+                    s
+                } else {
+                    color_to_slot[c_idx]
+                };
+                band_masks[usize::from(slot) * width + x] |= bit;
             }
         }
 
-        for (pass, &color) in active_colors[..active_len].iter().enumerate() {
-            if pass > 0 {
+        for (slot, &color) in active_colors[..active_len].iter().enumerate() {
+            color_to_slot[usize::from(color)] = u16::MAX;
+            if slot > 0 {
                 buf.push(b'$');
             }
             buf.push(b'#');
             push_usize(&mut buf, usize::from(color));
 
+            let masks = &band_masks[slot * width..(slot + 1) * width];
             let mut run_ch: u8 = 0;
             let mut run_len: usize = 0;
 
-            for x in 0..width {
-                let mut bits: u8 = 0;
-                for dy in 0..band_h {
-                    if indices[(band_y + dy) * width + x] == color {
-                        bits |= 1u8 << dy;
-                    }
-                }
+            for &bits in masks {
                 let ch = 63 + bits;
                 if run_len == 0 {
                     run_ch = ch;

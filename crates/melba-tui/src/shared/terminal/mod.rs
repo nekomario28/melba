@@ -165,19 +165,36 @@ impl Terminal {
     }
 
     pub fn try_restore(enable_mouse: bool, enable_focus_events: bool) -> std::io::Result<()> {
-        let mut writer = TERMINAL.writer();
-        if enable_mouse {
-            execute!(writer, DisableMouseCapture)?;
+        fn restore_to<W: std::io::Write>(
+            out: &mut W,
+            enable_mouse: bool,
+            enable_focus_events: bool,
+        ) -> std::io::Result<()> {
+            if enable_mouse {
+                execute!(out, DisableMouseCapture)?;
+            }
+            if enable_focus_events {
+                execute!(out, DisableFocusChange)?;
+            }
+            if TERMINAL.kitty_keyboard_protocol {
+                execute!(out, PopKeyboardEnhancementFlags)?;
+            }
+            disable_raw_mode()?;
+            execute!(out, LeaveAlternateScreen)?;
+            let _ = out.flush();
+            Ok(())
         }
-        if enable_focus_events {
-            execute!(writer, DisableFocusChange)?;
+
+        // Never block on the stdout Mutex during restore: a panic while the
+        // main thread holds the lock inside `terminal.draw` would otherwise
+        // self-deadlock the panic hook and leave the terminal in raw mode.
+        let writer = TERMINAL.writer();
+        if let Some(mut buf) = writer.try_lock() {
+            restore_to(&mut *buf, enable_mouse, enable_focus_events)
+        } else {
+            let mut fallback = std::io::stdout();
+            restore_to(&mut fallback, enable_mouse, enable_focus_events)
         }
-        if TERMINAL.kitty_keyboard_protocol {
-            execute!(writer, PopKeyboardEnhancementFlags)?;
-        }
-        disable_raw_mode()?;
-        execute!(writer, LeaveAlternateScreen)?;
-        Ok(())
     }
 
     pub fn restore(enable_mouse: bool, enable_focus_events: bool) {

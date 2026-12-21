@@ -305,7 +305,8 @@ if [ -f "$payload/melba.svg" ]; then
 fi
 desktop="${XDG_DATA_HOME:-$HOME/.local/share}/applications/melba.desktop"
 mkdir -p "$(dirname "$desktop")"
-desktop_exec=$(printf '%s' "$root/melba" | sed 's/\\/\\\\/g; s/"/\\"/g; s/%/%%/g')
+# Exec has two escaping layers: quoted argument escapes, then desktop-entry string escapes; percent is a field code.
+desktop_exec=$(printf '%s' "$root/melba" | sed 's/\\/\\\\/g; s/["`$]/\\&/g; s/\\/\\\\/g; s/%/%%/g')
 if [ -f "$payload/melba.desktop" ]; then
     # New signed archives carry the canonical entry, so only the lines that
     # depend on this machine are rewritten here.

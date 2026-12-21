@@ -232,9 +232,10 @@ pub fn parse_ttml(ttml: &str) -> Vec<TtmlLine> {
     lines
 }
 
-/// `$XDG_*_HOME/melba/<name>` with `$HOME` fallback; non-absolute XDG env values
-/// are ignored per the XDG Base Directory Specification.
-pub fn xdg_melba_path(var: &str, fallback: &str, name: &str) -> PathBuf {
+/// Resolve `$XDG_*_HOME/melba/<name>` with `$HOME` fallback, returning `None`
+/// when neither an absolute XDG directory nor an absolute `$HOME` is available.
+/// Non-absolute XDG env values are ignored per the XDG Base Directory Specification.
+pub fn try_xdg_melba_path(var: &str, fallback: &str, name: &str) -> Option<PathBuf> {
     let dir = std::env::var(var)
         .ok()
         .map(PathBuf::from)
@@ -242,10 +243,18 @@ pub fn xdg_melba_path(var: &str, fallback: &str, name: &str) -> PathBuf {
         .or_else(|| {
             std::env::var("HOME")
                 .ok()
-                .map(|h| PathBuf::from(h).join(fallback))
-        })
-        .unwrap_or_else(|| PathBuf::from(fallback));
-    dir.join("melba").join(name)
+                .map(PathBuf::from)
+                .filter(|p| p.is_absolute())
+                .map(|h| h.join(fallback))
+        })?;
+    Some(dir.join("melba").join(name))
+}
+
+/// `$XDG_*_HOME/melba/<name>` with `$HOME` fallback; non-absolute XDG env values
+/// are ignored per the XDG Base Directory Specification.
+pub fn xdg_melba_path(var: &str, fallback: &str, name: &str) -> PathBuf {
+    try_xdg_melba_path(var, fallback, name)
+        .unwrap_or_else(|| PathBuf::from(fallback).join("melba").join(name))
 }
 
 /// Shared Melba artwork disk cache directory (`~/.cache/melba/art`).
@@ -261,6 +270,12 @@ pub fn accounts_cache_dir() -> PathBuf {
 /// Lock filename under the Melba state directory shared by `melbad`, `melba`
 /// (GUI), and `melba-tui` (TUI) to track live frontends via kernel file locks.
 pub const FRONTEND_LEASE_FILE: &str = "frontends.lock";
+
+/// Resolve the default shared frontend lease lock path, or `None` when neither
+/// an absolute `$XDG_STATE_HOME` nor an absolute `$HOME` is set.
+pub fn try_frontend_lease_path() -> Option<PathBuf> {
+    try_xdg_melba_path("XDG_STATE_HOME", ".local/state", FRONTEND_LEASE_FILE)
+}
 
 /// Default path of the shared frontend lease lock (`$XDG_STATE_HOME/melba/frontends.lock`).
 pub fn frontend_lease_path() -> PathBuf {
@@ -288,8 +303,16 @@ pub struct FrontendLease {
 
 impl FrontendLease {
     /// Acquire a frontend lease at the default state path.
+    /// Fails instead of creating a cwd-relative lock file when neither an
+    /// absolute `XDG_STATE_HOME` nor an absolute `HOME` is configured.
     pub fn acquire() -> std::io::Result<Self> {
-        Self::acquire_at(frontend_lease_path())
+        let path = try_frontend_lease_path().ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "cannot resolve frontend lease path: neither absolute XDG_STATE_HOME nor HOME is set",
+            )
+        })?;
+        Self::acquire_at(path)
     }
 
     /// Acquire a frontend lease inside an explicit Melba state directory.
@@ -323,7 +346,7 @@ impl FrontendLease {
 /// Returns `true` while at least one Melba frontend holds a [`FrontendLease`]
 /// at the default state path.
 pub fn any_frontend_active() -> bool {
-    any_frontend_active_at(&frontend_lease_path())
+    try_frontend_lease_path().is_some_and(|path| any_frontend_active_at(&path))
 }
 
 /// Returns `true` while at least one Melba frontend holds a [`FrontendLease`]

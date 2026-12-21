@@ -240,3 +240,64 @@ class ReleaseChannelPublishing(unittest.TestCase):
         self.assertIn("--prerelease", text)
         self.assertIn("--latest=false", text)
         self.assertIn('install-release.sh --no-alac --version "$TAG"', text)
+        self.assertIn("checks: read", text)
+        for check in ("gates", "windows-check", "cargo-audit", "gitleaks"):
+            self.assertIn(f'"{check}"', text)
+
+    def test_install_release_escapes_desktop_exec_for_special_paths(self):
+        source = text()
+        match = re.search(r"desktop_exec=\$\(printf '%s' \"\$root/melba\" \| (sed '[^']+')\)", source)
+        self.assertIsNotNone(match, "install-release.sh must escape desktop_exec with sed")
+        sed_cmd = match.group(1)
+
+        tricky_path = r'/opt/my "melba" $dir`100%\bin/melba'
+        out = subprocess.run(
+            ["sh", "-c", f'printf "%s" "$1" | {sed_cmd}', "_", tricky_path],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        escaped = out.stdout
+        # Reverse desktop-entry string unescaping (`\\` -> `\`), then Exec quoted-arg unescaping.
+        def unescape_desktop_string(val: str) -> str:
+            res, i = [], 0
+            while i < len(val):
+                if val[i] == "\\" and i + 1 < len(val):
+                    self.assertEqual(val[i + 1], "\\", f"illegal desktop string escape in {val!r}")
+                    res.append("\\")
+                    i += 2
+                else:
+                    res.append(val[i])
+                    i += 1
+            return "".join(res)
+
+        def unescape_exec_quoted(val: str) -> str:
+            res, i = [], 0
+            while i < len(val):
+                if val[i] == "\\" and i + 1 < len(val):
+                    self.assertIn(val[i + 1], '"$`\\', f"unexpected Exec escape in {val!r}")
+                    res.append(val[i + 1])
+                    i += 2
+                else:
+                    res.append(val[i])
+                    i += 1
+            return "".join(res)
+
+        step1 = unescape_desktop_string(escaped)
+        step2 = unescape_exec_quoted(step1).replace("%%", "%")
+        self.assertEqual(step2, tricky_path)
+
+        validator = __import__("shutil").which("desktop-file-validate")
+        if validator:
+            with __import__("tempfile").TemporaryDirectory() as td:
+                desktop = Path(td) / "melba.desktop"
+                desktop.write_text(
+                    "[Desktop Entry]\n"
+                    "Type=Application\n"
+                    "Name=Melba\n"
+                    f'Exec=/usr/bin/env "{escaped}" %u\n'
+                    "Icon=melba\n",
+                    encoding="utf-8",
+                )
+                check = subprocess.run([validator, str(desktop)], capture_output=True, text=True)
+                self.assertEqual(check.returncode, 0, check.stdout + check.stderr)

@@ -343,10 +343,9 @@ where
                         let (items, _) = self.enqueue(std::iter::once(item));
                         let items = self.resolve_enqueue(items, ctx)?;
                         if !items.is_empty() {
-                            ctx.command(move |_, client| {
-                                client.enqueue_multiple(items, None, None, false)?;
-                                Ok(())
-                            });
+                            crate::backend::enqueue_on_catalog_then_player(
+                                ctx, items, None, None, false,
+                            );
                         }
                     }
 
@@ -735,20 +734,8 @@ where
                             status_warn!("No songs to favorite");
                             return Ok(());
                         }
-                        // Optimistic heart: decide from cached
-                        // `ctx.favorites`, record intent now, backend
-                        // catches up (no UI blocking).
                         let favorite = uris.iter().any(|u| ctx.is_favorite(u) != Some(true));
-                        ctx.set_favorites_optimistic(&uris, favorite);
-                        ctx.catalog_command(move |_, client| {
-                            client.set_favorite(&uris, favorite)?;
-                            if favorite {
-                                status_info!("Added to Favorites");
-                            } else {
-                                status_info!("Removed from Favorites");
-                            }
-                            Ok(())
-                        });
+                        ctx.toggle_favorites(uris, favorite);
                         Ok(())
                     },
                 );
@@ -930,31 +917,35 @@ where
                 if !current_items.is_empty() {
                     let play_items = current_items.clone();
                     section.add_item("Play  (P)", move |ctx| {
-                        ctx.command(move |_, client| {
-                            client.enqueue_multiple(play_items, Some(0), None, true)?;
-                            Ok(())
-                        });
+                        crate::backend::enqueue_on_catalog_then_player(
+                            ctx,
+                            play_items.clone(),
+                            Some(0),
+                            None,
+                            true,
+                        );
                         Ok(())
                     });
                     let next_items = current_items.clone();
                     section.add_item("Play next", move |ctx| {
-                        ctx.command(move |_, client| {
-                            client.enqueue_multiple(
-                                next_items,
-                                None,
-                                Some(crate::model::QueuePosition::RelativeAdd(0)),
-                                false,
-                            )?;
-                            Ok(())
-                        });
+                        crate::backend::enqueue_on_catalog_then_player(
+                            ctx,
+                            next_items.clone(),
+                            None,
+                            Some(crate::model::QueuePosition::RelativeAdd(0)),
+                            false,
+                        );
                         Ok(())
                     });
                     let cloned_items = current_items.clone();
                     section.add_item("Add to queue  (a)", move |ctx| {
-                        ctx.command(move |_, client| {
-                            client.enqueue_multiple(cloned_items, None, None, false)?;
-                            Ok(())
-                        });
+                        crate::backend::enqueue_on_catalog_then_player(
+                            ctx,
+                            cloned_items.clone(),
+                            None,
+                            None,
+                            false,
+                        );
                         Ok(())
                     });
                 }
@@ -987,16 +978,7 @@ where
                                 }
                                 let favorite =
                                     uris.iter().any(|u| ctx.is_favorite(u) != Some(true));
-                                ctx.set_favorites_optimistic(&uris, favorite);
-                                ctx.catalog_command(move |_, client| {
-                                    client.set_favorite(&uris, favorite)?;
-                                    if favorite {
-                                        status_info!("Added to Favorites");
-                                    } else {
-                                        status_info!("Removed from Favorites");
-                                    }
-                                    Ok(())
-                                });
+                                ctx.toggle_favorites(uris, favorite);
                                 Ok(())
                             },
                         );

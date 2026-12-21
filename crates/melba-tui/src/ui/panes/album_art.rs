@@ -122,6 +122,16 @@ impl Pane for AlbumArtPane {
                     None => self.album_art.show_default(ctx)?,
                 }
             }
+            (ALBUM_ART, QueryResult::AlbumArtFailed { uri }) => {
+                let current_uri = ctx.current_song().map(|s| s.file.as_str());
+                if !uri.is_empty() && current_uri != Some(uri.as_str()) {
+                    return Ok(());
+                }
+                // Clear stale artwork from the previous track and drop the
+                // dedup key so a later show/reconnect/artwork event retries.
+                self.last_art_key = None;
+                self.album_art.show_default(ctx)?;
+            }
             _ => {}
         }
         Ok(())

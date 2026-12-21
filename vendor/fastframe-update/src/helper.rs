@@ -180,11 +180,47 @@ fn replace_companion(host: &dyn Host, staged: &Staged) -> Result<()> {
     Ok(())
 }
 
+/// Atomically restore `backup` into `target` via a sibling temp file + rename
+/// so a crash during rollback never leaves a truncated binary on disk.
+fn restore_file_atomic(backup: &Path, target: &Path, context: &'static str) -> Result<()> {
+    let dir = target.parent().unwrap_or(target);
+    let name = target
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "binary".into());
+    let tmp = dir.join(format!(".{name}.restore.{}.tmp", std::process::id()));
+    let copy_res = (|| -> Result<()> {
+        fs::copy(backup, &tmp)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(backup)?.permissions().mode();
+            fs::set_permissions(&tmp, fs::Permissions::from_mode(mode))?;
+        }
+        #[cfg(windows)]
+        if target.exists() {
+            let _ = fs::remove_file(target);
+        }
+        fs::rename(&tmp, target)?;
+        Ok(())
+    })();
+    if copy_res.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    copy_res.context(context)
+}
+
 fn restore_companion(staged: &Staged) -> Result<()> {
     let target = companion_path(&staged.installation.executable);
     let backup = staged.file(PREVIOUS_COMPANION);
     if backup.is_file() {
-        fs::copy(&backup, &target).context("Could not restore the previous daemon")?;
+        restore_file_atomic(&backup, &target, "Could not restore the previous daemon")?;
+    } else if staged.file(COMPANION_HASH).is_file() {
+        match fs::remove_file(&target) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error).context("Could not remove the newly installed daemon"),
+        }
     }
     Ok(())
 }
@@ -231,7 +267,7 @@ fn restore_tui(staged: &Staged) -> Result<()> {
     let target = tui_path(&staged.installation.executable);
     let backup = staged.file(PREVIOUS_TUI);
     if backup.is_file() {
-        fs::copy(&backup, &target).context("Could not restore the previous TUI")?;
+        restore_file_atomic(&backup, &target, "Could not restore the previous TUI")?;
     } else if staged.file(TUI_HASH).is_file() {
         match fs::remove_file(&target) {
             Ok(()) => {}
@@ -256,6 +292,18 @@ pub(crate) fn run(config: &UpdateConfig, host: &dyn Host, job: &Path) -> Result<
         stage::hash(&original.payload)? == original.sha256,
         "The staged update checksum changed"
     );
+    if let Some(expected) = companion_hash(&original)? {
+        ensure!(
+            stage::hash(&original.file(COMPANION))? == expected,
+            "The staged companion checksum changed"
+        );
+    }
+    if let Some(expected) = tui_hash(&original)? {
+        ensure!(
+            stage::hash(&original.file(TUI))? == expected,
+            "The staged TUI checksum changed"
+        );
+    }
     for stale in [READY, STARTED, RESULT, PREVIOUS] {
         ensure!(
             !original.file(stale).exists(),
@@ -435,12 +483,14 @@ fn restore(config: &UpdateConfig, staged: &Staged, installed: Option<&Path>) -> 
     if staged.installation.kind == Kind::Portable
         && let Some(renamed) = installed.filter(|installed| installed != target)
     {
-        return crate::rename::undo_portable(target, renamed, &backup)
-            .context("Could not restore the previous app");
-    }
-    if backup.is_file() {
-        fs::copy(&backup, &staged.installation.executable)
+        crate::rename::undo_portable(target, renamed, &backup)
             .context("Could not restore the previous app")?;
+    } else if backup.is_file() {
+        restore_file_atomic(
+            &backup,
+            &staged.installation.executable,
+            "Could not restore the previous app",
+        )?;
     }
     restore_companion(staged)?;
     restore_tui(staged)?;
@@ -535,6 +585,22 @@ mod tests {
         assert_eq!(fs::read(&target).unwrap(), b"new daemon");
         restore(&ZAPFAST, &staged, None).unwrap();
         assert_eq!(fs::read(&target).unwrap(), b"old daemon");
+
+        // Freshly installed daemon is removed cleanly on rollback when none existed before.
+        let root = tempfile::tempdir().unwrap();
+        let staged = self::staged(root.path());
+        let target = companion_path(&staged.installation.executable);
+        assert!(!target.exists());
+        fs::write(staged.file(COMPANION), b"new daemon").unwrap();
+        fs::write(
+            staged.file(COMPANION_HASH),
+            stage::hash(&staged.file(COMPANION)).unwrap(),
+        )
+        .unwrap();
+        replace(&ZAPFAST, &host, &staged).unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"new daemon");
+        restore(&ZAPFAST, &staged, None).unwrap();
+        assert!(!target.exists());
     }
 
     #[test]

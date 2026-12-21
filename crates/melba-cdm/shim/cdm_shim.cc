@@ -259,6 +259,30 @@ int melba_cdm_next_message(MelbaCdm* h, uint8_t* buf, uint32_t cap,
   return n;
 }
 
+int melba_cdm_next_message_of_type(MelbaCdm* h, int want_type, uint8_t* buf,
+                                   uint32_t cap, int timeout_ms) {
+  auto* s = reinterpret_cast<MelbaCdmImpl*>(h);
+  std::unique_lock<std::mutex> l(s->mu);
+  auto find_match = [&] {
+    for (auto it = s->msgs.begin(); it != s->msgs.end(); ++it) {
+      if (it->type == want_type) return it;
+    }
+    return s->msgs.end();
+  };
+  auto it = find_match();
+  if (it == s->msgs.end()) {
+    if (timeout_ms <= 0) return 0;
+    bool got = s->cv.wait_for(l, std::chrono::milliseconds(timeout_ms),
+                              [&]{ it = find_match(); return it != s->msgs.end(); });
+    if (!got) return 0;
+  }
+  if (it->bytes.size() > cap) return (int)it->bytes.size();
+  memcpy(buf, it->bytes.data(), it->bytes.size());
+  int n = (int)it->bytes.size();
+  s->msgs.erase(it);
+  return n;
+}
+
 int melba_cdm_update(MelbaCdm* h, const uint8_t* lic, uint32_t len) {
   auto* s = reinterpret_cast<MelbaCdmImpl*>(h);
   std::string sid;

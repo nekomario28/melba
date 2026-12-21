@@ -42,6 +42,9 @@ pub enum Cmd {
     Shuffle(bool),
     SetLoop(u8), // 0=None 1=Playlist 2=Track
     Enqueue(Vec<PathBuf>),
+    /// Append tracks to the queue and pin them to play immediately next, even
+    /// when shuffle is active.
+    PlayNext(Vec<PathBuf>),
     LoadTrack(usize),
     /// Select a row of the next-play plan without loading intervening tracks.
     PlayQueued {
@@ -75,6 +78,13 @@ pub struct TrackMeta {
 pub struct Shared {
     pub state: AtomicU8,
     pub pos_ms: std::sync::atomic::AtomicU64,
+    /// Unplayed audio queued in the ALSA/PipeWire ring buffer, subtracted from
+    /// `pos_ms` when reporting audible MPRIS `Position`.
+    pub buffered_ms: std::sync::atomic::AtomicU64,
+    /// Bumped by the playback thread once a seek has actually landed; the D-Bus
+    /// loop emits MPRIS `Seeked` with `seeked_pos_ms`.
+    seeked_seq: std::sync::atomic::AtomicU64,
+    seeked_pos_ms: std::sync::atomic::AtomicU64,
     pub shuffle: std::sync::atomic::AtomicBool,
     pub repeat: AtomicU8, // 0 none 1 playlist 2 track
     pub dur_ms: std::sync::atomic::AtomicU64,
@@ -139,6 +149,9 @@ impl Shared {
         Arc::new(Self {
             state: AtomicU8::new(0),
             pos_ms: std::sync::atomic::AtomicU64::new(0),
+            buffered_ms: std::sync::atomic::AtomicU64::new(0),
+            seeked_seq: std::sync::atomic::AtomicU64::new(0),
+            seeked_pos_ms: std::sync::atomic::AtomicU64::new(0),
             shuffle: std::sync::atomic::AtomicBool::new(false),
             repeat: AtomicU8::new(0),
             dur_ms: std::sync::atomic::AtomicU64::new(0),
@@ -177,6 +190,21 @@ impl Shared {
     }
     fn set_state(&self, s: PlayState) {
         self.state.store(s as u8, Ordering::SeqCst);
+    }
+    /// Audible playback cursor in milliseconds (`pos_ms` minus unplayed ALSA
+    /// ring-buffer delay).
+    pub fn audible_pos_ms(&self) -> u64 {
+        self.pos_ms
+            .load(Ordering::SeqCst)
+            .saturating_sub(self.buffered_ms.load(Ordering::SeqCst))
+    }
+    fn set_exact_pos_ms(&self, ms: u64) {
+        self.buffered_ms.store(0, Ordering::SeqCst);
+        self.pos_ms.store(ms, Ordering::SeqCst);
+    }
+    fn record_seeked(&self, actual_ms: u64) {
+        self.seeked_pos_ms.store(actual_ms, Ordering::SeqCst);
+        self.seeked_seq.fetch_add(1, Ordering::SeqCst);
     }
 }
 
@@ -832,6 +860,7 @@ pub fn playback_thread(shared: Arc<Shared>, rx: Receiver<Cmd>, dev: String) {
                         .extend(ps);
                     persist_queue(&shared);
                 }
+                Ok(Cmd::PlayNext(ps)) => play_next_queue(&shared, ps),
                 Ok(Cmd::Reorder { from, to }) => {
                     reorder_queue(&shared, from, to);
                     persist_queue(&shared);
@@ -846,7 +875,8 @@ pub fn playback_thread(shared: Arc<Shared>, rx: Receiver<Cmd>, dev: String) {
                         .pending_seek
                         .lock()
                         .unwrap_or_else(|e| e.into_inner()) = Some((index, ms));
-                    shared.pos_ms.store(ms, Ordering::SeqCst);
+                    shared.set_exact_pos_ms(ms);
+                    shared.record_seeked(ms);
                 }
                 Ok(Cmd::Shuffle(on)) => shared.shuffle.store(on, Ordering::SeqCst),
                 Ok(Cmd::SetLoop(mode)) => shared.repeat.store(mode, Ordering::SeqCst),
@@ -1080,6 +1110,7 @@ fn wait_stopped(shared: &Arc<Shared>, rx: &Commands, backwards: &mut bool) -> bo
                     .extend(ps);
                 persist_queue(shared);
             }
+            Ok(Cmd::PlayNext(ps)) => play_next_queue(shared, ps),
             Ok(Cmd::Reorder { from, to }) => reorder_queue(shared, from, to),
             Ok(Cmd::Clear) => clear_queue(shared),
             Ok(Cmd::SetDevice(d)) => *shared.device.lock().unwrap_or_else(|e| e.into_inner()) = d,
@@ -1091,7 +1122,8 @@ fn wait_stopped(shared: &Arc<Shared>, rx: &Commands, backwards: &mut bool) -> bo
                     .pending_seek
                     .lock()
                     .unwrap_or_else(|e| e.into_inner()) = Some((i, ms));
-                shared.pos_ms.store(ms, Ordering::SeqCst);
+                shared.set_exact_pos_ms(ms);
+                shared.record_seeked(ms);
             }
             Ok(Cmd::Shuffle(on)) => shared.shuffle.store(on, Ordering::SeqCst),
             Ok(Cmd::SetLoop(m)) => shared.repeat.store(m, Ordering::SeqCst),
@@ -1227,6 +1259,34 @@ fn clear_queue(shared: &Shared) {
     };
     if empty {
         clear_current_metadata(shared);
+    }
+    persist_queue(shared);
+}
+
+/// Append `paths` and pin them at the front of the upcoming play order so
+/// "Play next" plays immediately after the current track even with shuffle on.
+/// Follows the global lock order (`idx` -> `queue` -> `order`).
+fn play_next_queue(shared: &Shared, paths: Vec<PathBuf>) {
+    if paths.is_empty() {
+        return;
+    }
+    {
+        let idx = shared.idx.lock().unwrap_or_else(|e| e.into_inner());
+        let mut queue = shared.queue.lock().unwrap_or_else(|e| e.into_inner());
+        let len_before = queue.len();
+        queue.extend(paths);
+        let new_indices: Vec<usize> = (len_before..queue.len()).collect();
+        shared
+            .order
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert_next(
+                *idx,
+                len_before,
+                &new_indices,
+                shared.shuffle.load(Ordering::SeqCst),
+                shared.repeat.load(Ordering::SeqCst),
+            );
     }
     persist_queue(shared);
 }
@@ -1477,7 +1537,7 @@ fn select_queued(shared: &Shared, row: usize, uri: &str) -> bool {
 
 fn stop_selection(shared: &Shared) {
     shared.set_state(PlayState::Stopped);
-    shared.pos_ms.store(0, Ordering::SeqCst);
+    shared.set_exact_pos_ms(0);
     shared.start_paused.store(false, Ordering::SeqCst);
     *shared
         .pending_seek
@@ -1488,7 +1548,7 @@ fn stop_selection(shared: &Shared) {
 
 fn clear_current_metadata(shared: &Shared) {
     shared.dur_ms.store(0, Ordering::SeqCst);
-    shared.pos_ms.store(0, Ordering::SeqCst);
+    shared.set_exact_pos_ms(0);
     *shared.source.lock().unwrap_or_else(|e| e.into_inner()) = None;
     *shared.title.lock().unwrap_or_else(|e| e.into_inner()) = String::new();
     *shared.art_url.lock().unwrap_or_else(|e| e.into_inner()) = String::new();
@@ -1580,7 +1640,8 @@ fn source_commands(
                     .pending_seek
                     .lock()
                     .unwrap_or_else(|e| e.into_inner()) = Some((index, ms));
-                shared.pos_ms.store(ms, Ordering::SeqCst);
+                shared.set_exact_pos_ms(ms);
+                shared.record_seeked(ms);
             }
             Ok(Cmd::Enqueue(paths)) => {
                 shared
@@ -1590,6 +1651,7 @@ fn source_commands(
                     .extend(paths);
                 persist_queue(shared);
             }
+            Ok(Cmd::PlayNext(paths)) => play_next_queue(shared, paths),
             Ok(Cmd::Shuffle(on)) => shared.shuffle.store(on, Ordering::SeqCst),
             Ok(Cmd::SetLoop(mode)) => shared.repeat.store(mode, Ordering::SeqCst),
             Ok(Cmd::Reorder { from, to }) => reorder_queue(shared, from, to),
@@ -1801,7 +1863,7 @@ fn park_for_reopen(
         .pending_seek
         .lock()
         .unwrap_or_else(|e| e.into_inner()) = Some((index, position));
-    shared.pos_ms.store(position, Ordering::SeqCst);
+    shared.set_exact_pos_ms(position);
     shared.start_paused.store(paused, Ordering::SeqCst);
     let _ = pcm.drop();
     if paused {
@@ -1856,17 +1918,22 @@ fn seek_to(
     use symphonia::core::formats::{SeekMode, SeekTo};
     let started = std::time::Instant::now();
     let ts = (u128::from(ms) * u128::from(sr) / 1000).min(u128::from(u64::MAX)) as u64;
-    if f.seek(SeekMode::Coarse, SeekTo::TimeStamp { ts, track_id })
-        .is_ok()
-    {
+    if let Ok(seeked) = f.seek(SeekMode::Coarse, SeekTo::TimeStamp { ts, track_id }) {
         dec.reset();
         *position_remainder = 0;
-        shared.pos_ms.store(ms, Ordering::SeqCst);
+        let actual_ms = if sr > 0 {
+            (u128::from(seeked.actual_ts) * 1000 / u128::from(sr)).min(u128::from(u64::MAX)) as u64
+        } else {
+            ms
+        };
+        shared.set_exact_pos_ms(actual_ms);
+        shared.record_seeked(actual_ms);
         let elapsed_ms = started.elapsed().as_millis().min(u64::MAX as u128) as u64;
         crate::diag::debug(
             "seek_timing",
             &[
                 ("target_ms", &ms.to_string()),
+                ("actual_ms", &actual_ms.to_string()),
                 ("seek_ms", &elapsed_ms.to_string()),
             ],
         );
@@ -2076,6 +2143,10 @@ fn play_controlled(
                     return park_for_reopen(shared, pcm, before_pause, true);
                 }
                 let resume_position = paused_position(pcm, g, shared, sr, position_remainder);
+                if let Ok(audible) = resume_position {
+                    let buffered = shared.pos_ms.load(Ordering::SeqCst).saturating_sub(audible);
+                    shared.buffered_ms.store(buffered, Ordering::SeqCst);
+                }
                 shared.set_state(PlayState::Paused);
                 loop {
                     match rx.recv() {
@@ -2121,6 +2192,7 @@ fn play_controlled(
                             // The old paused buffer belongs to the pre-seek
                             // cursor. Discard it rather than subtracting it
                             // from a new decoder position on failed Resume.
+                            shared.record_seeked(ms);
                             return park_for_reopen(shared, pcm, Ok(ms), true);
                         }
                         Ok(Cmd::Enqueue(ps)) => {
@@ -2131,6 +2203,7 @@ fn play_controlled(
                                 .extend(ps);
                             persist_queue(shared);
                         }
+                        Ok(Cmd::PlayNext(ps)) => play_next_queue(shared, ps),
                         Ok(Cmd::Reorder { from, to }) => reorder_queue(shared, from, to),
                         Ok(Cmd::Clear) => clear_queue(shared),
                         Ok(Cmd::OpenUri(p)) => {
@@ -2227,6 +2300,7 @@ fn play_controlled(
                     .extend(ps);
                 persist_queue(shared);
             }
+            Ok(Cmd::PlayNext(ps)) => play_next_queue(shared, ps),
             Ok(Cmd::Reorder { from, to }) => reorder_queue(shared, from, to),
             Ok(Cmd::Clear) => clear_queue(shared),
             Ok(Cmd::OpenUri(p)) => {
@@ -2355,6 +2429,13 @@ fn play_controlled(
             .pos_ms
             .fetch_add(delta, Ordering::SeqCst)
             .saturating_add(delta);
+        if let Ok(queued) = pcm.delay() {
+            let audible =
+                position_without_buffer(pos_ms, position_remainder, queued.max(0) as u64, sr);
+            shared
+                .buffered_ms
+                .store(pos_ms.saturating_sub(audible), Ordering::SeqCst);
+        }
         let sec = pos_ms / 1000;
         if last_prefetch_sec != Some(sec) {
             last_prefetch_sec = Some(sec);
@@ -2608,6 +2689,10 @@ fn metadata_map(shared: &Shared) -> dbus::arg::PropMap {
         Box::new(f64::from_bits(shared.volume.load(Ordering::SeqCst))),
     );
     put(
+        "melba:daemonVersion",
+        Box::new(env!("CARGO_PKG_VERSION").to_string()),
+    );
+    put(
         "melba:streamOpens",
         Box::new(shared.stream_opens.load(Ordering::SeqCst)),
     );
@@ -2798,36 +2883,21 @@ pub fn serve(
             Ok(())
         });
         let txp = tx.clone();
-        b.method(
-            "Seek",
-            ("x",),
-            (),
-            move |ctx: &mut dbus_crossroads::Context, s: &mut St, (x,): (i64,)| {
-                let cur_ms = s.shared.pos_ms.load(Ordering::SeqCst) as i64;
-                let target = (cur_ms + x / 1000).max(0) as u64;
-                txp.lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .send(Cmd::Seek(target))
-                    .ok();
-                // MPRIS: Seeked carries the new position in microseconds
-                if let Ok(sig) = dbus::Message::new_signal(
-                    "/org/mpris/MediaPlayer2",
-                    "org.mpris.MediaPlayer2.Player",
-                    "Seeked",
-                ) {
-                    ctx.push_msg(sig.append1(target as i64 * 1000));
-                }
-                Ok(())
-            },
-        );
+        b.method("Seek", ("x",), (), move |_, s: &mut St, (x,): (i64,)| {
+            let cur_ms = s.shared.audible_pos_ms() as i64;
+            let target = (cur_ms + x / 1000).max(0) as u64;
+            txp.lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .send(Cmd::Seek(target))
+                .ok();
+            Ok(())
+        });
         let txp = tx.clone();
         b.method(
             "SetPosition",
             ("o", "x"),
             (),
-            move |ctx: &mut dbus_crossroads::Context,
-                  s: &mut St,
-                  (o, x): (dbus::Path<'static>, i64)| {
+            move |_, s: &mut St, (o, x): (dbus::Path<'static>, i64)| {
                 // spec: SetPosition on a stale trackid does nothing —
                 // a controller that seeks a track we already left must
                 // not move the new one
@@ -2843,13 +2913,6 @@ pub fn serve(
                     .unwrap_or_else(|e| e.into_inner())
                     .send(Cmd::Seek(target))
                     .ok();
-                if let Ok(sig) = dbus::Message::new_signal(
-                    "/org/mpris/MediaPlayer2",
-                    "org.mpris.MediaPlayer2.Player",
-                    "Seeked",
-                ) {
-                    ctx.push_msg(sig.append1(x.max(0)));
-                }
                 Ok(())
             },
         );
@@ -3023,6 +3086,50 @@ pub fn serve(
                 Ok(())
             },
         );
+        let txp = tx.clone();
+        // Append URIs and pin them to play immediately next, preserving the
+        // existing upcoming/shuffle plan behind them.
+        b.method(
+            "MelbaPlayNext",
+            ("as",),
+            (),
+            move |_, _: &mut St, (uris,): (Vec<String>,)| {
+                let ps: Vec<PathBuf> = uris
+                    .iter()
+                    .filter_map(|u| {
+                        if let Some(p) = u.strip_prefix("file://") {
+                            Some(percent_decode(p).into())
+                        } else if u.starts_with("preview:") || u.starts_with("stream:") {
+                            Some(u.into())
+                        } else {
+                            None
+                        }
+                    })
+                    .collect();
+                if !ps.is_empty() {
+                    txp.lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .send(Cmd::PlayNext(ps))
+                        .ok();
+                }
+                Ok(())
+            },
+        );
+        let txp = tx.clone();
+        // Lease-aware shutdown for exiting frontends: only quits when no
+        // frontend currently holds a kernel FrontendLease, preventing an
+        // exiting frontend from killing a daemon just claimed by a new one.
+        b.method("MelbaQuitIfIdle", (), (), move |_, s: &mut St, (): ()| {
+            if melba_core::any_frontend_active() {
+                return Ok(());
+            }
+            s.shared.quit.store(true, Ordering::SeqCst);
+            txp.lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .send(Cmd::Quit)
+                .ok();
+            Ok(())
+        });
         // Machine-readable audio outputs for the settings picker. This is
         // an explicit request, not part of the frequently-read metadata.
         b.method("MelbaAudioDevices", (), ("s",), |_, s: &mut St, _: ()| {
@@ -3094,7 +3201,7 @@ pub fn serve(
         // per spec Position changes are reported via the Seeked signal only
         b.property("Position")
             .emits_changed_false()
-            .get(|_, s: &mut St| Ok(s.shared.pos_ms.load(Ordering::SeqCst) as i64 * 1000));
+            .get(|_, s: &mut St| Ok(s.shared.audible_pos_ms() as i64 * 1000));
         b.property("Metadata")
             .emits_changed_true()
             .get(|_, s: &mut St| Ok(metadata_map(&s.shared)));
@@ -3224,16 +3331,20 @@ pub fn serve(
     // depend on these to notice track and capability changes without polling.
     const FRONTEND_STARTUP_GRACE: Duration = Duration::from_secs(5);
     let lease_path = exit_with_frontends
-        .then(|| {
-            crate::config::xdg_dir("XDG_STATE_HOME", ".local/state")
-                .map(|base| melba_core::frontend_lease_path_in(&base.join("melba")))
-        })
+        .then(melba_core::try_frontend_lease_path)
         .flatten();
+    if exit_with_frontends && lease_path.is_none() {
+        crate::diag::warn(
+            "frontend_lease_unavailable",
+            &[("reason", "neither absolute XDG_STATE_HOME nor HOME is set")],
+        );
+    }
     let started_at = Instant::now();
     let mut saw_frontend = lease_path
         .as_deref()
         .is_some_and(melba_core::any_frontend_active_at);
     let mut last_sig_state: Option<(u8, u64, u64, bool, bool)> = None;
+    let mut last_seeked_seq = shared.seeked_seq.load(Ordering::SeqCst);
     loop {
         if conn.process(Duration::from_millis(250)).is_err() {
             shared.quit.store(true, Ordering::SeqCst);
@@ -3246,6 +3357,18 @@ pub fn serve(
         }
         if shared.quit.load(Ordering::SeqCst) {
             break;
+        }
+        let seeked_seq = shared.seeked_seq.load(Ordering::SeqCst);
+        if seeked_seq != last_seeked_seq {
+            last_seeked_seq = seeked_seq;
+            let actual_us = shared.seeked_pos_ms.load(Ordering::SeqCst) as i64 * 1000;
+            if let Ok(sig) = dbus::Message::new_signal(
+                "/org/mpris/MediaPlayer2",
+                "org.mpris.MediaPlayer2.Player",
+                "Seeked",
+            ) {
+                let _ = conn.channel().send(sig.append1(actual_us));
+            }
         }
         if let Some(path) = lease_path.as_deref() {
             if melba_core::any_frontend_active_at(path) {

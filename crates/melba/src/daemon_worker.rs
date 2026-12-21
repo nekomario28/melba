@@ -40,24 +40,28 @@ const IFACE: &str = "org.mpris.MediaPlayer2.Player";
 const POLL: Duration = Duration::from_millis(500);
 const CALL_TIMEOUT: Duration = Duration::from_millis(150);
 
-/// What to do about the daemon this process owns at this tick.
+/// What to do about the daemon this process manages at this tick.
 #[derive(Debug, PartialEq, Eq)]
 enum DaemonAction {
-    /// Nothing to do: no owned daemon, or it is still running.
+    /// Nothing to do: daemon is alive and serving MPRIS.
     Idle,
     /// The owned daemon exited and something else is serving MPRIS.
     Reap,
-    /// The owned daemon exited and nothing is serving MPRIS: restart it.
+    /// The daemon is gone and nothing is serving MPRIS: restart it.
     Restart,
-    /// The owned daemon exited, nothing is serving, and restarts are
-    /// exhausted or too soon.
+    /// The daemon is gone, nothing is serving, and the restart cooldown has
+    /// not elapsed yet — keep waiting and retry on a later tick.
+    Wait,
+    /// The daemon is gone, nothing is serving, and restarts are exhausted.
     GiveUp,
 }
 
 /// How long to wait before restarting a daemon that died on its own.
 const DAEMON_RESTART_COOLDOWN: Duration = Duration::from_secs(3);
-/// Restarts allowed per app run before the app stops trying.
+/// Restarts allowed before the app stops trying (reset after sustained health).
 const DAEMON_RESTART_LIMIT: u32 = 3;
+/// Sustained healthy uptime after which the restart budget resets.
+const DAEMON_HEALTHY_RESET: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum DbusCallError {
@@ -183,10 +187,16 @@ pub struct DaemonWorker {
     /// reaped. A child that dies unnoticed stays a zombie and leaves the app
     /// unable to play for as long as it runs.
     daemon: Option<std::process::Child>,
-    /// When the daemon last exited, so a crash loop does not spin.
+    /// When the daemon last exited or was restarted, so a crash loop does not spin.
     daemon_lost_at: Option<Instant>,
+    /// When the daemon was continuously observed healthy, for resetting the restart budget.
+    daemon_healthy_since: Option<Instant>,
     /// How many times this run has restarted a daemon that died on its own.
     daemon_restarts: u32,
+    /// Whether the restart-exhausted error has already been surfaced.
+    daemon_give_up_emitted: bool,
+    /// Last mismatched `melba:daemonVersion` already warned about, to avoid spam.
+    warned_daemon_version: Option<String>,
     /// Where this app keeps its files, handed to the daemon it starts.
     dirs: DaemonDirs,
 }
@@ -355,7 +365,10 @@ impl DaemonWorker {
             load_epoch: 0,
             daemon: None,
             daemon_lost_at: None,
+            daemon_healthy_since: None,
             daemon_restarts: 0,
+            daemon_give_up_emitted: false,
+            warned_daemon_version: None,
             dirs,
         }
     }
@@ -746,6 +759,19 @@ impl DaemonWorker {
                 next.track_sequence = next.track_sequence.wrapping_add(1);
             }
             self.trackid = trackid;
+            let daemon_ver = str_at("melba:daemonVersion");
+            if !daemon_ver.is_empty()
+                && daemon_ver != env!("CARGO_PKG_VERSION")
+                && self.warned_daemon_version.as_deref() != Some(daemon_ver.as_str())
+            {
+                self.warned_daemon_version = Some(daemon_ver.clone());
+                let msg = format!(
+                    "Running melbad ({daemon_ver}) does not match Melba ({}). Close all Melba frontends to restart melbad.",
+                    env!("CARGO_PKG_VERSION")
+                );
+                log::warn!("{msg}");
+                self.emit(Event::Error(msg));
+            }
             self.codec = str_at("melba:codec");
             let number = |key: &str| {
                 meta.get(key)
@@ -1125,6 +1151,8 @@ impl DaemonWorker {
                 let events = self.events.clone();
                 let waker = self.waker.clone();
                 let mk = Arc::clone(&self.mk);
+                let auth_epoch = Arc::clone(&self.auth_epoch);
+                let epoch = auth_epoch.load(std::sync::atomic::Ordering::Acquire);
                 tokio::spawn(async move {
                     let user = profile(&mk).await.unwrap_or_else(|| User {
                         id: "apple-music".into(),
@@ -1133,6 +1161,9 @@ impl DaemonWorker {
                         uri: Some("melba:user:apple-music".into()),
                         ..User::default()
                     });
+                    if auth_epoch.load(std::sync::atomic::Ordering::Acquire) != epoch {
+                        return;
+                    }
                     let _ = events.send(Event::Api(Box::new(ApiResponse::Me(Ok(user)))));
                     waker.wake();
                 });
@@ -1394,52 +1425,66 @@ impl DaemonWorker {
         since_lost: Option<Duration>,
         restarts: u32,
     ) -> DaemonAction {
-        if !owns_child || !child_exited {
+        if owns_child && !child_exited {
             return DaemonAction::Idle;
         }
         if daemon_available {
-            // Another daemon answers: reap ours and leave theirs alone.
-            return DaemonAction::Reap;
+            // Another daemon answers: reap ours (if any) and leave theirs alone.
+            return if owns_child {
+                DaemonAction::Reap
+            } else {
+                DaemonAction::Idle
+            };
         }
         if restarts >= DAEMON_RESTART_LIMIT {
             return DaemonAction::GiveUp;
         }
         if since_lost.is_some_and(|elapsed| elapsed < DAEMON_RESTART_COOLDOWN) {
-            return DaemonAction::GiveUp;
+            return DaemonAction::Wait;
         }
         DaemonAction::Restart
     }
 
-    /// Reap and, when nothing else is serving MPRIS, restart the daemon we
-    /// started. Without this a dead daemon is a zombie the app never notices,
-    /// and "The playback request was rejected" is all the user ever sees.
+    /// Reap and, when nothing else is serving MPRIS, restart `melbad` — whether
+    /// this frontend originally spawned it or inherited a shared daemon from
+    /// another frontend such as `melba-tui`.
     fn supervise_daemon(&mut self) {
+        if self.conn.is_none() {
+            return;
+        }
+        let owns_child = self.daemon.is_some();
         let child_exited = self
             .daemon
             .as_mut()
             .is_some_and(|child| !matches!(child.try_wait(), Ok(None)));
-        if !child_exited {
+        if owns_child && child_exited {
+            // Always reap first: the process table entry is ours to clear.
+            if let Some(mut child) = self.daemon.take() {
+                let _ = child.wait();
+            }
+        }
+        let available = self.daemon_available();
+        if available {
+            let healthy_since = *self.daemon_healthy_since.get_or_insert_with(Instant::now);
+            if healthy_since.elapsed() >= DAEMON_HEALTHY_RESET {
+                self.daemon_restarts = 0;
+                self.daemon_lost_at = None;
+                self.daemon_give_up_emitted = false;
+            }
             return;
         }
-        // Always reap first: the process table entry is ours to clear.
-        if let Some(mut child) = self.daemon.take() {
-            let _ = child.wait();
-        }
-        // `None` means this is the first tick that noticed: recover at once.
-        // Later attempts carry the elapsed time, which the cooldown bounds.
+        self.daemon_healthy_since = None;
         let since_lost = self.daemon_lost_at.map(|at| at.elapsed());
-        if self.daemon_lost_at.is_none() {
-            self.daemon_lost_at = Some(Instant::now());
-        }
         match Self::daemon_action(
-            true,
-            true,
-            self.daemon_available(),
+            owns_child,
+            child_exited,
+            available,
             since_lost,
             self.daemon_restarts,
         ) {
-            DaemonAction::Reap | DaemonAction::Idle => {}
+            DaemonAction::Reap | DaemonAction::Idle | DaemonAction::Wait => {}
             DaemonAction::Restart => {
+                self.daemon_lost_at = Some(Instant::now());
                 self.daemon_restarts += 1;
                 if let Some(child) = self.start_daemon() {
                     log::warn!(
@@ -1451,7 +1496,8 @@ impl DaemonWorker {
                 }
             }
             DaemonAction::GiveUp => {
-                if self.daemon_restarts >= DAEMON_RESTART_LIMIT {
+                if !self.daemon_give_up_emitted {
+                    self.daemon_give_up_emitted = true;
                     self.emit(Event::Error(
                         "The playback daemon keeps exiting. Reinstall Melba and melbad together."
                             .into(),
@@ -1584,9 +1630,26 @@ impl DaemonWorker {
                     if !metadata.contains_key("melba:idx") {
                         break;
                     }
-                    let result: Result<(), _> =
-                        remote.method_call("org.mpris.MediaPlayer2", "Quit", ());
-                    sent = result.is_ok();
+                    // Prefer lease-aware MelbaQuitIfIdle so a concurrent frontend
+                    // claiming a lease mid-flight cannot lose its daemon. Fall
+                    // back to MPRIS Quit only for older daemons lacking it.
+                    let result: Result<(), dbus::Error> =
+                        remote.method_call(IFACE, "MelbaQuitIfIdle", ());
+                    match result {
+                        Ok(()) => sent = true,
+                        Err(err)
+                            if err.name() == Some("org.freedesktop.DBus.Error.UnknownMethod") =>
+                        {
+                            if melba_core::any_frontend_active_at(&lease_path) {
+                                drop(child);
+                                return;
+                            }
+                            let fallback: Result<(), _> =
+                                remote.method_call("org.mpris.MediaPlayer2", "Quit", ());
+                            sent = fallback.is_ok();
+                        }
+                        Err(_) => {}
+                    }
                 }
                 // A timeout is inconclusive. In particular OpenUri forwarding
                 // can occupy the daemon handler for two seconds.
@@ -1634,7 +1697,6 @@ impl DaemonWorker {
             })
             .flatten();
         let owned_daemon = manage_daemon.then(|| self.start_daemon()).flatten();
-        let daemon_managed = owned_daemon.is_some();
         self.daemon = owned_daemon;
         let (auth_events, mut auth_results) = tokio::sync::mpsc::unbounded_channel();
         self.auth_events = Some(auth_events);
@@ -1784,7 +1846,7 @@ impl DaemonWorker {
                     if let Some(change) = network_transition(&mut self.last_network, self.mk.reachability()) {
                         self.emit(Event::NetworkStatus(change));
                     }
-                    if daemon_managed {
+                    if manage_daemon {
                         self.supervise_daemon();
                     }
                     if self.poll_daemon() {
@@ -3365,14 +3427,19 @@ mod tests {
         use super::DaemonAction as A;
         use super::DaemonWorker;
         use super::{DAEMON_RESTART_COOLDOWN as cooldown, DAEMON_RESTART_LIMIT as limit};
-        // No owned child, or one still running: nothing to do.
+        // Alive owned child or available shared daemon: nothing to do.
         assert_eq!(
-            DaemonWorker::daemon_action(false, false, false, None, 0),
+            DaemonWorker::daemon_action(false, false, true, None, 0),
             A::Idle
         );
         assert_eq!(
             DaemonWorker::daemon_action(true, false, false, None, 0),
             A::Idle
+        );
+        // Shared daemon disappeared (started by another frontend that later exited): restart it.
+        assert_eq!(
+            DaemonWorker::daemon_action(false, false, false, None, 0),
+            A::Restart
         );
         // Exited, and the bus has no MPRIS owner: restart it.
         assert_eq!(
@@ -3384,10 +3451,10 @@ mod tests {
             DaemonWorker::daemon_action(true, true, true, None, 0),
             A::Reap
         );
-        // A crash loop must not spin: the cooldown and the limit both stop it.
+        // A crash loop waits out the cooldown and stops once the limit is reached.
         assert_eq!(
             DaemonWorker::daemon_action(true, true, false, Some(cooldown / 2), 0),
-            A::GiveUp
+            A::Wait
         );
         assert_eq!(
             DaemonWorker::daemon_action(true, true, false, Some(cooldown * 2), 0),

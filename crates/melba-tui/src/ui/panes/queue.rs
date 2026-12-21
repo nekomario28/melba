@@ -81,6 +81,19 @@ enum Areas {
     FilterArea,
 }
 
+/// Ensures every `IgnoreBackendEvent` sent before a queue mutation is paired
+/// with `UnIgnoreBackendEvent` even if a backend call returns `Err`.
+struct UnignoreGuard {
+    tx: crossbeam::channel::Sender<AppEvent>,
+    ev: BackendEvent,
+}
+
+impl Drop for UnignoreGuard {
+    fn drop(&mut self) {
+        let _ = self.tx.send(AppEvent::UnIgnoreBackendEvent(self.ev));
+    }
+}
+
 impl QueuePane {
     /// Order queue rows to reflect `melbad`'s real upcoming playback order
     /// (`melba:nextIndices`) when Shuffle is active: already-played/other rows
@@ -172,10 +185,20 @@ impl QueuePane {
     }
 
     /// Rebuild the displayed queue from `ctx.queue` + `ctx.status.next_indices`,
-    /// update viewport dimensions, and keep cursor selection valid and anchored.
+    /// update viewport dimensions, and keep cursor selection and marks anchored.
     fn sync_queue(&mut self, ctx: &Ctx, reset_filter: bool) {
         let prev_selected = self.queue.selected().map(|s| (s.id, s.file.clone()));
         let prev_idx = self.queue.selected_idx();
+        let prev_marked: Vec<(u32, String)> = if reset_filter {
+            Vec::new()
+        } else {
+            self.queue
+                .marked()
+                .iter()
+                .filter_map(|&idx| self.queue.items.get(idx))
+                .map(|s| (s.id, s.file.clone()))
+                .collect()
+        };
         if reset_filter {
             self.queue.filter_active = false;
             self.queue.unmark_all();
@@ -203,7 +226,20 @@ impl QueuePane {
             .or_else(|| self.current_display_index(ctx))
             .or(Some(0));
         self.queue.select_idx_opt(to_select, ctx.config.scrolloff);
-        self.queue.marked_mut().retain(|&idx| idx <= max_idx);
+        if !reset_filter {
+            let mut remapped = std::collections::BTreeSet::new();
+            for (id, file) in prev_marked {
+                if let Some(pos) = self
+                    .queue
+                    .items
+                    .iter()
+                    .position(|s| s.id == id && s.file == file)
+                {
+                    remapped.insert(pos);
+                }
+            }
+            *self.queue.marked_mut() = remapped;
+        }
     }
 
     fn highlight_timeout(&mut self, ctx: &Ctx) {
@@ -308,17 +344,7 @@ impl QueuePane {
                 if !fav_uris.is_empty() {
                     section.add_item("Toggle favorite  (r)", move |ctx| {
                         let favorite = fav_uris.iter().any(|u| ctx.is_favorite(u) != Some(true));
-                        ctx.set_favorites_optimistic(&fav_uris, favorite);
-                        let uris = fav_uris.clone();
-                        ctx.catalog_command(move |_, client| {
-                            client.set_favorite(&uris, favorite)?;
-                            if favorite {
-                                status_info!("Added to Favorites");
-                            } else {
-                                status_info!("Removed from Favorites");
-                            }
-                            Ok(())
-                        });
+                        ctx.toggle_favorites(fav_uris.clone(), favorite);
                         Ok(())
                     });
                 }
@@ -915,21 +941,36 @@ impl Pane for QueuePane {
                         return Ok(());
                     }
 
+                    let shuffled = ctx.status.random;
                     let ranges = self.queue.marked().ranges().collect_vec();
                     for range in ranges {
                         let moves = range.clone().collect_vec();
+                        let mut raw_swaps = Vec::with_capacity(moves.len());
                         for idx in &moves {
                             let new_idx = idx.saturating_sub(1);
+                            let raw_a = self.queue.items[*idx].id as usize;
+                            let raw_b = self.queue.items[new_idx].id as usize;
+                            raw_swaps.push((raw_a, raw_b));
                             self.queue.items.swap(*idx, new_idx);
+                            // Keep optimistic ids aligned with the raw swap for subsequent steps.
+                            let id_a = self.queue.items[*idx].id;
+                            let id_b = self.queue.items[new_idx].id;
+                            self.queue.items[*idx].id = id_b;
+                            self.queue.items[new_idx].id = id_a;
                         }
 
-                        ctx.app_event_sender
-                            .send(AppEvent::IgnoreBackendEvent(BackendEvent::Playlist))?;
+                        if !shuffled {
+                            ctx.app_event_sender
+                                .send(AppEvent::IgnoreBackendEvent(BackendEvent::Playlist))?;
+                        }
                         ctx.command(move |tx, client| {
-                            for idx in moves {
-                                client.swap_in_queue(idx, idx.saturating_sub(1))?;
+                            let _guard = (!shuffled).then(|| UnignoreGuard {
+                                tx: tx.clone(),
+                                ev: BackendEvent::Playlist,
+                            });
+                            for (a, b) in raw_swaps {
+                                client.swap_in_queue(a, b)?;
                             }
-                            tx.send(AppEvent::UnIgnoreBackendEvent(BackendEvent::Playlist))?;
                             Ok(())
                         });
                     }
@@ -961,21 +1002,35 @@ impl Pane for QueuePane {
                         return Ok(());
                     }
 
+                    let shuffled = ctx.status.random;
                     let ranges = self.queue.marked().ranges().rev().collect_vec();
                     for range in ranges {
                         let moves = range.clone().rev().collect_vec();
+                        let mut raw_swaps = Vec::with_capacity(moves.len());
                         for idx in &moves {
                             let new_idx = idx.saturating_add(1);
+                            let raw_a = self.queue.items[*idx].id as usize;
+                            let raw_b = self.queue.items[new_idx].id as usize;
+                            raw_swaps.push((raw_a, raw_b));
                             self.queue.items.swap(*idx, new_idx);
+                            let id_a = self.queue.items[*idx].id;
+                            let id_b = self.queue.items[new_idx].id;
+                            self.queue.items[*idx].id = id_b;
+                            self.queue.items[new_idx].id = id_a;
                         }
 
-                        ctx.app_event_sender
-                            .send(AppEvent::IgnoreBackendEvent(BackendEvent::Playlist))?;
+                        if !shuffled {
+                            ctx.app_event_sender
+                                .send(AppEvent::IgnoreBackendEvent(BackendEvent::Playlist))?;
+                        }
                         ctx.command(move |tx, client| {
-                            for idx in moves {
-                                client.swap_in_queue(idx, idx.saturating_add(1))?;
+                            let _guard = (!shuffled).then(|| UnignoreGuard {
+                                tx: tx.clone(),
+                                ev: BackendEvent::Playlist,
+                            });
+                            for (a, b) in raw_swaps {
+                                client.swap_in_queue(a, b)?;
                             }
-                            tx.send(AppEvent::UnIgnoreBackendEvent(BackendEvent::Playlist))?;
                             Ok(())
                         });
                     }
@@ -1018,10 +1073,11 @@ impl Pane for QueuePane {
                             .send(AppEvent::IgnoreBackendEvent(BackendEvent::Playlist))?;
                     }
                     ctx.command(move |tx, client| {
+                        let _guard = (!shuffled).then(|| UnignoreGuard {
+                            tx: tx.clone(),
+                            ev: BackendEvent::Playlist,
+                        });
                         client.swap_in_queue(raw_a, raw_b)?;
-                        if !shuffled {
-                            tx.send(AppEvent::UnIgnoreBackendEvent(BackendEvent::Playlist))?;
-                        }
                         Ok(())
                     });
                     self.queue.select_idx(new_idx, ctx.config.scrolloff);
@@ -1049,10 +1105,11 @@ impl Pane for QueuePane {
                             .send(AppEvent::IgnoreBackendEvent(BackendEvent::Playlist))?;
                     }
                     ctx.command(move |tx, client| {
+                        let _guard = (!shuffled).then(|| UnignoreGuard {
+                            tx: tx.clone(),
+                            ev: BackendEvent::Playlist,
+                        });
                         client.swap_in_queue(raw_a, raw_b)?;
-                        if !shuffled {
-                            tx.send(AppEvent::UnIgnoreBackendEvent(BackendEvent::Playlist))?;
-                        }
                         Ok(())
                     });
                     self.queue.select_idx(new_idx, ctx.config.scrolloff);
@@ -1269,20 +1326,8 @@ impl Pane for QueuePane {
                     if uris.is_empty() {
                         crate::status_warn!("No songs to favorite");
                     } else {
-                        // Optimistic heart (Melba GUI rule): decide from the
-                        // cached `ctx.favorites` state, record the user's
-                        // intent immediately, then let the backend catch up.
                         let favorite = uris.iter().any(|u| ctx.is_favorite(u) != Some(true));
-                        ctx.set_favorites_optimistic(&uris, favorite);
-                        ctx.catalog_command(move |_, client| {
-                            client.set_favorite(&uris, favorite)?;
-                            if favorite {
-                                crate::status_info!("Added to Favorites");
-                            } else {
-                                crate::status_info!("Removed from Favorites");
-                            }
-                            Ok(())
-                        });
+                        ctx.toggle_favorites(uris, favorite);
                     }
                 }
                 CommonAction::Save {

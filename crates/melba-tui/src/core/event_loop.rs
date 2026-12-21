@@ -136,8 +136,9 @@ fn main_task<B: RatatuiBackend + std::io::Write>(
                     }
                 }
                 AppEvent::UnIgnoreBackendEvent(ev) => {
-                    events_to_ignore[ev] -= 1;
-                    if events_to_ignore[ev] == 0 {
+                    let prev = events_to_ignore[ev];
+                    events_to_ignore[ev] = prev.saturating_sub(1);
+                    if prev > 0 && events_to_ignore[ev] == 0 {
                         reconcile_pending[ev] = true;
                         let timeout = Duration::from_millis(100);
                         ctx.scheduler.schedule_replace(
@@ -612,6 +613,15 @@ fn main_task<B: RatatuiBackend + std::io::Write>(
                     }
                 },
                 AppEvent::Reconnected => {
+                    // Clear any stale ignore counters / pending reconciles so
+                    // reconnect never remains muted after an earlier error.
+                    for (ev, count) in &mut events_to_ignore {
+                        *count = 0;
+                        if reconcile_pending[ev] {
+                            ctx.scheduler.cancel(reconcile_id[ev]);
+                            reconcile_pending[ev] = false;
+                        }
+                    }
                     for ev in [
                         BackendEvent::Player,
                         BackendEvent::Playlist,

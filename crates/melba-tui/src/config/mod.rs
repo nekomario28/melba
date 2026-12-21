@@ -351,13 +351,33 @@ impl ConfigFile {
             return Ok(config);
         }
 
-        let is_tmux = tmux::is_inside_tmux();
-        if is_tmux && !tmux::is_passthrough_enabled()? {
-            tmux::enable_passthrough()?;
-        }
-
         let requested_method = self.image_method.unwrap_or(album_art_method);
-        config.album_art.method = TERMINAL.resolve_image_backend(requested_method);
+        let is_tmux = tmux::is_inside_tmux();
+        let tmux_passthrough = if is_tmux {
+            match tmux::is_passthrough_enabled() {
+                Ok(enabled) => enabled,
+                Err(err) => {
+                    log::warn!(err:?; "Could not query tmux allow-passthrough; falling back to block art");
+                    false
+                }
+            }
+        } else {
+            true
+        };
+        if is_tmux && !tmux_passthrough {
+            // Never silently mutate the user's tmux pane options; warn and
+            // avoid graphics escape passthrough unless the user opts in.
+            log::warn!(
+                "tmux allow-passthrough is disabled; run `tmux set -g allow-passthrough on` for inline album art"
+            );
+            config.album_art.method = match requested_method {
+                ImageMethodFile::None => album_art::ImageMethod::None,
+                ImageMethodFile::Auto => album_art::ImageMethod::Block,
+                other => TERMINAL.resolve_image_backend(other),
+            };
+        } else {
+            config.album_art.method = TERMINAL.resolve_image_backend(requested_method);
+        }
 
         Ok(config)
     }

@@ -24,6 +24,12 @@ int melba_cdm_request(MelbaCdm*, const uint8_t* init_data, uint32_t len);
 // *type receives the MessageType (0=request, 1=renewal, 2=release, 3=individualization).
 int melba_cdm_next_message(MelbaCdm*, uint8_t* buf, uint32_t cap,
                          int* type, int timeout_ms);
+// Copy the first queued session message matching `want_type` without
+// discarding queued messages of other types. timeout_ms == 0 is a
+// non-blocking poll. Returns bytes written (>cap means retry with bigger
+// buf), or 0 when no matching message arrived within timeout_ms.
+int melba_cdm_next_message_of_type(MelbaCdm*, int want_type, uint8_t* buf,
+                                   uint32_t cap, int timeout_ms);
 // Feed a license response. 0 resolved, <0 rejected.
 int melba_cdm_update(MelbaCdm*, const uint8_t* lic, uint32_t len);
 // 1 if a usable key exists for key_id (16 bytes), else 0.
