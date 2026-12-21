@@ -64,10 +64,10 @@ melba
 
 ```sh
 melbad probe --json
-melbad play fixtures/96k-24bit.flac --device hw:0,0 --require-bitperfect --verify
+melbad play <any-96khz-24bit-file.flac> --device hw:0,0 --require-bitperfect --verify
 ```
 
-`hw:0,0` は実環境に合わせて置き換えてください。判定表・注意事項・receipt 形式は [音声仕様](docs/audio.md) に記載しています。OS ミキサー（PipeWire）を使う場合の無改変パススルー条件（単独ストリーム・リサンプリングなし・音量 100%）や、サンプルレート切り替え時に HDMI AV アンプで曲頭が切れる現象の回避設定（WirePlumber `api.alsa.start-delay`）は [Shared output (PipeWire) and HDMI receivers](docs/audio.md#shared-output-pipewire-and-hdmi-receivers) を参照してください。
+`hw:0,0` は実環境に合わせて置き換えてください（ソースリポジトリには検証用 `fixtures/96k-24bit.flac` を同梱しています）。判定表・注意事項・receipt 形式は [音声仕様](docs/audio.md) に記載しています。OS ミキサー（PipeWire）を使う場合の無改変パススルー条件（単独ストリーム・リサンプリングなし・音量 100%）や、サンプルレート切り替え時に HDMI AV アンプで曲頭が切れる現象の回避設定（WirePlumber `api.alsa.start-delay`）は [Shared output (PipeWire) and HDMI receivers](docs/audio.md#shared-output-pipewire-and-hdmi-receivers) を参照してください。
 
 ## 状態
 

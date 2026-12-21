@@ -73,8 +73,10 @@ melbad wrapper status
 
 `melbad wrapper setup` checks `bash`, `curl`, `unzip`, `file`, and `cc`
 (provisioning missing tools on `apt-get`/`dnf`/`pacman` unless
-`MELBA_INSTALL_AUTO_DEPS=0`), then runs the external staging script. To inspect
-or customize the bootstrap yourself:
+`MELBA_INSTALL_AUTO_DEPS=0`), then runs the embedded copy of
+[packaging/install-wrapper.sh](../packaging/install-wrapper.sh) compiled into
+`melbad` (audit that file for the exact script `melbad` executes). To inspect
+or run the standalone upstream bootstrap yourself instead:
 
 ```sh
 git clone https://github.com/nekomario28/melba-wrapper-bootstrap.git
@@ -82,7 +84,7 @@ cd melba-wrapper-bootstrap
 ./install.sh --wrapper-only
 ```
 
-Reference entry script (`v1.2.3`):
+Standalone upstream reference (`v1.2.3`):
 https://raw.githubusercontent.com/nekomario28/melba-wrapper-bootstrap/v1.2.3/install.sh
 (clone the repository for the full pinned workflow; inspect external runtime
 terms in [Wrapper control](wrapper.md) before opting in).

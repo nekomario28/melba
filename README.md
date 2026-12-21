@@ -63,10 +63,10 @@ Follow [First play on Linux](docs/first-run.md): sign in via **Sign in with Appl
 
 ```sh
 melbad probe --json
-melbad play fixtures/96k-24bit.flac --device hw:0,0 --require-bitperfect --verify
+melbad play <any-96khz-24bit-file.flac> --device hw:0,0 --require-bitperfect --verify
 ```
 
-Replace `hw:0,0` with your device. Verdict rules, caveats, and receipt format are in [Audio and playback](docs/audio.md). If you use the OS mixer instead, [Shared output (PipeWire) and HDMI receivers](docs/audio.md#shared-output-pipewire-and-hdmi-receivers) covers pass-through conditions (single stream, rate switching without resampling, 100% volume) and the WirePlumber start-delay fix for HDMI receivers that clip the start of a track on sample-rate changes.
+Replace `hw:0,0` with your device (source checkouts include `fixtures/96k-24bit.flac`). Verdict rules, caveats, and receipt format are in [Audio and playback](docs/audio.md). If you use the OS mixer instead, [Shared output (PipeWire) and HDMI receivers](docs/audio.md#shared-output-pipewire-and-hdmi-receivers) covers pass-through conditions (single stream, rate switching without resampling, 100% volume) and the WirePlumber start-delay fix for HDMI receivers that clip the start of a track on sample-rate changes.
 
 ## Status
 

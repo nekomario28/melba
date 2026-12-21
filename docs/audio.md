@@ -62,9 +62,10 @@ for a compatible device/queue change instead of falling back).
 
 ```sh
 melbad probe --json
-melbad play fixtures/96k-24bit.flac --device hw:0,0 --require-bitperfect --verify
+melbad play <any-96khz-24bit-file.flac> --device hw:0,0 --require-bitperfect --verify
 ```
 
+(Source checkouts include `fixtures/96k-24bit.flac` for this check.)
 `--verify` prints a JSON receipt (example in
 [slice01-format.json](../evidence/slice01-format.json)) and exits `0` only on
 `BITPERFECT`. ALSA buffers are sized by duration so decode + write stay on one
