@@ -10,6 +10,7 @@ use std::{
     collections::HashSet,
     path::PathBuf,
     process::{Child, Command, Stdio},
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -20,6 +21,7 @@ use dbus::{
     blocking::{Connection, Proxy},
     channel::Channel,
 };
+use parking_lot::Mutex;
 
 use crate::{
     backend::{Backend, Catalog, CatalogLane, state_from_str},
@@ -43,6 +45,12 @@ const INTROSPECT_IFACE: &str = "org.freedesktop.DBus.Introspectable";
 const CALL_TIMEOUT: Duration = Duration::from_millis(500);
 /// Startup/shutdown readiness deadline for coordinated `melbad` lifecycle.
 const DAEMON_LIFECYCLE_TIMEOUT: Duration = Duration::from_secs(4);
+/// Minimum cooldown between crash-recovery restarts of `melbad`.
+const DAEMON_RESTART_COOLDOWN: Duration = Duration::from_secs(3);
+/// Maximum crash-recovery restarts before giving up (reset after sustained health).
+const DAEMON_RESTART_LIMIT: u32 = 3;
+/// Sustained healthy uptime after which the restart budget resets.
+const DAEMON_HEALTHY_RESET: Duration = Duration::from_secs(60);
 /// At most one `GetAll` per interval except right after a command.
 const POLL_INTERVAL: Duration = Duration::from_millis(200);
 /// A dead bus connection is retried no faster than this.
@@ -83,6 +91,7 @@ struct Snapshot {
     channels: u32,
     sink: String,
     verdict: String,
+    daemon_version: String,
 }
 
 /// Clean daemon queue titles of the form `"Artist – Title"` (U+2013) or
@@ -203,27 +212,41 @@ pub struct Melbad {
     /// Shared synchronous Apple Music client — catalog reads/writes work
     /// whether or not melbad is running.
     catalog: Catalog,
+    /// Optional daemon supervisor shared with [`DaemonLifecycle`] so interactive
+    /// sessions reap and restart a crashed `melbad`.
+    supervisor: Option<DaemonSupervisor>,
+    /// Last mismatched `melba:daemonVersion` warned about in this session.
+    warned_daemon_version: Option<String>,
 }
 
 impl Melbad {
     /// Backend bound to the session bus (the melba app's melbad instance).
     pub fn session() -> Self {
-        Self::new(None, MusicKit::from_env())
+        Self::new(None, MusicKit::from_env(), None)
+    }
+
+    /// Session-bus backend wired to [`DaemonLifecycle`]'s crash supervisor.
+    pub fn session_supervised(supervisor: DaemonSupervisor) -> Self {
+        Self::new(None, MusicKit::from_env(), Some(supervisor))
     }
 
     /// Backend bound to a private bus address (`unix:abstract=...`), for tests
     /// that must never touch the user's session bus.
     pub fn with_address(address: &str) -> Self {
-        Self::new(Some(address.to_owned()), MusicKit::from_env())
+        Self::new(Some(address.to_owned()), MusicKit::from_env(), None)
     }
 
     /// Test constructor: injectable session paths/endpoints, loopback-only.
     #[cfg(test)]
     pub(crate) fn with_musickit(address: Option<String>, musickit: MusicKit) -> Self {
-        Self::new(address, musickit)
+        Self::new(address, musickit, None)
     }
 
-    fn new(address: Option<String>, musickit: MusicKit) -> Self {
+    fn new(
+        address: Option<String>,
+        musickit: MusicKit,
+        supervisor: Option<DaemonSupervisor>,
+    ) -> Self {
         Self {
             address,
             conn: None,
@@ -241,6 +264,8 @@ impl Melbad {
             supported: HashSet::new(),
             introspected: false,
             catalog: Catalog::new(std::sync::Arc::new(musickit)),
+            supervisor,
+            warned_daemon_version: None,
         }
     }
 
@@ -320,7 +345,16 @@ impl Melbad {
         self.fresh = false;
         self.poll_at = Instant::now();
         if !self.service_up() {
-            return;
+            if let Some(supervisor) = self.supervisor.as_ref()
+                && supervisor.supervise(self.conn.as_ref())
+            {
+                self.service_up();
+            }
+            if self.up != Some(true) {
+                return;
+            }
+        } else if let Some(supervisor) = self.supervisor.as_ref() {
+            supervisor.note_healthy();
         }
         if !self.introspected {
             self.introspect();
@@ -372,6 +406,17 @@ impl Melbad {
     }
 
     fn apply_snapshot(&mut self, next: Snapshot) {
+        if !next.daemon_version.is_empty()
+            && next.daemon_version != env!("CARGO_PKG_VERSION")
+            && self.warned_daemon_version.as_deref() != Some(next.daemon_version.as_str())
+        {
+            self.warned_daemon_version = Some(next.daemon_version.clone());
+            crate::status_warn!(
+                "Running melbad ({}) does not match melba-tui ({}); close all Melba frontends to restart melbad",
+                next.daemon_version,
+                env!("CARGO_PKG_VERSION")
+            );
+        }
         if let Some(prev) = self.snapshot.take() {
             self.diff(&prev, &next);
         } else {
@@ -631,6 +676,7 @@ impl Snapshot {
             channels: unum("melba:channels"),
             sink: ms("melba:sink"),
             verdict: ms("melba:verdict"),
+            daemon_version: ms("melba:daemonVersion"),
             ..Snapshot::default()
         }
     }
@@ -1188,6 +1234,12 @@ impl Backend for Melbad {
     }
 
     fn play_next(&mut self, file: &str) -> Result<()> {
+        if self.supported.contains("MelbaPlayNext") {
+            let len = self.require_snapshot()?.queue.len();
+            self.call::<(), _>("MelbaPlayNext", (vec![track_uri(file)],))?;
+            self.settle_soft(len + 1);
+            return Ok(());
+        }
         let target = {
             let snap = self.require_snapshot()?;
             if snap.queue.is_empty() {
@@ -1197,6 +1249,24 @@ impl Backend for Melbad {
             }
         };
         self.enqueue_at(file, target)
+    }
+
+    fn play_next_batch(&mut self, files: &[String]) -> Result<()> {
+        if files.is_empty() {
+            return Ok(());
+        }
+        if self.supported.contains("MelbaPlayNext") {
+            let len = self.require_snapshot()?.queue.len();
+            let uris: Vec<String> = files.iter().map(|f| track_uri(f)).collect();
+            let added = uris.len();
+            self.call::<(), _>("MelbaPlayNext", (uris,))?;
+            self.settle_soft(len + added);
+            return Ok(());
+        }
+        for uri in files.iter().rev() {
+            self.add_to_queue(uri, Some(QueuePosition::RelativeAdd(0)))?;
+        }
+        Ok(())
     }
 
     fn append_to_queue(&mut self, files: &[String]) -> Result<()> {
@@ -1315,9 +1385,27 @@ fn stop_daemon_on(address: Option<&str>, lease_path: &std::path::Path, mut owned
                     if !metadata.contains_key("melba:idx") {
                         break;
                     }
-                    sent = proxy
-                        .method_call::<(), _, _, _>(ROOT_IFACE, "Quit", ())
-                        .is_ok();
+                    // Prefer lease-aware MelbaQuitIfIdle so a concurrent frontend
+                    // acquiring a lease mid-flight cannot lose its daemon; fall
+                    // back to MPRIS Quit only for older daemons lacking it.
+                    match proxy.method_call::<(), _, _, _>(PLAYER_IFACE, "MelbaQuitIfIdle", ()) {
+                        Ok(()) => sent = true,
+                        Err(err)
+                            if err.name() == Some("org.freedesktop.DBus.Error.UnknownMethod") =>
+                        {
+                            if melba_core::any_frontend_active_at(lease_path) {
+                                log::info!(
+                                    "Another Melba frontend started during shutdown; keeping melbad"
+                                );
+                                drop(owned);
+                                return;
+                            }
+                            sent = proxy
+                                .method_call::<(), _, _, _>(ROOT_IFACE, "Quit", ())
+                                .is_ok();
+                        }
+                        Err(_) => {}
+                    }
                 }
             }
             std::thread::sleep(Duration::from_millis(25));
@@ -1345,6 +1433,111 @@ fn stop_daemon_on(address: Option<&str>, lease_path: &std::path::Path, mut owned
     }
 }
 
+#[derive(Default)]
+struct SupervisorState {
+    child: Option<Child>,
+    lost_at: Option<Instant>,
+    healthy_since: Option<Instant>,
+    restarts: u32,
+    gave_up_warned: bool,
+}
+
+/// Crash-recovery handle shared between [`DaemonLifecycle`] and [`Melbad`].
+#[derive(Clone)]
+pub struct DaemonSupervisor {
+    state: Arc<Mutex<SupervisorState>>,
+}
+
+impl DaemonSupervisor {
+    fn new(child: Option<Child>) -> Self {
+        Self {
+            state: Arc::new(Mutex::new(SupervisorState {
+                child,
+                ..SupervisorState::default()
+            })),
+        }
+    }
+
+    fn note_healthy(&self) {
+        let mut st = self.state.lock();
+        if let Some(child) = st.child.as_mut()
+            && !matches!(child.try_wait(), Ok(None))
+            && let Some(mut dead) = st.child.take()
+        {
+            let _ = dead.wait();
+        }
+        let since = *st.healthy_since.get_or_insert_with(Instant::now);
+        if since.elapsed() >= DAEMON_HEALTHY_RESET {
+            st.restarts = 0;
+            st.lost_at = None;
+            st.gave_up_warned = false;
+        }
+    }
+
+    /// Reap an exited child and restart `melbad` if nothing else answers MPRIS
+    /// (including when another frontend originally started `melbad` and exited).
+    /// Returns `true` if a replacement `melbad` became available.
+    fn supervise(&self, conn: Option<&Connection>) -> bool {
+        let Some(conn) = conn else {
+            return false;
+        };
+        let mut st = self.state.lock();
+        if let Some(child) = st.child.as_mut() {
+            if matches!(child.try_wait(), Ok(None)) {
+                return false;
+            }
+            if let Some(mut dead) = st.child.take() {
+                let _ = dead.wait();
+            }
+        }
+        if daemon_available_on(conn) {
+            return true;
+        }
+        st.healthy_since = None;
+        if st.restarts >= DAEMON_RESTART_LIMIT {
+            if !st.gave_up_warned {
+                st.gave_up_warned = true;
+                crate::status_error!("melbad keeps exiting; reinstall melba and melbad together");
+            }
+            return false;
+        }
+        if st
+            .lost_at
+            .is_some_and(|at| at.elapsed() < DAEMON_RESTART_COOLDOWN)
+        {
+            return false;
+        }
+        st.lost_at = Some(Instant::now());
+        st.restarts += 1;
+        let attempt = st.restarts;
+        let mut cmd = default_daemon_command();
+        let Ok(mut child) = cmd.spawn() else {
+            log::warn!("Could not restart melbad ({attempt} of {DAEMON_RESTART_LIMIT})");
+            return false;
+        };
+        let deadline = Instant::now() + DAEMON_LIFECYCLE_TIMEOUT;
+        while Instant::now() < deadline {
+            if daemon_available_on(conn) {
+                log::warn!("melbad exited; restarted it ({attempt} of {DAEMON_RESTART_LIMIT})");
+                st.child = Some(child);
+                return true;
+            }
+            if !matches!(child.try_wait(), Ok(None)) {
+                let _ = child.wait();
+                return daemon_available_on(conn);
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+        daemon_available_on(conn)
+    }
+
+    fn take_child(&self) -> Option<Child> {
+        self.state.lock().child.take()
+    }
+}
+
 /// Coordinates `melbad` startup and shutdown for an interactive `melba-tui`
 /// session via the shared kernel-backed [`melba_core::FrontendLease`].
 ///
@@ -1353,6 +1546,8 @@ fn stop_daemon_on(address: Option<&str>, lease_path: &std::path::Path, mut owned
 ///   `melba` GUI or another `melba-tui` instance).
 /// - Spawns `melbad serve --paused --exit-with-frontends` in its own process
 ///   group when absent, keeping its stdio detached from the terminal.
+/// - Shares a [`DaemonSupervisor`] with [`Melbad`] so a crashed `melbad` is
+///   reaped and restarted while this TUI remains active.
 /// - On drop, releases its lease and stops `melbad` only when neither `melba`
 ///   GUI nor another `melba-tui` still holds an active lease.
 #[must_use = "dropping DaemonLifecycle immediately releases the frontend lease and may stop melbad"]
@@ -1360,7 +1555,7 @@ pub struct DaemonLifecycle {
     address: Option<String>,
     lease_path: PathBuf,
     lease: Option<melba_core::FrontendLease>,
-    child: Option<Child>,
+    supervisor: DaemonSupervisor,
 }
 
 impl DaemonLifecycle {
@@ -1372,6 +1567,13 @@ impl DaemonLifecycle {
             melba_core::frontend_lease_path(),
             default_daemon_command(),
         )
+    }
+
+    /// Returns a cloneable supervisor handle to pass into
+    /// [`Melbad::session_supervised`].
+    #[must_use]
+    pub fn supervisor(&self) -> DaemonSupervisor {
+        self.supervisor.clone()
     }
 
     pub(crate) fn ensure_with(
@@ -1388,7 +1590,7 @@ impl DaemonLifecycle {
                 address,
                 lease_path,
                 lease,
-                child: None,
+                supervisor: DaemonSupervisor::new(None),
             };
         };
 
@@ -1398,7 +1600,7 @@ impl DaemonLifecycle {
                 address,
                 lease_path,
                 lease,
-                child: None,
+                supervisor: DaemonSupervisor::new(None),
             };
         }
 
@@ -1411,7 +1613,7 @@ impl DaemonLifecycle {
                         address,
                         lease_path,
                         lease,
-                        child: None,
+                        supervisor: DaemonSupervisor::new(None),
                     };
                 }
                 std::thread::sleep(Duration::from_millis(25));
@@ -1421,7 +1623,7 @@ impl DaemonLifecycle {
                 address,
                 lease_path,
                 lease,
-                child: None,
+                supervisor: DaemonSupervisor::new(None),
             };
         }
 
@@ -1433,7 +1635,7 @@ impl DaemonLifecycle {
                     address,
                     lease_path,
                     lease,
-                    child: None,
+                    supervisor: DaemonSupervisor::new(None),
                 };
             }
         };
@@ -1446,7 +1648,7 @@ impl DaemonLifecycle {
                     address,
                     lease_path,
                     lease,
-                    child: Some(child),
+                    supervisor: DaemonSupervisor::new(Some(child)),
                 };
             }
             if !matches!(child.try_wait(), Ok(None)) {
@@ -1457,7 +1659,7 @@ impl DaemonLifecycle {
                         address,
                         lease_path,
                         lease,
-                        child: None,
+                        supervisor: DaemonSupervisor::new(None),
                     };
                 }
                 log::warn!("melbad exited before becoming ready");
@@ -1465,7 +1667,7 @@ impl DaemonLifecycle {
                     address,
                     lease_path,
                     lease,
-                    child: None,
+                    supervisor: DaemonSupervisor::new(None),
                 };
             }
             std::thread::sleep(Duration::from_millis(25));
@@ -1480,14 +1682,14 @@ impl DaemonLifecycle {
             address,
             lease_path,
             lease,
-            child: None,
+            supervisor: DaemonSupervisor::new(None),
         }
     }
 
     #[cfg(test)]
     #[must_use]
     pub(crate) fn spawned_daemon(&self) -> bool {
-        self.child.is_some()
+        self.supervisor.state.lock().child.is_some()
     }
 
     #[cfg(test)]
@@ -1502,9 +1704,13 @@ impl Drop for DaemonLifecycle {
         drop(self.lease.take());
         if melba_core::any_frontend_active_at(&self.lease_path) {
             log::info!("Another Melba frontend is active; keeping melbad running");
-            drop(self.child.take());
+            drop(self.supervisor.take_child());
             return;
         }
-        stop_daemon_on(self.address.as_deref(), &self.lease_path, self.child.take());
+        stop_daemon_on(
+            self.address.as_deref(),
+            &self.lease_path,
+            self.supervisor.take_child(),
+        );
     }
 }

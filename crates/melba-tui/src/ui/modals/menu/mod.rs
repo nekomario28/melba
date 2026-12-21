@@ -271,6 +271,12 @@ pub fn add_to_named_playlist(
     add_to_playlist_checked(None, name, uris, strategy, ctx);
 }
 
+/// Serializes multi-step playlist lookup-or-create + duplicate-check + add
+/// read-modify-write sequences across the parallel catalog worker pool so
+/// concurrent commands cannot create duplicate playlists or race duplicate
+/// checks.
+static PLAYLIST_WRITE_LOCK: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+
 /// Core add-to-playlist flow for every `Save` path (picker, named playlist,
 /// current song). `playlist_id` is `None` when the target was given by name
 /// only; it is resolved (and created when missing) on the backend thread.
@@ -316,6 +322,7 @@ fn add_to_playlist_checked(
     }
 
     ctx.catalog_command(move |_, client| {
+        let _guard = PLAYLIST_WRITE_LOCK.lock();
         let playlist_id = match playlist_id {
             Some(id) => id,
             None => match client
@@ -370,6 +377,7 @@ pub fn resolve_duplicate_check(check: crate::backend::DuplicateCheck, ctx: &Ctx)
     if duplicates.is_empty() {
         let name = playlist_name.clone();
         ctx.catalog_command(move |_, client| {
+            let _guard = PLAYLIST_WRITE_LOCK.lock();
             let playlist_id = match playlist_id {
                 Some(id) => id,
                 None => match client

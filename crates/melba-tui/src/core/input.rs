@@ -1,6 +1,9 @@
 // Derived from rmpc rmpc/src/core/input.rs @ 3f5bb1e5d47ad16caff0f43960a9319e0d209a58.
 // rmpc is BSD-3-Clause: (c) 2024 mierak and contributors; see licenses/LICENSE-rmpc.txt and PROVENANCE.md.
-use std::time::Duration;
+use std::{
+    sync::atomic::{AtomicBool, Ordering},
+    time::Duration,
+};
 
 use crossbeam::channel::Sender;
 use crossterm::event::Event;
@@ -9,6 +12,38 @@ use crate::{
     shared::{events::AppEvent, mouse_event::MouseEventTracker},
     ui::UiEvent,
 };
+
+static TERMINATION_REQUESTED: AtomicBool = AtomicBool::new(false);
+
+/// Install async-signal-safe handlers for `SIGINT`, `SIGTERM`, and `SIGHUP` so
+/// external kills cleanly restore raw mode/alternate screen and release the
+/// shared `melbad` frontend lease instead of leaving the terminal broken.
+pub fn install_signal_handlers() {
+    #[cfg(unix)]
+    {
+        use std::ffi::c_int;
+
+        const SIGHUP: c_int = 1;
+        const SIGINT: c_int = 2;
+        const SIGTERM: c_int = 15;
+
+        extern "C" fn on_signal(_sig: c_int) {
+            TERMINATION_REQUESTED.store(true, Ordering::Release);
+        }
+
+        unsafe extern "C" {
+            fn signal(sig: c_int, handler: extern "C" fn(c_int)) -> usize;
+        }
+
+        // SAFETY: `on_signal` only performs an atomic store (`AtomicBool::store`),
+        // which is async-signal-safe on POSIX targets.
+        unsafe {
+            signal(SIGINT, on_signal);
+            signal(SIGTERM, on_signal);
+            signal(SIGHUP, on_signal);
+        }
+    }
+}
 
 pub fn init(event_tx: Sender<AppEvent>) -> std::io::Result<std::thread::JoinHandle<()>> {
     std::thread::Builder::new()
@@ -24,6 +59,11 @@ fn input_poll_task(event_tx: &Sender<AppEvent>) {
 
     let mut mouse_event_tracker = MouseEventTracker::default();
     loop {
+        if TERMINATION_REQUESTED.load(Ordering::Acquire) {
+            log::info!("Termination signal received; exiting cleanly");
+            let _ = event_tx.send(AppEvent::UiEvent(UiEvent::Exit));
+            break;
+        }
         match crossterm::event::poll(Duration::from_millis(250)) {
             Ok(true) => match crossterm::event::read() {
                 Ok(Event::Mouse(mouse)) => {

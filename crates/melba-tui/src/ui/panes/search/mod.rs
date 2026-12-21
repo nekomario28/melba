@@ -226,6 +226,10 @@ pub struct SearchPane {
     /// Scope of the last executed search; decides whether an artist drill
     /// shows the catalog artist page (Catalog) or library albums (Library).
     last_scope: SearchScope,
+    /// Monotonic generation for `SEARCH` and `DRILL` queries so out-of-order
+    /// replies from the parallel catalog worker pool never overwrite newer
+    /// search results or popped drill levels.
+    results_generation: u64,
 }
 
 impl SearchPane {
@@ -257,7 +261,13 @@ impl SearchPane {
             inputs,
             column_areas: EnumMap::default(),
             last_scope: SearchScope::Catalog,
+            results_generation: 0,
         }
+    }
+
+    fn next_results_generation(&mut self) -> u64 {
+        self.results_generation = self.results_generation.wrapping_add(1);
+        self.results_generation
     }
 
     fn select_first_actionable(&mut self, scrolloff: usize) {
@@ -416,6 +426,7 @@ impl SearchPane {
         let query = self.inputs.query(ctx);
         let scope = self.inputs.scope();
         let kind = self.inputs.kind();
+        let generation = self.next_results_generation();
 
         if query.is_empty() {
             // Empty query: clear results without hitting the backend.
@@ -434,9 +445,12 @@ impl SearchPane {
             .target(PaneType::Search)
             .lane(crate::backend::Lane::Catalog)
             .query(move |client| {
-                Ok(QueryResult::SearchList(Box::new(
-                    client.search(&query, scope, kind)?,
-                )))
+                Ok(QueryResult::Generated {
+                    generation,
+                    inner: Box::new(QueryResult::SearchList(Box::new(
+                        client.search(&query, scope, kind)?,
+                    ))),
+                })
             });
     }
 
@@ -447,6 +461,7 @@ impl SearchPane {
         if matches!(item, SearchItem::Song(_) | SearchItem::Section(_)) {
             return;
         }
+        let generation = self.next_results_generation();
         if !self.songs_dir.items.is_empty() {
             self.drill_stack.push(self.songs_dir.items.clone());
             self.drill_crumbs.push(item.display_name());
@@ -464,11 +479,14 @@ impl SearchPane {
                 .target(PaneType::Search)
                 .lane(crate::backend::Lane::Catalog)
                 .query(move |client| {
-                    Ok(QueryResult::ArtistPage {
-                        top_songs: client.artist_top_songs(&id)?,
-                        albums: client.artist_albums(&id)?,
-                        similar_artists: client.similar_artists(&id).unwrap_or_default(),
-                        path: None,
+                    Ok(QueryResult::Generated {
+                        generation,
+                        inner: Box::new(QueryResult::ArtistPage {
+                            top_songs: client.artist_top_songs(&id)?,
+                            albums: client.artist_albums(&id)?,
+                            similar_artists: client.similar_artists(&id).unwrap_or_default(),
+                            path: None,
+                        }),
                     })
                 });
             return;
@@ -512,7 +530,10 @@ impl SearchPane {
                     SearchKind::Playlists => client.playlist_songs(&id)?,
                     SearchKind::All | SearchKind::Songs => Vec::new(),
                 };
-                Ok(QueryResult::SongsList { data, path: None })
+                Ok(QueryResult::Generated {
+                    generation,
+                    inner: Box::new(QueryResult::SongsList { data, path: None }),
+                })
             });
     }
 
@@ -735,6 +756,7 @@ impl SearchPane {
                 CommonAction::Delete => {}
                 CommonAction::Close => {
                     if let Some(prev) = self.drill_stack.pop() {
+                        self.next_results_generation();
                         self.drill_crumbs.pop();
                         self.songs_dir = Dir::new(prev);
                         self.select_first_actionable(ctx.config.scrolloff);
@@ -812,20 +834,8 @@ impl SearchPane {
                     if uris.is_empty() {
                         status_warn!("No songs to favorite");
                     } else {
-                        // Optimistic heart: decide from the cached
-                        // favorites (unknown counts as not favorite),
-                        // record intent now, backend catches up.
                         let favorite = uris.iter().any(|u| ctx.is_favorite(u) != Some(true));
-                        ctx.set_favorites_optimistic(&uris, favorite);
-                        ctx.catalog_command(move |_, client| {
-                            client.set_favorite(&uris, favorite)?;
-                            if favorite {
-                                status_info!("Added to Favorites");
-                            } else {
-                                status_info!("Removed from Favorites");
-                            }
-                            Ok(())
-                        });
+                        ctx.toggle_favorites(uris, favorite);
                     }
                 }
                 CommonAction::Save {
@@ -884,31 +894,35 @@ impl SearchPane {
                     if !selected_enqueue.is_empty() {
                         let play_enqueue = selected_enqueue.clone();
                         section.add_item("Play  (P)", move |ctx| {
-                            ctx.command(move |_, client| {
-                                client.enqueue_multiple(play_enqueue, Some(0), None, true)?;
-                                Ok(())
-                            });
+                            crate::backend::enqueue_on_catalog_then_player(
+                                ctx,
+                                play_enqueue.clone(),
+                                Some(0),
+                                None,
+                                true,
+                            );
                             Ok(())
                         });
                         let next_enqueue = selected_enqueue.clone();
                         section.add_item("Play next", move |ctx| {
-                            ctx.command(move |_, client| {
-                                client.enqueue_multiple(
-                                    next_enqueue,
-                                    None,
-                                    Some(crate::model::QueuePosition::RelativeAdd(0)),
-                                    false,
-                                )?;
-                                Ok(())
-                            });
+                            crate::backend::enqueue_on_catalog_then_player(
+                                ctx,
+                                next_enqueue.clone(),
+                                None,
+                                Some(crate::model::QueuePosition::RelativeAdd(0)),
+                                false,
+                            );
                             Ok(())
                         });
                         let add_enqueue = selected_enqueue.clone();
                         section.add_item("Add to queue  (a)", move |ctx| {
-                            ctx.command(move |_, client| {
-                                client.enqueue_multiple(add_enqueue, None, None, false)?;
-                                Ok(())
-                            });
+                            crate::backend::enqueue_on_catalog_then_player(
+                                ctx,
+                                add_enqueue.clone(),
+                                None,
+                                None,
+                                false,
+                            );
                             Ok(())
                         });
                     }
@@ -916,18 +930,24 @@ impl SearchPane {
                     if !enqueue.is_empty() {
                         let play_all = enqueue.clone();
                         section.add_item("Play all", move |ctx| {
-                            ctx.command(move |_, client| {
-                                client.enqueue_multiple(play_all, Some(0), None, true)?;
-                                Ok(())
-                            });
+                            crate::backend::enqueue_on_catalog_then_player(
+                                ctx,
+                                play_all.clone(),
+                                Some(0),
+                                None,
+                                true,
+                            );
                             Ok(())
                         });
                         let enqueue_clone = enqueue.clone();
                         section.add_item("Add all to queue  (A)", move |ctx| {
-                            ctx.command(move |_, client| {
-                                client.enqueue_multiple(enqueue_clone, None, None, false)?;
-                                Ok(())
-                            });
+                            crate::backend::enqueue_on_catalog_then_player(
+                                ctx,
+                                enqueue_clone.clone(),
+                                None,
+                                None,
+                                false,
+                            );
                             Ok(())
                         });
 
@@ -972,17 +992,7 @@ impl SearchPane {
                     let fav_uris = song_uris.clone();
                     section.add_item("Toggle favorite  (r)", move |ctx| {
                         let favorite = fav_uris.iter().any(|u| ctx.is_favorite(u) != Some(true));
-                        ctx.set_favorites_optimistic(&fav_uris, favorite);
-                        let uris = fav_uris.clone();
-                        ctx.catalog_command(move |_, client| {
-                            client.set_favorite(&uris, favorite)?;
-                            if favorite {
-                                status_info!("Added to Favorites");
-                            } else {
-                                status_info!("Removed from Favorites");
-                            }
-                            Ok(())
-                        });
+                        ctx.toggle_favorites(fav_uris.clone(), favorite);
                         Ok(())
                     });
                     section.add_item("Add to playlist", move |ctx| {
@@ -1130,6 +1140,7 @@ impl Pane for SearchPane {
     fn on_event(&mut self, event: &mut UiEvent, _is_visible: bool, ctx: &Ctx) -> Result<()> {
         match event {
             UiEvent::Database => {
+                self.next_results_generation();
                 self.songs_dir = Dir::default();
                 self.drill_stack.clear();
                 self.drill_crumbs.clear();
@@ -1139,6 +1150,7 @@ impl Pane for SearchPane {
                 );
             }
             UiEvent::Reconnected => {
+                self.next_results_generation();
                 self.phase = Phase::Search;
                 self.songs_dir = Dir::default();
                 self.drill_stack.clear();
@@ -1159,6 +1171,21 @@ impl Pane for SearchPane {
         _is_visible: bool,
         ctx: &Ctx,
     ) -> Result<()> {
+        let data = match data {
+            QueryResult::Generated { generation, inner } => {
+                if generation != self.results_generation {
+                    log::debug!(
+                        id,
+                        generation,
+                        current = self.results_generation;
+                        "Dropping stale search/drill response"
+                    );
+                    return Ok(());
+                }
+                *inner
+            }
+            other => other,
+        };
         match (id, data) {
             (SEARCH, QueryResult::SearchList(results)) => {
                 let items: Vec<SearchItem> = match self.inputs.kind() {
@@ -1546,5 +1573,86 @@ impl SearchPane {
     pub(crate) fn drill_at_for_test(&mut self, idx: usize, ctx: &Ctx) {
         let item = self.songs_dir.items[idx].clone();
         self.drill_into(&item, ctx);
+    }
+
+    pub(crate) fn results_generation_for_test(&self) -> u64 {
+        self.results_generation
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod generation_tests {
+    use super::*;
+    use crate::model::{SearchResults, Song};
+
+    #[test]
+    fn stale_search_generation_is_ignored() {
+        let ctx = crate::tests::fixtures::ctx(
+            crossbeam::channel::unbounded(),
+            crossbeam::channel::unbounded(),
+            crossbeam::channel::unbounded(),
+        );
+        let mut pane = SearchPane::new(&ctx);
+
+        pane.set_query_for_test("first", &ctx);
+        pane.run_search_for_test(&ctx);
+        let gen1 = pane.results_generation_for_test();
+
+        pane.set_query_for_test("second", &ctx);
+        pane.run_search_for_test(&ctx);
+        let gen2 = pane.results_generation_for_test();
+        assert!(gen2 > gen1);
+
+        let newer = SearchResults {
+            songs: vec![Song {
+                id: 1,
+                file: "stream:newer".to_owned(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        pane.on_query_finished(
+            SEARCH,
+            QueryResult::Generated {
+                generation: gen2,
+                inner: Box::new(QueryResult::SearchList(Box::new(newer))),
+            },
+            true,
+            &ctx,
+        )
+        .unwrap();
+        assert_eq!(pane.results_for_test().len(), 2);
+
+        let stale = SearchResults {
+            songs: vec![
+                Song {
+                    id: 1,
+                    file: "stream:stale-1".to_owned(),
+                    ..Default::default()
+                },
+                Song {
+                    id: 2,
+                    file: "stream:stale-2".to_owned(),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        pane.on_query_finished(
+            SEARCH,
+            QueryResult::Generated {
+                generation: gen1,
+                inner: Box::new(QueryResult::SearchList(Box::new(stale))),
+            },
+            true,
+            &ctx,
+        )
+        .unwrap();
+        assert_eq!(
+            pane.results_for_test().len(),
+            2,
+            "stale search reply from earlier generation must not overwrite newer results"
+        );
     }
 }

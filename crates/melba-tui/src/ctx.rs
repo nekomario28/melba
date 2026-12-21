@@ -269,6 +269,7 @@ impl Ctx {
     /// Optimistically record `favorite` for `uris` (writes a fresh
     /// generation so already-in-flight answers lose to it) and notify panes
     /// (such as Home "Liked Songs") that favorite membership changed.
+    #[cfg(test)]
     pub(crate) fn set_favorites_optimistic(&self, uris: &[String], favorite: bool) {
         let generation = self.next_favorites_generation();
         let mut favorites = self.favorites.borrow_mut();
@@ -287,8 +288,60 @@ impl Ctx {
             .send(AppEvent::UiEvent(crate::ui::UiEvent::FavoritesChanged));
     }
 
-    /// Ask the backend for the favorite state of `uris` on the catalog lane
-    /// so `MusicKit` HTTP calls never stall player transport/seeks.
+    /// Optimistically toggle favorite state for `uris`, persist on
+    /// `Lane::Catalog`, refresh Home/panes after commit, and roll back the
+    /// optimistic markers if the Apple Music write fails.
+    pub(crate) fn toggle_favorites(&self, uris: Vec<String>, favorite: bool) {
+        if uris.is_empty() {
+            return;
+        }
+        let previous: Vec<(String, bool)> = uris
+            .iter()
+            .map(|u| (u.clone(), self.is_favorite(u).unwrap_or(false)))
+            .collect();
+        let generation = self.next_favorites_generation();
+        {
+            let mut favorites = self.favorites.borrow_mut();
+            for uri in &uris {
+                favorites.insert(
+                    uri.clone(),
+                    FavoriteEntry {
+                        favorite,
+                        generation,
+                    },
+                );
+            }
+        }
+        let _ = self.render();
+        self.catalog_command(move |tx, client| {
+            match client.set_favorite(&uris, favorite) {
+                Ok(()) => {
+                    let _ = tx.send(AppEvent::UiEvent(crate::ui::UiEvent::FavoritesChanged));
+                    if favorite {
+                        crate::status_info!("Added to Favorites");
+                    } else {
+                        crate::status_info!("Removed from Favorites");
+                    }
+                    Ok(())
+                }
+                Err(err) => {
+                    // Roll back the optimistic state via FAVORITES_UPDATE at the
+                    // same generation (any newer user toggle still wins).
+                    let _ = tx.send(AppEvent::WorkDone(Ok(
+                        crate::shared::events::WorkDone::CommandFinished {
+                            id: FAVORITES_UPDATE,
+                            target: None,
+                            data: QueryResult::FavoriteStates {
+                                generation,
+                                entries: previous,
+                            },
+                        },
+                    )));
+                    Err(err)
+                }
+            }
+        });
+    }
     pub(crate) fn request_favorite_states(&self, uris: Vec<String>) {
         if uris.is_empty() {
             return;

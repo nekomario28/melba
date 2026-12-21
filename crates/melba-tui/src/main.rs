@@ -112,12 +112,15 @@ fn main() -> Result<()> {
         })
     };
 
-    let _daemon_lifecycle =
+    let daemon_lifecycle =
         (backend_kind == BackendKind::Melbad).then(DaemonLifecycle::ensure_session);
 
     let mut backend: Box<dyn Backend + Send> = match backend_kind {
         BackendKind::Fixture => Box::<Fixture>::default(),
-        BackendKind::Melbad => Box::new(Melbad::session()),
+        BackendKind::Melbad => match daemon_lifecycle.as_ref() {
+            Some(lifecycle) => Box::new(Melbad::session_supervised(lifecycle.supervisor())),
+            None => Box::new(Melbad::session()),
+        },
     };
 
     // The catalog lane (Apple Music reads/writes) gets a pool of 4 concurrent
@@ -172,6 +175,7 @@ fn main() -> Result<()> {
 
     let enable_mouse = ctx.config.enable_mouse;
     let enable_focus_events = ctx.config.enable_focus_events;
+    core::input::install_signal_handlers();
     let terminal =
         Terminal::setup(enable_mouse, enable_focus_events).context("Failed to setup terminal")?;
     core::input::init(event_tx.clone())?;
