@@ -1217,11 +1217,14 @@ impl Drop for WrapperTcp {
     }
 }
 
+type RenewalResult = Res<(Vec<u8>, Option<u64>)>;
+
 /// License-renewal context carried alongside a CDM session — Apple issues
 /// `renew-after` (~780 s) licenses, and tracks longer than that need a
-/// refresh mid-playback. Sequence mirrors MusicKit:
-/// `update("renew")` → CDM emits a type-1 message → same license POST →
-/// `update(response)`.
+/// refresh mid-playback. Widevine emits a type-1 renewal message when its
+/// internal timer fires; we poll the CDM non-blockingly on the decrypt thread
+/// and run the HTTPS license POST on a background thread with exponential
+/// backoff so playback never stalls on license renewal.
 pub struct RenewCtx {
     wp: crate::WebPlayback,
     license_url: String,
@@ -1229,6 +1232,116 @@ pub struct RenewCtx {
     adam_id: String,
     started: std::time::Instant,
     after_secs: u64,
+    next_poll_at: std::time::Instant,
+    failure_count: u32,
+    pending: Option<std::sync::mpsc::Receiver<RenewalResult>>,
+}
+
+impl RenewCtx {
+    const LEAD_SECS: u64 = 60;
+    const POLL_INTERVAL_SECS: u64 = 5;
+    const MAX_BACKOFF_SECS: u64 = 60;
+
+    fn new(
+        wp: crate::WebPlayback,
+        license_url: String,
+        key_uri: String,
+        adam_id: String,
+        after_secs: u64,
+    ) -> Self {
+        let now = std::time::Instant::now();
+        Self {
+            wp,
+            license_url,
+            key_uri,
+            adam_id,
+            started: now,
+            after_secs,
+            next_poll_at: now,
+            failure_count: 0,
+            pending: None,
+        }
+    }
+
+    fn backoff_secs(failure_count: u32) -> u64 {
+        let shift = failure_count.saturating_sub(1).min(4);
+        Self::POLL_INTERVAL_SECS
+            .saturating_mul(1u64 << shift)
+            .min(Self::MAX_BACKOFF_SECS)
+    }
+
+    fn in_window(&self, now: std::time::Instant) -> bool {
+        self.after_secs > 0
+            && now
+                .saturating_duration_since(self.started)
+                .as_secs()
+                .saturating_add(Self::LEAD_SECS)
+                >= self.after_secs
+    }
+
+    fn record_failure(&mut self, now: std::time::Instant) {
+        self.failure_count = self.failure_count.saturating_add(1);
+        let delay = Self::backoff_secs(self.failure_count);
+        self.next_poll_at = now + std::time::Duration::from_secs(delay);
+    }
+
+    fn record_success(&mut self, now: std::time::Instant, after: Option<u64>) {
+        self.started = now;
+        if let Some(a) = after {
+            self.after_secs = a;
+        }
+        self.failure_count = 0;
+        self.next_poll_at = now;
+    }
+
+    fn step(&mut self, sess: &mut crate::CdmSession) {
+        use std::sync::mpsc::TryRecvError;
+        let now = std::time::Instant::now();
+        if let Some(rx) = self.pending.as_ref() {
+            match rx.try_recv() {
+                Ok(Ok((lic, after))) => {
+                    self.pending = None;
+                    match sess.update(&lic) {
+                        Ok(()) => self.record_success(now, after),
+                        Err(e) => {
+                            eprintln!("melba-cdm: license renewal update failed: {e}");
+                            self.record_failure(now);
+                        }
+                    }
+                }
+                Ok(Err(e)) => {
+                    self.pending = None;
+                    eprintln!("melba-cdm: license renewal request failed: {e}");
+                    self.record_failure(now);
+                }
+                Err(TryRecvError::Empty) => return,
+                Err(TryRecvError::Disconnected) => {
+                    self.pending = None;
+                    self.record_failure(now);
+                }
+            }
+            return;
+        }
+        if !self.in_window(now) || now < self.next_poll_at {
+            return;
+        }
+        let Some(msg) = sess.try_license_renewal() else {
+            // CDM has not emitted a renewal message yet; re-check cheaply later
+            // without blocking sample decryption.
+            self.next_poll_at = now + std::time::Duration::from_secs(Self::POLL_INTERVAL_SECS);
+            return;
+        };
+        let wp = self.wp.clone();
+        let license_url = self.license_url.clone();
+        let key_uri = self.key_uri.clone();
+        let adam_id = self.adam_id.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let res = wp.acquire_license(&license_url, &msg, &key_uri, &adam_id);
+            let _ = tx.send(res);
+        });
+        self.pending = Some(rx);
+    }
 }
 
 enum Dec {
@@ -1266,21 +1379,7 @@ impl Dec {
         match self {
             Dec::Cdm { sess, renew } => {
                 if let Some(r) = renew {
-                    // refresh ~60s before the license's renew-after boundary
-                    if r.after_secs > 0 && r.started.elapsed().as_secs() + 60 >= r.after_secs {
-                        if let Ok(msg) = sess.license_renewal(10_000) {
-                            if let Ok((lic, after)) =
-                                r.wp.acquire_license(&r.license_url, &msg, &r.key_uri, &r.adam_id)
-                            {
-                                if sess.update(&lic).is_ok() {
-                                    r.started = std::time::Instant::now();
-                                    if let Some(a) = after {
-                                        r.after_secs = a;
-                                    }
-                                }
-                            }
-                        }
-                    }
+                    r.step(sess);
                 }
                 let out = sess.decrypt(c.kid, c.scheme, c.iv, c.subs, data)?;
                 if out.len() < data.len() {
@@ -2307,13 +2406,14 @@ pub fn open_aac(
     });
     let (sess, renew) = license_res?;
     let (m, preloaded_seg0) = media_res?;
-    let renew = renew.map(|a| RenewCtx {
-        license_url: tr.license_url.clone(),
-        key_uri: tr.kid_data_uri.clone(),
-        adam_id: adam_id.to_string(),
-        wp,
-        started: std::time::Instant::now(),
-        after_secs: a,
+    let renew = renew.map(|a| {
+        RenewCtx::new(
+            wp,
+            tr.license_url.clone(),
+            tr.kid_data_uri.clone(),
+            adam_id.to_string(),
+            a,
+        )
     });
     let mut vm = VirtualMedia::new(http, m, DecKind::Cdm { sess, renew });
     if let Some(seg0) = preloaded_seg0 {
@@ -3192,5 +3292,40 @@ mod tests {
         bytes = 500;
         evict_seg_cache(&mut bufs, &mut bytes, 7, 100);
         assert!(bufs.contains_key(&7));
+    }
+
+    #[test]
+    fn renew_ctx_window_and_exponential_backoff() {
+        let wp = crate::WebPlayback {
+            dev_token: String::new(),
+            user_token: String::new(),
+            storefront: "us".into(),
+        };
+        let mut ctx = RenewCtx::new(
+            wp,
+            "https://example.invalid/lic".into(),
+            "data:text/plain;base64,AA==".into(),
+            "123".into(),
+            780,
+        );
+        let t0 = ctx.started;
+        assert!(!ctx.in_window(t0 + std::time::Duration::from_secs(719)));
+        assert!(ctx.in_window(t0 + std::time::Duration::from_secs(720)));
+        assert_eq!(RenewCtx::backoff_secs(1), 5);
+        assert_eq!(RenewCtx::backoff_secs(2), 10);
+        assert_eq!(RenewCtx::backoff_secs(3), 20);
+        assert_eq!(RenewCtx::backoff_secs(4), 40);
+        assert_eq!(RenewCtx::backoff_secs(5), 60);
+        assert_eq!(RenewCtx::backoff_secs(9), 60);
+
+        ctx.record_failure(t0);
+        assert_eq!(ctx.failure_count, 1);
+        assert_eq!(ctx.next_poll_at, t0 + std::time::Duration::from_secs(5));
+        ctx.record_failure(t0);
+        assert_eq!(ctx.failure_count, 2);
+        assert_eq!(ctx.next_poll_at, t0 + std::time::Duration::from_secs(10));
+        ctx.record_success(t0 + std::time::Duration::from_secs(730), Some(900));
+        assert_eq!(ctx.failure_count, 0);
+        assert_eq!(ctx.after_secs, 900);
     }
 }

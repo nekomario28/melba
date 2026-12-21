@@ -1063,16 +1063,25 @@ fn pause_case(name: &str, failure: &str, seek_while_parked: bool) {
     proxy.method_call::<(), _, _, _>(IFACE, "Play", ()).unwrap();
     wait(&conn, |s| s.status == "Playing" && s.position >= 500);
     for cycle in 0..2 {
+        let before_pause = snapshot(&conn).unwrap();
         proxy
             .method_call::<(), _, _, _>(IFACE, "Pause", ())
             .unwrap();
         let paused = wait(&conn, |s| s.status == "Paused");
         std::thread::sleep(Duration::from_millis(200));
         assert_eq!(snapshot(&conn).unwrap().position, paused.position);
+        if failure == "resume" {
+            // The shim reports 200 ms of unplayed audio in the paused ring;
+            // audible Position must already reflect that subtraction while paused.
+            assert!(
+                paused.position <= before_pause.position,
+                "paused Position should subtract unplayed ring buffer: before={before_pause:?}, paused={paused:?}"
+            );
+        }
         let target = if seek_while_parked {
             15000 + cycle * 5000
         } else {
-            paused.position - 200
+            paused.position
         };
         if seek_while_parked {
             proxy
@@ -1112,8 +1121,10 @@ fn pause_case(name: &str, failure: &str, seek_while_parked: bool) {
         let resumed = wait(&conn, |s| {
             s.status == "Playing" && s.stream_opens > paused.stream_opens
         });
+        // Coarse seek lands on the preceding packet boundary (<= ~25 ms for 48 kHz WAV).
+        let lower = target.saturating_sub(25);
         assert!(
-            (target..target + if failure == "resume" { 100 } else { 500 })
+            (lower..target + if failure == "resume" { 100 } else { 500 })
                 .contains(&resumed.position),
             "resume lost cursor: target={target}, got {resumed:?}"
         );
@@ -1342,9 +1353,24 @@ fn exit_with_frontends_keeps_daemon_until_last_lease_drops() {
     );
     assert!(snapshot(&conn).is_ok());
 
-    // Dropping the last frontend lease (simulating GUI exit or abrupt terminal close)
-    // must cause melbad to exit cleanly on its own without an explicit Quit RPC.
+    // Calling MelbaQuitIfIdle while a frontend lease is held must be a no-op so
+    // an exiting frontend cannot race-kill a daemon just claimed by a new one.
+    conn.with_proxy(BUS, "/org/mpris/MediaPlayer2", Duration::from_secs(2))
+        .method_call::<(), _, _, _>(IFACE, "MelbaQuitIfIdle", ())
+        .expect("MelbaQuitIfIdle RPC must succeed");
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(
+        matches!(daemon.0.try_wait(), Ok(None)),
+        "MelbaQuitIfIdle must NOT stop melbad while a frontend lease is active"
+    );
+    assert!(snapshot(&conn).is_ok());
+
+    // Dropping the last frontend lease and invoking MelbaQuitIfIdle must stop
+    // melbad cleanly without waiting for the watchdog poll interval.
     drop(gui_lease);
+    let _ = conn
+        .with_proxy(BUS, "/org/mpris/MediaPlayer2", Duration::from_secs(2))
+        .method_call::<(), _, _, _>(IFACE, "MelbaQuitIfIdle", ());
     let deadline = Instant::now() + Duration::from_secs(3);
     loop {
         match daemon.0.try_wait().unwrap() {

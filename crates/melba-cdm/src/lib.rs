@@ -28,6 +28,13 @@ extern "C" {
         ty: *mut c_int,
         timeout_ms: c_int,
     ) -> c_int;
+    fn melba_cdm_next_message_of_type(
+        h: *mut MelbaCdm,
+        want_type: c_int,
+        buf: *mut u8,
+        cap: u32,
+        timeout_ms: c_int,
+    ) -> c_int;
     fn melba_cdm_update(h: *mut MelbaCdm, lic: *const u8, len: u32) -> c_int;
     fn melba_cdm_has_usable_key(h: *mut MelbaCdm) -> c_int;
     fn melba_cdm_set_kid(h: *mut MelbaCdm, kid: *const u8, len: u32);
@@ -169,6 +176,28 @@ impl CdmSession {
     /// types: 0=license-request 1=renewal 2=release 3=individualization
     pub fn take_message(&mut self, timeout_ms: i32, want: &[i32]) -> Res<Vec<u8>> {
         let mut buf = vec![0u8; 1 << 16];
+        if let [want_type] = want {
+            loop {
+                let n = unsafe {
+                    melba_cdm_next_message_of_type(
+                        self.ptr,
+                        *want_type,
+                        buf.as_mut_ptr(),
+                        buf.len() as u32,
+                        timeout_ms,
+                    )
+                };
+                if n <= 0 {
+                    return Err(Error::Cdm("no session message".into()));
+                }
+                if n as usize > buf.len() {
+                    buf.resize(n as usize, 0);
+                    continue;
+                }
+                buf.truncate(n as usize);
+                return Ok(buf);
+            }
+        }
         let mut ty: c_int = -1;
         loop {
             let n = unsafe {
@@ -180,7 +209,7 @@ impl CdmSession {
                     timeout_ms,
                 )
             };
-            if n == 0 {
+            if n <= 0 {
                 return Err(Error::Cdm("no session message".into()));
             }
             if n as usize > buf.len() {
@@ -203,13 +232,19 @@ impl CdmSession {
 
     /// Block until the CDM emits a license-renewal message (type 1).
     ///
-    /// Apple licenses carry `renew-after` (~780s). MusicKit's renewal
-    /// sequence is: `update(b"renew")` -> CDM emits a renewal message
-    /// -> POST it as a normal license request -> `update(response)`.
-    /// Per-track sessions rarely need this — a 4-minute song ends well
-    /// inside the window — but long content or session reuse does.
+    /// Apple licenses carry `renew-after` (~780s). Widevine emits a type-1
+    /// renewal message asynchronously when its internal renewal timer fires;
+    /// the caller POSTs it as a normal license request and feeds the response
+    /// to `update`.
     pub fn license_renewal(&mut self, timeout_ms: i32) -> Res<Vec<u8>> {
         self.take_message(timeout_ms, &[1])
+    }
+
+    /// Non-blocking poll for a queued CDM license-renewal message (type 1).
+    /// Safe to call from the playback thread: never blocks on CDM timers and
+    /// never discards queued messages of other types.
+    pub fn try_license_renewal(&mut self) -> Option<Vec<u8>> {
+        self.take_message(0, &[1]).ok()
     }
 
     pub fn has_usable_key(&self) -> bool {
@@ -277,6 +312,7 @@ pub fn musickit_pssh(kid: &[u8; 16]) -> Vec<u8> {
 
 // ---------- Apple webPlayback ----------
 
+#[derive(Clone)]
 pub struct WebPlayback {
     pub dev_token: String,
     pub user_token: String,
