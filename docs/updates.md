@@ -43,11 +43,11 @@ glibc-2.35 ABI checks, or failed container smoke tests. After publishing it
 re-downloads and re-verifies the public assets. Only after those checks pass,
 update `crates/melba/nix/paired-release.nix`, `packaging/aur-bin/PKGBUILD`
 (`.SRCINFO`), and the compatibility table in
-[Installation](installation.md#distro-compatibility-of-the-published-v050-release).
+[Installation](installation.md#distro-compatibility-of-the-published-v051-release).
 
 ## Release history and compatibility notes
 
-- **Current signed release:** **v0.5.0** (`x86_64` and `aarch64`, glibc 2.35+
+- **Current signed release:** **v0.5.1** (`x86_64` and `aarch64`, glibc 2.35+
   baseline; bundles `melba`, `melbad`, and `melba-tui`; arm64 is build-verified
   on a native arm64 runner, not run-verified on physical arm64 hardware). Current
   `v0.5.x` and `v0.4.x` release notes live in
