@@ -24,6 +24,9 @@ sha256sums=('SKIP')
 # consumed by Rust's LLVM linker, so do not inject makepkg's native LTO flags.
 options=('!lto')
 _rust_target="$CARCH-unknown-linux-gnu"
+# Always compile the AWS-LC pinned by Cargo.lock. If libcrypto-awslc is
+# installed, aws-lc-sys would link it as -lcrypto, which resolves to OpenSSL.
+export AWS_LC_SYS_USE_SYSTEM=0
 
 pkgver() {
     cd "$srcdir/melba" || return
