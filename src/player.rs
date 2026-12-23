@@ -708,8 +708,12 @@ pub fn playback_thread(shared: Arc<Shared>, rx: Receiver<Cmd>, dev: String) {
         // AmSource). stream:<id> opens the remote track (ALAC via
         // wrapper, else AAC-256 via CDM). Output and metadata both use
         // the codec configuration validated by audio::open_media.
+        // Dropping this early would stop Next/Stop from interrupting a prefetched source.
+        let mut _prefetch_link = None;
         let (src, pf): (SourceFormat, audio::ProbedFile) = if let Some((cc, id)) = stream_id {
-            let (opened, prefetched) = take_prefetched_or_open(&mut next_prefetch, &orig, &cc, &id);
+            let (opened, link) = take_prefetched_or_open(&mut next_prefetch, &orig, &cc, &id);
+            let prefetched = link.is_some();
+            _prefetch_link = link;
             if source_commands(&shared, &rx, &mut backwards, &stream, &mut stopped) {
                 continue 'outer;
             }
@@ -1942,13 +1946,14 @@ fn seek_to(
 
 /// Bounded single-slot background opener for the upcoming `stream:` track.
 /// Owned solely by the player thread: at most one speculative open can be
-/// alive at a time, and dropping or replacing it immediately cancels its
-/// operation so stale network/wrapper/CDM work aborts cleanly.
+/// alive at a time, and dropping or replacing it before it is played cancels
+/// its operation so stale network/wrapper/CDM work aborts cleanly.
 struct NextPrefetch {
     uri: String,
     quality: crate::config::AudioQuality,
     op: melba_cdm::operation::Operation,
     rx: std::sync::mpsc::Receiver<Result<crate::stream::Opened, String>>,
+    adopted: bool,
 }
 
 impl NextPrefetch {
@@ -1965,13 +1970,23 @@ impl NextPrefetch {
             quality,
             op,
             rx,
+            adopted: false,
         }
+    }
+
+    fn adopt(&mut self) -> Option<melba_cdm::operation::Registration> {
+        let track = melba_cdm::operation::current()?;
+        let op = self.op.clone();
+        self.adopted = true;
+        Some(track.register(move || op.cancel()))
     }
 }
 
 impl Drop for NextPrefetch {
     fn drop(&mut self) {
-        self.op.cancel();
+        if !self.adopted {
+            self.op.cancel();
+        }
     }
 }
 
@@ -2041,17 +2056,20 @@ fn take_prefetched_or_open(
     orig: &str,
     cc: &str,
     id: &str,
-) -> (Result<crate::stream::Opened, String>, bool) {
+) -> (
+    Result<crate::stream::Opened, String>,
+    Option<melba_cdm::operation::Registration>,
+) {
     let quality = crate::config::audio_quality();
-    if let Some(pf) = slot.take() {
+    if let Some(mut pf) = slot.take() {
         if pf.uri == orig && pf.quality == quality {
             loop {
                 if melba_cdm::operation::check().is_err() {
                     drop(pf);
-                    return (Err("cancelled".into()), false);
+                    return (Err("cancelled".into()), None);
                 }
                 match pf.rx.recv_timeout(std::time::Duration::from_millis(50)) {
-                    Ok(Ok(opened)) => return (Ok(opened), true),
+                    Ok(Ok(opened)) => return (Ok(opened), pf.adopt()),
                     Ok(Err(_)) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
                         break;
                     }
@@ -2061,7 +2079,7 @@ fn take_prefetched_or_open(
         }
         // Mismatching slot drops here, cancelling its worker operation.
     }
-    (crate::stream::open(cc, id), false)
+    (crate::stream::open(cc, id), None)
 }
 
 fn play_controlled(
@@ -4154,6 +4172,7 @@ mod tests {
             quality: crate::config::AudioQuality::Auto,
             op,
             rx,
+            adopted: false,
         };
         assert!(!observed.is_cancelled());
         drop(slot);
@@ -4174,12 +4193,40 @@ mod tests {
             quality: crate::config::audio_quality(),
             op: worker_op,
             rx,
+            adopted: false,
         });
 
-        let (res, used) = super::take_prefetched_or_open(&mut slot, "stream:us:999", "us", "999");
-        assert!(!used);
+        let (res, link) = super::take_prefetched_or_open(&mut slot, "stream:us:999", "us", "999");
+        assert!(link.is_none());
         assert!(res.is_err());
         assert!(slot.is_none());
         assert!(observed.is_cancelled());
+    }
+
+    #[test]
+    fn an_adopted_prefetch_outlives_its_slot_until_the_track_is_cancelled() {
+        let track = melba_cdm::operation::Operation::default();
+        let _scope = track.enter();
+        let op = melba_cdm::operation::Operation::default();
+        let observed = op.clone();
+        let (_tx, rx) = std::sync::mpsc::channel();
+        let mut slot = super::NextPrefetch {
+            uri: "stream:us:999".to_string(),
+            quality: crate::config::AudioQuality::Auto,
+            op,
+            rx,
+            adopted: false,
+        };
+
+        let link = slot.adopt();
+        drop(slot);
+        assert!(link.is_some());
+        assert!(
+            !observed.is_cancelled(),
+            "the playing track lost its source"
+        );
+
+        track.cancel();
+        assert!(observed.is_cancelled(), "a skip must still interrupt it");
     }
 }
