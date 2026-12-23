@@ -16,6 +16,8 @@ depends=('xdg-utils' 'dbus' 'alsa-lib' 'webkit2gtk-4.1' 'gtk3' 'libxkbcommon' 'w
 makedepends=('cargo' 'cargo-about' 'python' 'git' 'pkgconf' 'cmake')
 optdepends=('google-chrome: Widevine CDM for AAC subscription streams'
             'sqlite: token capture when signing in with Firefox')
+provides=('melba' 'melbad' 'melba-tui')
+conflicts=('melba' 'melba-bin')
 # Explicit makepkg VCS checkout name: each hook below uses
 # $srcdir/melba, the repository's own name.
 source=("melba::git+$url")

@@ -24,7 +24,7 @@ upgrade through their own package managers.
 ## Publishing a new signed Release
 
 1. Bump `Cargo.toml`, `crates/melba/Cargo.toml`, `crates/melba-tui/Cargo.toml`,
-   their lockfiles, and `packaging/PKGBUILD` together, add
+   their lockfiles, and `packaging/PKGBUILD` (`.SRCINFO`) together, add
    `docs/releases/vX.Y.Z.md`, and merge to `main` with green CI.
 2. Ensure the existing Ed25519 private key is stored in GitHub Actions secret
    `MELBA_SIGNING_KEY_PEM` (never rotate without a planned key transition —
