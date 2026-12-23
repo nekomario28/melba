@@ -1951,9 +1951,8 @@ fn seek_to(
 struct NextPrefetch {
     uri: String,
     quality: crate::config::AudioQuality,
-    op: melba_cdm::operation::Operation,
+    op: Option<melba_cdm::operation::Operation>,
     rx: std::sync::mpsc::Receiver<Result<crate::stream::Opened, String>>,
-    adopted: bool,
 }
 
 impl NextPrefetch {
@@ -1968,24 +1967,22 @@ impl NextPrefetch {
         Self {
             uri,
             quality,
-            op,
+            op: Some(op),
             rx,
-            adopted: false,
         }
     }
 
     fn adopt(&mut self) -> Option<melba_cdm::operation::Registration> {
         let track = melba_cdm::operation::current()?;
-        let op = self.op.clone();
-        self.adopted = true;
+        let op = self.op.take()?;
         Some(track.register(move || op.cancel()))
     }
 }
 
 impl Drop for NextPrefetch {
     fn drop(&mut self) {
-        if !self.adopted {
-            self.op.cancel();
+        if let Some(op) = self.op.take() {
+            op.cancel();
         }
     }
 }
@@ -4170,9 +4167,8 @@ mod tests {
         let slot = super::NextPrefetch {
             uri: "stream:999".to_string(),
             quality: crate::config::AudioQuality::Auto,
-            op,
+            op: Some(op),
             rx,
-            adopted: false,
         };
         assert!(!observed.is_cancelled());
         drop(slot);
@@ -4191,9 +4187,8 @@ mod tests {
         let mut slot = Some(super::NextPrefetch {
             uri: "stream:us:999".to_string(),
             quality: crate::config::audio_quality(),
-            op: worker_op,
+            op: Some(worker_op),
             rx,
-            adopted: false,
         });
 
         let (res, link) = super::take_prefetched_or_open(&mut slot, "stream:us:999", "us", "999");
@@ -4213,9 +4208,8 @@ mod tests {
         let mut slot = super::NextPrefetch {
             uri: "stream:us:999".to_string(),
             quality: crate::config::AudioQuality::Auto,
-            op,
+            op: Some(op),
             rx,
-            adopted: false,
         };
 
         let link = slot.adopt();
