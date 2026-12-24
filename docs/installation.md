@@ -138,16 +138,20 @@ sudo pacman -S --needed base-devel cmake pkgconf dbus alsa-lib webkit2gtk-4.1 xd
 
 ## Other packaging paths
 
-### Arch PKGBUILD
+### Arch Linux (AUR and PKGBUILD)
 
-- **Prebuilt binary (`melba-bin`):** installs the verified published GitHub
-  Release archive without compiling Rust:
+Community-maintained packages are available on the AUR (see [#228](https://github.com/nekomario28/melba/issues/228)):
+
+- **Prebuilt binary ([`melba-bin`](https://aur.archlinux.org/packages/melba-bin)):** installs the verified published GitHub Release archive without compiling Rust:
   ```sh
+  yay -S melba-bin
+  # or build directly from this repository:
   cd packaging/aur-bin && makepkg -si
   ```
-- **VCS source build (`melba-git`):** builds the remote default branch and
-  includes the optional systemd user unit:
+- **VCS source build ([`melba-git`](https://aur.archlinux.org/packages/melba-git)):** builds the remote default branch and includes the optional systemd user unit:
   ```sh
+  yay -S melba-git
+  # or build directly from this repository:
   cd packaging && makepkg -si
   ```
 

@@ -37,6 +37,7 @@ curl -fsSL https://raw.githubusercontent.com/nekomario28/melba/main/packaging/in
 
 Ed25519 署名と SHA-256 を検証し、`melba`・`melbad`・`melba-tui` を `~/.local/opt/melba` へ配置して `~/.local/bin` リンクとデスクトップエントリを作成します。不足ライブラリは `apt-get` / `dnf` / `pacman` で導入し、対話環境では任意の ALAC 導入を確認します（非対話時は `--no-alac` / `--with-alac`）。オプションや[非対応範囲](docs/installation.md#what-the-one-command-installer-does-not-cover)は [インストール詳細](docs/installation.md) を参照してください。
 
+- **Arch Linux（AUR・コミュニティ維持）:** `yay -S melba-bin`（ビルド済み）または `yay -S melba-git`（ソース VCS） — 詳細は [Arch Linux / AUR](docs/installation.md#arch-linux-aur-and-pkgbuild)。
 - **Nix / NixOS:** 署名済みアーカイブを固定した[専用 Nix パッケージ](docs/installation.md#nix-and-nixos)（`melba`・`melbad`・`melba-tui` 同梱）を使用してください。
 - **ソースビルド**（開発者・glibc 2.35 未満）：
 
