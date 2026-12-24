@@ -40,6 +40,29 @@ class ReadmeDocs(unittest.TestCase):
         self.assertEqual(documented, bundled)
 
     def test_local_document_links_resolve(self):
+        def github_anchors(path: Path) -> set[str]:
+            anchors: set[str] = set()
+            seen: dict[str, int] = {}
+            in_fence = False
+            for line in path.read_text(encoding='utf-8').splitlines():
+                stripped = line.strip()
+                if stripped.startswith('```'):
+                    in_fence = not in_fence
+                    continue
+                if in_fence:
+                    continue
+                m = re.match(r'^#{1,6}\s+(.+?)\s*#*\s*$', line)
+                if not m:
+                    continue
+                heading = re.sub(r'\[([^\]]+)\]\([^)]+\)', r'\1', m.group(1))
+                heading = heading.replace('`', '').strip().lower()
+                slug = re.sub(r'[^\w\s-]', '', heading, flags=re.UNICODE)
+                slug = re.sub(r'\s+', '-', slug)
+                count = seen.get(slug, 0)
+                seen[slug] = count + 1
+                anchors.add(slug if count == 0 else f'{slug}-{count}')
+            return anchors
+
         documents = (
             'README.md', 'README.ja.md', 'PUBLICATION.md',
             'docs/installation.md', 'docs/audio.md',
@@ -52,15 +75,26 @@ class ReadmeDocs(unittest.TestCase):
             'crates/melba-tui/README.md',
             'specs/README.md',
         )
+        anchor_cache: dict[Path, set[str]] = {}
         for name in documents:
             for link in re.findall(r'\]\(([^)]+)\)', read(name)):
-                target = link.split('#', 1)[0]
-                if not target or target.startswith(('https://', 'http://', 'mailto:')):
+                if link.startswith(('https://', 'http://', 'mailto:')):
                     continue
+                target, _, fragment = link.partition('#')
+                resolved = (ROOT / name).parent / target if target else (ROOT / name)
                 self.assertTrue(
-                    ((ROOT / name).parent / target).exists(),
+                    resolved.exists(),
                     f'{name}: broken local link to {link}',
                 )
+                if fragment and resolved.is_file() and resolved.suffix.lower() == '.md':
+                    key = resolved.resolve()
+                    if key not in anchor_cache:
+                        anchor_cache[key] = github_anchors(key)
+                    self.assertIn(
+                        fragment,
+                        anchor_cache[key],
+                        f'{name}: broken anchor #{fragment} in {link}',
+                    )
 
     def test_agent_release_guidance_uses_the_signed_publisher(self):
         # The inherited source-only instructions bypassed the signed workflow.

@@ -45,7 +45,14 @@ and [`docs/`](docs/installation.md).
 
 ## Verification
 
-Run the checks for every workspace you touch before pushing:
+Run `./ci/verify-all.sh` (or the per-workspace checks below for every workspace
+you touch) before pushing:
+
+```sh
+./ci/verify-all.sh
+```
+
+Individual commands if targeting a single workspace:
 
 ```sh
 cargo fmt --check
@@ -90,7 +97,9 @@ binary releases.
 
 - Publication requires explicit authorization for the current request and green
   exact-head checks on `main`. Preserve the publisher key and historical tags.
-- Bump `Cargo.toml`, `crates/melba/Cargo.toml`, `crates/melba-tui/Cargo.toml`,
-  their lockfiles, and `packaging/PKGBUILD` together; add
-  `docs/releases/vX.Y.Z.md` stating verification limits honestly; advance Nix
-  hashes and install docs only after verifying the published bytes.
+- Use `python3 ci/release.py bump X.Y.Z` to bump `Cargo.toml`,
+  `crates/melba/Cargo.toml`, `crates/melba-tui/Cargo.toml`, their lockfiles,
+  and `packaging/PKGBUILD` (`.SRCINFO`) together and scaffold
+  `docs/releases/vX.Y.Z.md` (stating verification limits honestly). After
+  `release-publish.yml` publishes `vX.Y.Z`, run `python3 ci/release.py pin X.Y.Z`
+  to verify the published signature/bytes and update Nix and AUR hashes together.

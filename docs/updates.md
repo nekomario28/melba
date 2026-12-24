@@ -23,9 +23,11 @@ upgrade through their own package managers.
 
 ## Publishing a new signed Release
 
-1. Bump `Cargo.toml`, `crates/melba/Cargo.toml`, `crates/melba-tui/Cargo.toml`,
-   their lockfiles, and `packaging/PKGBUILD` (`.SRCINFO`) together, add
-   `docs/releases/vX.Y.Z.md`, and merge to `main` with green CI.
+1. Run `python3 ci/release.py bump X.Y.Z` to bump `Cargo.toml`,
+   `crates/melba/Cargo.toml`, `crates/melba-tui/Cargo.toml`, all three
+   `Cargo.lock` files, `packaging/PKGBUILD`, and `packaging/.SRCINFO` together
+   and scaffold `docs/releases/vX.Y.Z.md`. Fill in the release notes honestly,
+   run `./ci/verify-all.sh`, and merge to `main` with green CI.
 2. Ensure the existing Ed25519 private key is stored in GitHub Actions secret
    `MELBA_SIGNING_KEY_PEM` (never rotate without a planned key transition —
    installed clients trust the pinned public key):
@@ -41,17 +43,21 @@ upgrade through their own package managers.
 The workflow rejects existing tags, version mismatches, invalid keys, failed
 glibc-2.35 ABI checks, or failed container smoke tests. After publishing it
 re-downloads and re-verifies the public assets. Only after those checks pass,
-update `crates/melba/nix/paired-release.nix`, `packaging/aur-bin/PKGBUILD`
-(`.SRCINFO`), and the compatibility table in
-[Installation](installation.md#distro-compatibility-of-the-published-v052-release).
+run `python3 ci/release.py pin X.Y.Z` to verify the published signature and
+archive bytes and update `crates/melba/nix/paired-release.nix` and
+`packaging/aur-bin/{PKGBUILD,.SRCINFO}` together (update the matrix in
+[Installation](installation.md#distro-compatibility-of-published-releases)
+only when the tested distro set changes).
 
 ## Release history and compatibility notes
 
-- **Current signed release:** **v0.5.2** (`x86_64` and `aarch64`, glibc 2.35+
-  baseline; bundles `melba`, `melbad`, and `melba-tui`; arm64 is build-verified
-  on a native arm64 runner, not run-verified on physical arm64 hardware). Current
-  `v0.5.x` and `v0.4.x` release notes live in
-  [`docs/releases/`](releases/); older `v0.3.x` and pre-release notes remain on
+- **Current signed release:** see
+  [GitHub Releases](https://github.com/nekomario28/melba/releases/latest)
+  (`x86_64` and `aarch64`, glibc 2.35+ baseline; bundles `melba`, `melbad`, and
+  `melba-tui`; arm64 is build-verified on a native arm64 runner, not
+  run-verified on physical arm64 hardware). Current `v0.5.x` and `v0.4.x`
+  release notes live in [`docs/releases/`](releases/); older `v0.3.x` and
+  pre-release notes remain on
   [GitHub Releases](https://github.com/nekomario28/melba/releases).
 - **Legacy constraints:** `v0.3.12` and older required glibc 2.43; `v0.3.5` and
   older predated the complete generated third-party notice bundle; `v0.3.1` and
