@@ -1,6 +1,6 @@
 pkgbase = melba-git
 	pkgdesc = Apple Music, native and fast — melbad playback daemon + egui client + optional terminal UI
-	pkgver = 0.5.2
+	pkgver = 0.5.3
 	pkgrel = 1
 	url = https://github.com/nekomario28/melba
 	arch = x86_64
