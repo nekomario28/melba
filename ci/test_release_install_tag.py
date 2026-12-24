@@ -180,6 +180,68 @@ class ReleaseVersionLock(unittest.TestCase):
                 f"--manifest-path {manifest}",
             )
 
+    def test_release_helper_check_passes_for_repo(self):
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location("ci_release", ROOT / "ci" / "release.py")
+        assert spec and spec.loader
+        release = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(release)
+
+        self.assertEqual(release.check_repo(ROOT), [])
+
+    def test_release_helper_catches_drift_and_applies_pins_consistently(self):
+        import importlib.util
+        import shutil
+        import tempfile
+
+        spec = importlib.util.spec_from_file_location("ci_release", ROOT / "ci" / "release.py")
+        assert spec and spec.loader
+        release = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(release)
+
+        with tempfile.TemporaryDirectory(prefix="melba-release-guard-") as td:
+            fake = Path(td)
+            for rel in (
+                "Cargo.toml",
+                "Cargo.lock",
+                "crates/melba/Cargo.toml",
+                "crates/melba/Cargo.lock",
+                "crates/melba-tui/Cargo.toml",
+                "crates/melba-tui/Cargo.lock",
+                "crates/melba/nix/paired-release.nix",
+                "packaging/PKGBUILD",
+                "packaging/.SRCINFO",
+                "packaging/aur-bin/PKGBUILD",
+                "packaging/aur-bin/.SRCINFO",
+                "docs/installation.md",
+                "docs/updates.md",
+            ):
+                dst = fake / rel
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(ROOT / rel, dst)
+
+            self.assertEqual(release.check_repo(fake), [])
+
+            # Drift in packaging/PKGBUILD is caught.
+            pkg = fake / "packaging" / "PKGBUILD"
+            pkg.write_text(pkg.read_text().replace("pkgver=", "pkgver=9.9.9#", 1))
+            errs = release.check_repo(fake)
+            self.assertTrue(any("source versions disagree" in e for e in errs), errs)
+
+            # Restore and verify apply_published_pins keeps AUR + Nix + .SRCINFO in lockstep.
+            shutil.copy2(ROOT / "packaging" / "PKGBUILD", pkg)
+            x64_hex = "11" * 32
+            arm_hex = "22" * 32
+            release.apply_published_pins(fake, "9.8.7", x64_hex, arm_hex)
+            self.assertEqual(release.check_repo(fake), [])
+
+            # Tampering with only the Nix hash is caught immediately.
+            nix = fake / "crates" / "melba" / "nix" / "paired-release.nix"
+            nix.write_text(nix.read_text().replace(release.hex_to_sri(x64_hex), "sha256-AAAA"))
+            errs = release.check_repo(fake)
+            self.assertTrue(any("x86_64 hash mismatch" in e for e in errs), errs)
+
 
 class ReleaseChannelPublishing(unittest.TestCase):
     def test_release_version_contract_accepts_stable_and_alpha_only(self):

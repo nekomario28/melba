@@ -175,33 +175,63 @@ else
   fail "licenses"; sed 's/^/    /' /tmp/melba-licenses.out
 fi
 
-# 5. MPRIS smoke — needs a session bus
-if [ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ]; then
+# 5. MPRIS smoke — isolate onto a private session bus when dbus-run-session is
+# available so a live desktop `melba` / `melbad` never collides with the gate.
+run_mpris_smoke() {
+  local rc=0
   $BIN serve fixtures/44k-16bit.flac fixtures/96k-24bit.flac --device auto >/dev/null 2>&1 &
-  sp=$!; sleep 1.5
-  st=$($BIN ctl status 2>/dev/null)
-  [ "$st" = "Playing" ] || [ "$st" = "Stopped" ] && pass "mpris.serve+ctl" || fail "mpris.serve+ctl"
+  local sp=$!; sleep 1.5
+  local st=$($BIN ctl status 2>/dev/null)
+  if [ "$st" = "Playing" ] || [ "$st" = "Stopped" ]; then
+    say "mpris.serve+ctl" PASS
+  else
+    say "mpris.serve+ctl" FAIL; rc=$((rc+1))
+  fi
   # setpos must move Position BACKWARD — a fabricated trackid no-ops under
   # the daemon's stale-trackid guard and position only ever grows
   # (regression: ctl sent /org/mpris/.../Track/current, never a real path)
-  pre_pos=$($BIN now 2>/dev/null | grep -o '"positionMs": *[0-9]*' | grep -o '[0-9]*')
+  local pre_pos=$($BIN now 2>/dev/null | grep -o '"positionMs": *[0-9]*' | grep -o '[0-9]*')
   $BIN ctl setpos 0.2 >/dev/null 2>&1; sleep 0.4
-  pos=$($BIN now 2>/dev/null | grep -o '"positionMs": *[0-9]*' | grep -o '[0-9]*')
-  [ -n "$pre_pos" ] && [ -n "$pos" ] && [ "$pos" -lt "$pre_pos" ] \
-    && pass "mpris.setpos" || fail "mpris.setpos"
+  local pos=$($BIN now 2>/dev/null | grep -o '"positionMs": *[0-9]*' | grep -o '[0-9]*')
+  if [ -n "$pre_pos" ] && [ -n "$pos" ] && [ "$pos" -lt "$pre_pos" ]; then
+    say "mpris.setpos" PASS
+  else
+    say "mpris.setpos" FAIL; rc=$((rc+1))
+  fi
   # stop must halt without advancing the queue (regression: Stop used to
   # share Next's code path and skip to the next track). The 3s fixture may
   # already have auto-advanced, so compare against the index BEFORE stop.
-  pre_idx=$($BIN now 2>/dev/null | grep -o '"queueIndex": *[0-9]*' | grep -o '[0-9]*')
+  local pre_idx=$($BIN now 2>/dev/null | grep -o '"queueIndex": *[0-9]*' | grep -o '[0-9]*')
   $BIN ctl stop >/dev/null 2>&1; sleep 0.5
-  stop_st=$($BIN ctl status 2>/dev/null)
-  stop_idx=$($BIN now 2>/dev/null | grep -o '"queueIndex": *[0-9]*' | grep -o '[0-9]*')
-  [ "$stop_st" = "Stopped" ] && [ -n "$pre_idx" ] && [ "$stop_idx" = "$pre_idx" ] \
-    && pass "mpris.stop-halts" || fail "mpris.stop-halts"
+  local stop_st=$($BIN ctl status 2>/dev/null)
+  local stop_idx=$($BIN now 2>/dev/null | grep -o '"queueIndex": *[0-9]*' | grep -o '[0-9]*')
+  if [ "$stop_st" = "Stopped" ] && [ -n "$pre_idx" ] && [ "$stop_idx" = "$pre_idx" ]; then
+    say "mpris.stop-halts" PASS
+  else
+    say "mpris.stop-halts" FAIL; rc=$((rc+1))
+  fi
   # duplicate serve must refuse the owned bus name (exit non-zero)
-  dup_out=$(timeout 5 $BIN serve fixtures/44k-16bit.flac --device auto 2>&1)
-  echo "$dup_out" | grep -q "already owned" && pass "mpris.dup-guard" || fail "mpris.dup-guard"
+  local dup_out=$(timeout 5 $BIN serve fixtures/44k-16bit.flac --device auto 2>&1)
+  if echo "$dup_out" | grep -q "already owned"; then
+    say "mpris.dup-guard" PASS
+  else
+    say "mpris.dup-guard" FAIL; rc=$((rc+1))
+  fi
   kill $sp 2>/dev/null
+  wait $sp 2>/dev/null || true
+  return "$rc"
+}
+
+if command -v dbus-run-session >/dev/null 2>&1; then
+  export BIN
+  export -f say run_mpris_smoke
+  dbus-run-session -- bash -c 'run_mpris_smoke'
+  mpris_rc=$?
+  fails=$((fails + mpris_rc))
+elif [ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ]; then
+  run_mpris_smoke
+  mpris_rc=$?
+  fails=$((fails + mpris_rc))
 else
   skip "mpris.serve+ctl" "no session bus"
 fi
