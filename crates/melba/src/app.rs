@@ -1522,25 +1522,59 @@ impl App {
                 Some((playing, at)) if at.elapsed() < PLAYBACK_HOLD => playing,
                 _ => self.local.playback == Playback::Playing,
             };
+            let title = if track.title.is_empty() {
+                cached.map(|cached| cached.name.clone()).unwrap_or_default()
+            } else {
+                track.title.clone()
+            };
+            let subtitle = {
+                let live = track.artist_names();
+                if live.is_empty() {
+                    cached
+                        .map(crate::api::models::Track::artist_names)
+                        .unwrap_or_default()
+                } else {
+                    live
+                }
+            };
+            let album_name = if track.album.is_empty() {
+                cached
+                    .and_then(|cached| cached.album.as_ref())
+                    .map(|album| album.name.clone())
+                    .unwrap_or_default()
+            } else {
+                track.album.clone()
+            };
+            let art_url = track
+                .art_url
+                .clone()
+                .or_else(|| cached.and_then(|cached| cached.image(640).map(str::to_string)));
+            let art_small = track
+                .art_small_url
+                .clone()
+                .or_else(|| track.art_url.clone())
+                .or_else(|| cached.and_then(|cached| cached.image(64).map(str::to_string)));
+            let duration_ms = if track.duration_ms > 0 {
+                track.duration_ms
+            } else {
+                cached.map_or(0, |cached| cached.duration_ms)
+            };
             return Some(NowPlaying {
                 local: true,
                 device_name: None,
                 uri: track.uri.clone(),
                 id: util::uri_id(&track.uri).map(str::to_string),
-                title: track.title.clone(),
-                subtitle: track.artist_names(),
+                title,
+                subtitle,
                 artists,
-                album_name: track.album.clone(),
+                album_name,
                 album_id: cached
                     .and_then(|cached| cached.album.as_ref())
                     .map(|album| album.id.clone()),
                 show_id: None,
-                art_url: track.art_url.clone(),
-                art_small: track
-                    .art_small_url
-                    .clone()
-                    .or_else(|| track.art_url.clone()),
-                duration_ms: track.duration_ms,
+                art_url,
+                art_small,
+                duration_ms,
                 position_ms: match self.pending_local_position {
                     Some((position, at)) if at.elapsed() < OPTIMISTIC_HOLD => {
                         if self.local.playback == Playback::Playing {
@@ -23769,5 +23803,54 @@ mod tests {
             result: Ok(()),
         });
         assert!(!app.playlist_pages.contains_key("p.fav"));
+    }
+
+    #[test]
+    fn now_playing_live_falls_back_to_track_cache_while_daemon_metadata_loads() {
+        let mut app = test_app("now-playing-cache-fallback");
+        app.track_cache.insert(
+            "42".into(),
+            Track {
+                id: Some("42".into()),
+                uri: "melba:track:42".into(),
+                name: "Sign".into(),
+                artists: vec![ArtistRef {
+                    id: Some("a1".into()),
+                    name: "Aya Uchida".into(),
+                    ..ArtistRef::default()
+                }],
+                album: Some(Album {
+                    id: "alb1".into(),
+                    name: "Sign Single".into(),
+                    images: vec![crate::api::models::Image {
+                        url: "https://example/sign.jpg".into(),
+                        width: Some(640),
+                        height: Some(640),
+                    }],
+                    ..Album::default()
+                }),
+                duration_ms: 236_000,
+                ..Track::default()
+            },
+        );
+        app.local.connected = true;
+        app.local.playback = Playback::Playing;
+        app.local.track = Some(crate::player::LocalTrack {
+            uri: "melba:track:42".into(),
+            title: String::new(),
+            artists: Vec::new(),
+            album: String::new(),
+            art_url: None,
+            art_small_url: None,
+            duration_ms: 0,
+            is_episode: false,
+        });
+
+        let now = app.now_playing_live().expect("active local track");
+        assert_eq!(now.title, "Sign");
+        assert_eq!(now.subtitle, "Aya Uchida");
+        assert_eq!(now.album_name, "Sign Single");
+        assert_eq!(now.art_url.as_deref(), Some("https://example/sign.jpg"));
+        assert_eq!(now.duration_ms, 236_000);
     }
 }
