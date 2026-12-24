@@ -222,14 +222,14 @@ run_mpris_smoke() {
   return "$rc"
 }
 
-if command -v dbus-run-session >/dev/null 2>&1; then
-  export BIN
-  export -f say run_mpris_smoke
-  dbus-run-session -- bash -c 'run_mpris_smoke'
-  mpris_rc=$?
-  fails=$((fails + mpris_rc))
-elif [ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ]; then
-  run_mpris_smoke
+if [ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ]; then
+  if command -v dbus-run-session >/dev/null 2>&1; then
+    export BIN
+    export -f say run_mpris_smoke
+    dbus-run-session -- bash -c 'run_mpris_smoke'
+  else
+    run_mpris_smoke
+  fi
   mpris_rc=$?
   fails=$((fails + mpris_rc))
 else
