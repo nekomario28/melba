@@ -525,6 +525,10 @@ pub fn playback_thread(shared: Arc<Shared>, rx: Receiver<Cmd>, dev: String) {
         // A retained source from a prior occurrence is not evidence this one
         // opened, including when both occurrences have the same URI.
         *shared.source.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        // Refresh exposed title/art immediately for the newly selected track so
+        // MPRIS never mixes the previous track's title/artwork with the new
+        // track's URI or artist while metadata or media streams are opening.
+        sync_current_metadata(&shared, &orig);
         let stream_id = crate::stream::stream_parts(&orig);
         if let Some((pstore, pid)) = &stream_id {
             if !shared
@@ -533,36 +537,54 @@ pub fn playback_thread(shared: Arc<Shared>, rx: Receiver<Cmd>, dev: String) {
                 .unwrap_or_else(|e| e.into_inner())
                 .contains_key(&orig)
             {
-                if let Ok(v) = crate::musickit::lookup_song_in(pstore, pid) {
-                    let nm = v["name"].as_str().unwrap_or(pid);
-                    let ar = v["artistName"].as_str().unwrap_or("");
-                    let label = if ar.is_empty() {
-                        nm.to_string()
-                    } else {
-                        format!("{ar} — {nm}")
-                    };
-                    shared
-                        .titles
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .insert(orig.clone(), label);
-                    shared
-                        .meta
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .insert(
-                            orig.clone(),
-                            TrackMeta {
-                                artist: if ar.is_empty() {
-                                    None
-                                } else {
-                                    Some(ar.to_string())
+                // Enrich missing catalog metadata off the playback path so
+                // stream opening starts immediately without waiting on HTTP.
+                let shared_bg = Arc::clone(&shared);
+                let orig_bg = orig.clone();
+                let pstore_bg = pstore.clone();
+                let pid_bg = pid.clone();
+                let op_bg = melba_cdm::operation::current();
+                std::thread::spawn(move || {
+                    let _scope = op_bg.as_ref().map(|o| o.enter());
+                    if let Ok(v) = crate::musickit::lookup_song_in(&pstore_bg, &pid_bg) {
+                        let nm = v["name"].as_str().unwrap_or(&pid_bg);
+                        let ar = v["artistName"].as_str().unwrap_or("");
+                        let label = if ar.is_empty() {
+                            nm.to_string()
+                        } else {
+                            format!("{ar} — {nm}")
+                        };
+                        shared_bg
+                            .titles
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .insert(orig_bg.clone(), label);
+                        shared_bg
+                            .meta
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .insert(
+                                orig_bg.clone(),
+                                TrackMeta {
+                                    artist: if ar.is_empty() {
+                                        None
+                                    } else {
+                                        Some(ar.to_string())
+                                    },
+                                    album: v["albumName"].as_str().map(|s| s.to_string()),
+                                    art_url: v["artworkUrl"].as_str().map(|s| s.to_string()),
                                 },
-                                album: v["albumName"].as_str().map(|s| s.to_string()),
-                                art_url: v["artworkUrl"].as_str().map(|s| s.to_string()),
-                            },
-                        );
-                }
+                            );
+                        let still_current = {
+                            let i = *shared_bg.idx.lock().unwrap_or_else(|e| e.into_inner());
+                            let q = shared_bg.queue.lock().unwrap_or_else(|e| e.into_inner());
+                            q.get(i).is_some_and(|p| p.to_string_lossy() == orig_bg)
+                        };
+                        if still_current {
+                            sync_current_metadata(&shared_bg, &orig_bg);
+                        }
+                    }
+                });
             }
         }
         if source_commands(&shared, &rx, &mut backwards, &stream, &mut stopped) {
@@ -677,32 +699,19 @@ pub fn playback_thread(shared: Arc<Shared>, rx: Receiver<Cmd>, dev: String) {
             continue 'outer;
         }
         // resolved art: explicit seed (collection) wins, else per-track meta
-        *shared.art_url.lock().unwrap_or_else(|e| e.into_inner()) = shared
-            .art_urls
+        sync_current_metadata(&shared, &orig);
+        if shared
+            .title
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .get(&orig)
-            .cloned()
-            .or_else(|| {
-                shared
-                    .meta
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .get(&orig)
-                    .and_then(|m| m.art_url.clone())
-            })
-            .unwrap_or_default();
-        *shared.title.lock().unwrap_or_else(|e| e.into_inner()) = shared
-            .titles
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(&orig)
-            .cloned()
-            .unwrap_or_else(|| {
-                path.file_stem()
-                    .map(|s| s.to_string_lossy().to_string())
-                    .unwrap_or_else(|| "?".into())
-            });
+            .is_empty()
+            && stream_id.is_none()
+        {
+            *shared.title.lock().unwrap_or_else(|e| e.into_inner()) = path
+                .file_stem()
+                .map(|s| s.to_string_lossy().to_string())
+                .unwrap_or_else(|| "?".into());
+        }
         // media source: every path produces one ProbedFile — opened and
         // probed exactly once (local file, preview m4a, or the stream:
         // AmSource). stream:<id> opens the remote track (ALAC via
@@ -1550,6 +1559,35 @@ fn stop_selection(shared: &Shared) {
     *shared.pending_idx.lock().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
+/// Sync `shared.title` and `shared.art_url` from known metadata for `orig`,
+/// clearing any previous track's values if `orig` has not been enriched yet.
+fn sync_current_metadata(shared: &Shared, orig: &str) {
+    let art = shared
+        .art_urls
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(orig)
+        .cloned()
+        .or_else(|| {
+            shared
+                .meta
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(orig)
+                .and_then(|m| m.art_url.clone())
+        })
+        .unwrap_or_default();
+    let title = shared
+        .titles
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(orig)
+        .cloned()
+        .unwrap_or_default();
+    *shared.art_url.lock().unwrap_or_else(|e| e.into_inner()) = art;
+    *shared.title.lock().unwrap_or_else(|e| e.into_inner()) = title;
+}
+
 fn clear_current_metadata(shared: &Shared) {
     shared.dur_ms.store(0, Ordering::SeqCst);
     shared.set_exact_pos_ms(0);
@@ -1723,6 +1761,19 @@ fn drain_skips(
         direction = rx.take_skip();
     }
     if skipped {
+        // Refresh exposed title/art right away so MPRIS polls between skip
+        // and the next outer-loop iteration never mix the old track's title
+        // or artwork with the newly selected track's URI/artist.
+        let current = {
+            let i = *shared.idx.lock().unwrap_or_else(|e| e.into_inner());
+            let q = shared.queue.lock().unwrap_or_else(|e| e.into_inner());
+            q.get(i).map(|p| p.to_string_lossy().to_string())
+        };
+        if let Some(orig) = current {
+            sync_current_metadata(shared, &orig);
+        } else {
+            clear_current_metadata(shared);
+        }
         // Cold-paused selections never reach the output-start counter. Give
         // the final selection an identity so a controller can confirm it,
         // including Next received while Previous is still being prepared.
@@ -2591,18 +2642,6 @@ fn metadata_map(shared: &Shared) -> dbus::arg::PropMap {
             "/org/mpris/MediaPlayer2/melba/Track/{seq}"
         ))),
     );
-    put(
-        "xesam:title",
-        Box::new(if orig.is_some() {
-            shared
-                .title
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .clone()
-        } else {
-            String::new()
-        }),
-    );
     let tm = orig.as_ref().and_then(|o| {
         shared
             .meta
@@ -2637,18 +2676,6 @@ fn metadata_map(shared: &Shared) -> dbus::arg::PropMap {
             shared.dur_ms.load(Ordering::SeqCst) as i64 * 1000
         } else {
             0i64
-        }),
-    );
-    put(
-        "mpris:artUrl",
-        Box::new(if orig.is_some() {
-            shared
-                .art_url
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .clone()
-        } else {
-            String::new()
         }),
     );
     put(
@@ -2737,13 +2764,27 @@ fn metadata_map(shared: &Shared) -> dbus::arg::PropMap {
             .iter()
             .map(|p| p.to_string_lossy().to_string())
             .collect();
-        let tm = shared.titles.lock().unwrap_or_else(|e| e.into_inner());
+        let titles = shared.titles.lock().unwrap_or_else(|e| e.into_inner());
+        put(
+            "xesam:title",
+            Box::new(if let Some(o) = orig.as_ref() {
+                titles.get(o).cloned().unwrap_or_else(|| {
+                    shared
+                        .title
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .clone()
+                })
+            } else {
+                String::new()
+            }),
+        );
         put(
             "melba:titles",
             Box::new(
                 paths
                     .iter()
-                    .map(|k| tm.get(k).cloned().unwrap_or_else(|| title_from_key(k)))
+                    .map(|k| titles.get(k).cloned().unwrap_or_else(|| title_from_key(k)))
                     .collect::<Vec<String>>(),
             ),
         );
@@ -2771,6 +2812,23 @@ fn metadata_map(shared: &Shared) -> dbus::arg::PropMap {
         // retaining meta, or the receive loop and decoder can deadlock.
         drop(meta);
         let arts = shared.art_urls.lock().unwrap_or_else(|e| e.into_inner());
+        put(
+            "mpris:artUrl",
+            Box::new(if let Some(o) = orig.as_ref() {
+                arts.get(o)
+                    .cloned()
+                    .or_else(|| tm.as_ref().and_then(|m| m.art_url.clone()))
+                    .unwrap_or_else(|| {
+                        shared
+                            .art_url
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .clone()
+                    })
+            } else {
+                String::new()
+            }),
+        );
         put(
             "melba:artUrls",
             Box::new(
@@ -3421,6 +3479,16 @@ pub fn serve(
                     .hash(&mut h);
                 shared
                     .sink
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .hash(&mut h);
+                shared
+                    .title
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .hash(&mut h);
+                shared
+                    .art_url
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .hash(&mut h);
@@ -4222,5 +4290,56 @@ mod tests {
 
         track.cancel();
         assert!(observed.is_cancelled(), "a skip must still interrupt it");
+    }
+
+    #[test]
+    fn metadata_map_prefers_current_track_entries_over_stale_title_and_art() {
+        let shared = super::Shared::new();
+        {
+            let mut q = shared.queue.lock().unwrap_or_else(|e| e.into_inner());
+            q.push("stream:first".into());
+            q.push("stream:second".into());
+        }
+        *shared.title.lock().unwrap_or_else(|e| e.into_inner()) = "Artist A — First".into();
+        *shared.art_url.lock().unwrap_or_else(|e| e.into_inner()) =
+            "https://example/first.jpg".into();
+        shared
+            .titles
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert("stream:second".into(), "Artist B — Second".into());
+        shared
+            .meta
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(
+                "stream:second".into(),
+                super::TrackMeta {
+                    artist: Some("Artist B".into()),
+                    album: Some("Album B".into()),
+                    art_url: Some("https://example/second.jpg".into()),
+                },
+            );
+        *shared.idx.lock().unwrap_or_else(|e| e.into_inner()) = 1;
+
+        let meta = super::metadata_map(&shared);
+        assert_eq!(meta["xesam:title"].0.as_str(), Some("Artist B — Second"));
+        assert_eq!(
+            meta["mpris:artUrl"].0.as_str(),
+            Some("https://example/second.jpg")
+        );
+
+        // Even before enrichment arrives for a brand-new track, syncing clears
+        // the previous track's title/art instead of leaking stale values.
+        shared
+            .queue
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push("stream:third".into());
+        *shared.idx.lock().unwrap_or_else(|e| e.into_inner()) = 2;
+        super::sync_current_metadata(&shared, "stream:third");
+        let meta = super::metadata_map(&shared);
+        assert_eq!(meta["xesam:title"].0.as_str(), Some(""));
+        assert_eq!(meta["mpris:artUrl"].0.as_str(), Some(""));
     }
 }

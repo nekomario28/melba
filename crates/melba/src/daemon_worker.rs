@@ -38,6 +38,8 @@ const BUS: &str = "org.mpris.MediaPlayer2.melba";
 const OBJ: &str = "/org/mpris/MediaPlayer2";
 const IFACE: &str = "org.mpris.MediaPlayer2.Player";
 const POLL: Duration = Duration::from_millis(500);
+const FAST_POLL: Duration = Duration::from_millis(75);
+const FAST_POLL_WINDOW: Duration = Duration::from_secs(2);
 const CALL_TIMEOUT: Duration = Duration::from_millis(150);
 
 /// What to do about the daemon this process manages at this tick.
@@ -1704,6 +1706,8 @@ impl DaemonWorker {
         self.context_loads = Some(completed);
         self.restore_session(restore_sign_in);
         let mut interval = tokio::time::interval(POLL);
+        let mut fast_poll_until: Option<Instant> = None;
+        let mut next_fast_poll: Option<tokio::time::Instant> = None;
         loop {
             tokio::select! {
                 Some((attempt, event)) = auth_results.recv() => self.authentication_event(attempt, event),
@@ -1715,7 +1719,14 @@ impl DaemonWorker {
                     }
                     match command {
                         Command::Shutdown => break,
-                        Command::Player(player) => self.handle_player(player),
+                        Command::Player(player) => {
+                            self.handle_player(player);
+                            if self.poll_daemon() {
+                                self.emit(Event::Local(Box::new(self.local.clone())));
+                            }
+                            fast_poll_until = Some(Instant::now() + FAST_POLL_WINDOW);
+                            next_fast_poll = Some(tokio::time::Instant::now() + FAST_POLL);
+                        }
                         Command::Api(request) => self.handle_api(request),
                         Command::AuthStart {attempt,restore} => self.spawn_sign_in(attempt,restore),
                         Command::Reconnect => {
@@ -1838,6 +1849,22 @@ impl DaemonWorker {
                             });
                         }
                         _ => {}
+                    }
+                }
+                _ = async {
+                    match next_fast_poll {
+                        Some(deadline) => tokio::time::sleep_until(deadline).await,
+                        None => std::future::pending::<()>().await,
+                    }
+                } => {
+                    if self.poll_daemon() {
+                        self.emit(Event::Local(Box::new(self.local.clone())));
+                    }
+                    if fast_poll_until.is_some_and(|until| Instant::now() < until) {
+                        next_fast_poll = Some(tokio::time::Instant::now() + FAST_POLL);
+                    } else {
+                        fast_poll_until = None;
+                        next_fast_poll = None;
                     }
                 }
                 _ = interval.tick() => {
