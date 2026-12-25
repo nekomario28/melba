@@ -36,6 +36,7 @@ curl -fsSL https://raw.githubusercontent.com/nekomario28/melba/main/packaging/in
 
 The installer verifies the Ed25519 signature and SHA-256 checksum, installs `melba`, `melbad`, and `melba-tui` under `~/.local/opt/melba` with `~/.local/bin` links and a desktop entry, provisions missing runtime libraries on `apt-get`/`dnf`/`pacman`, and prompts for optional ALAC setup (`--no-alac` / `--with-alac` when non-interactive). See [Installation](docs/installation.md) for options and [limits](docs/installation.md#what-the-one-command-installer-does-not-cover).
 
+- **Debian / Ubuntu (`.deb`) & Fedora (`.rpm`):** download the signed package from [GitHub Releases](https://github.com/nekomario28/melba/releases/latest) — see [Debian / Ubuntu and Fedora packages](docs/installation.md#debian-ubuntu-deb-and-fedora-rpm).
 - **Arch Linux (AUR, community-maintained):** `yay -S melba-bin` (prebuilt) or `yay -S melba-git` (source VCS) — see [Arch Linux / AUR](docs/installation.md#arch-linux-aur-and-pkgbuild).
 - **Nix / NixOS:** use the checksum-pinned [paired Nix package](docs/installation.md#nix-and-nixos) (`melba`, `melbad`, `melba-tui`).
 - **Source build** (developers or glibc < 2.35):

@@ -11,6 +11,8 @@ on:
       - "ci/check_glibc_abi.py"
       - "ci/test_glibc_abi.py"
       - "packaging/package-portable.sh"
+      - "packaging/package-native.py"
+      - "packaging/melbad.service"
       - "packaging/licenses.py"
       - "packaging/licenses/**"
   workflow_dispatch:
@@ -132,13 +134,14 @@ jobs:
             printf '%s\n' 'Acquire::Retries "3";' 'Acquire::http::Timeout "30";' \
               'Acquire::https::Timeout "30";' > /etc/apt/apt.conf.d/99-ci-transfers
             apt-get update
-            DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates curl tar
+            DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates curl tar python3
           elif [[ "$PKG_MANAGER" == dnf ]]; then
-            dnf -y install ca-certificates curl tar
+            dnf -y install ca-certificates curl tar python3 rpm-build
           else
             pacman -Syu --noconfirm --needed ca-certificates curl tar
             update-ca-trust || true
           fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: unsigned-baseline-x86_64
@@ -180,3 +183,36 @@ jobs:
           { ldd "$binary"; ldd "$daemon"; ldd "$tui"; } | tee /tmp/melba-ldd.log
           ! grep -q 'not found' /tmp/melba-ldd.log
           ! grep -Eq 'GLIBC_[0-9]+\\.[0-9]+.*not found' /tmp/melba-ldd.log
+      - name: Smoke-install candidate native package (.deb / .rpm)
+        if: matrix.manager == 'apt' || matrix.manager == 'dnf'
+        shell: bash
+        env:
+          PKG_MANAGER: ${{ matrix.manager }}
+        run: |
+          set -euo pipefail
+          archive=$(find candidate -name 'melba-v*-x86_64-unknown-linux-gnu.tar.gz' -print -quit)
+          version=$(basename "$archive")
+          version=${version#melba-v}
+          version=${version%-x86_64-unknown-linux-gnu.tar.gz}
+          out="$RUNNER_TEMP/candidate-native"
+          rm -rf "$out" && mkdir -p "$out"
+          if [[ "$PKG_MANAGER" == apt ]]; then
+            python3 packaging/package-native.py --archive "$archive" --version "$version" --out "$out" --format deb
+            pkg=$(find "$out" -name '*.deb' -print -quit)
+            bash ci/apt-transfers.sh
+            apt-get update
+            DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "$pkg"
+          else
+            python3 packaging/package-native.py --archive "$archive" --version "$version" --out "$out" --format rpm
+            pkg=$(find "$out" -name '*.rpm' -print -quit)
+            dnf -y install "$pkg"
+          fi
+          test "$(/usr/bin/melba --version)" = "melba $version"
+          test "$(/usr/bin/melbad --version)" = "melbad $version"
+          test "$(/usr/bin/melba-tui --version)" = "melba-tui $version"
+          test -f /usr/share/applications/melba.desktop
+          test -f /usr/share/icons/hicolor/scalable/apps/melba.svg
+          test -f /usr/lib/systemd/user/melbad.service
+          test -f /usr/share/licenses/melba/NOTICE.md
+          { ldd /usr/bin/melba; ldd /usr/bin/melbad; ldd /usr/bin/melba-tui; } | tee "$out/ldd.log"
+          ! grep -q 'not found' "$out/ldd.log"

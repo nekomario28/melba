@@ -48,9 +48,32 @@ for target in x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu; do
 done
 
 # Reject any unexpectedly carried files instead of signing an unreviewed set.
+native_ver=${version//-/\~}
+native_files=(
+  "melba_${native_ver}_amd64.deb"
+  "melba_${native_ver}_arm64.deb"
+  "melba-${native_ver}-1.x86_64.rpm"
+  "melba-${native_ver}-1.aarch64.rpm"
+)
+has_native=0
+for nf in "${native_files[@]}"; do
+  if [[ -s "$nf" ]]; then
+    has_native=1
+  fi
+done
+if [[ "${MELBA_REQUIRE_NATIVE_PACKAGES:-0}" = 1 || "$has_native" = 1 ]]; then
+  for nf in "${native_files[@]}"; do
+    test -s "$nf" || { echo "missing native package: $nf" >&2; exit 1; }
+  done
+  has_native=1
+fi
+
 for file in *; do
   case "$file" in
     "melba-v${version}-x86_64-unknown-linux-gnu.tar.gz"|"melba-v${version}-aarch64-unknown-linux-gnu.tar.gz"|"melbad-v${version}-x86_64-unknown-linux-gnu.tar.gz"|"melbad-v${version}-aarch64-unknown-linux-gnu.tar.gz") ;;
+    "melba_${native_ver}_amd64.deb"|"melba_${native_ver}_arm64.deb"|"melba-${native_ver}-1.x86_64.rpm"|"melba-${native_ver}-1.aarch64.rpm")
+      [[ "$has_native" = 1 ]] || { echo "unexpected native package: $file" >&2; exit 1; }
+      ;;
     *) echo "unexpected release asset: $file" >&2; exit 1 ;;
   esac
 done
@@ -68,11 +91,16 @@ expected=$(tr -d ' \n' < "$GITHUB_WORKSPACE/crates/melba/assets/update-public-ke
 [[ "$pubhex" = "$expected" ]] || { echo "signer does not match shipped Melba verification key" >&2; exit 1; }
 rm -f public.der
 
-sha256sum \
-  "melba-v${version}-x86_64-unknown-linux-gnu.tar.gz" \
-  "melbad-v${version}-x86_64-unknown-linux-gnu.tar.gz" \
-  "melba-v${version}-aarch64-unknown-linux-gnu.tar.gz" \
-  "melbad-v${version}-aarch64-unknown-linux-gnu.tar.gz" > checksums.txt
+checksum_targets=(
+  "melba-v${version}-x86_64-unknown-linux-gnu.tar.gz"
+  "melbad-v${version}-x86_64-unknown-linux-gnu.tar.gz"
+  "melba-v${version}-aarch64-unknown-linux-gnu.tar.gz"
+  "melbad-v${version}-aarch64-unknown-linux-gnu.tar.gz"
+)
+if [[ "$has_native" = 1 ]]; then
+  checksum_targets+=("${native_files[@]}")
+fi
+sha256sum "${checksum_targets[@]}" > checksums.txt
 openssl pkeyutl -sign -rawin -inkey "$key" \
   -in checksums.txt -out checksums.txt.sig
 openssl pkey -in "$key" -pubout > update-public-key.pem
@@ -80,4 +108,4 @@ openssl pkeyutl -verify -rawin -pubin -inkey update-public-key.pem \
   -in checksums.txt -sigfile checksums.txt.sig
 cp "$GITHUB_WORKSPACE/crates/melba/assets/update-public-key.hex" update-public-key.hex
 sha256sum -c checksums.txt
-echo "SIGNED_RELEASE_ASSETS_READY: 4 verified bundles + checksum manifest + publisher signature"
+echo "SIGNED_RELEASE_ASSETS_READY: ${#checksum_targets[@]} verified bundles + checksum manifest + publisher signature"
