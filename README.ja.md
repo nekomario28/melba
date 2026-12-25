@@ -49,7 +49,7 @@ sh packaging/install.sh
 melba
 ```
 
-`melba` と `melba-tui` はどちらも必要に応じて `melbad` を自動起動・共有し、最後のフロントエンド終了時に `melbad` も停止します（`melba-tui --fixture` でオフラインのデモ表示が可能）。wrapper・rootfs・アカウント情報は Melba に同梱されません。
+`melba` と `melba-tui` はどちらも必要に応じて `melbad` を自動起動・共有し、最後のフロントエンド終了時に `melbad` も停止します（`melba-tui --fixture` でオフラインのデモ表示が可能）。アプリ内 GUI 自動更新はポータブル導入（`install-release.sh` / `install.sh`）で有効になり、`.deb`・`.rpm`・AUR・Nix 導入は各パッケージマネージャから更新します（同一環境では 1 系統に統一してください）。wrapper・rootfs・アカウント情報は Melba に同梱されません。
 
 ## 初回再生の確認
 

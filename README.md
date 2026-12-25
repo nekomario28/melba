@@ -48,7 +48,7 @@ sh packaging/install.sh
 melba
 ```
 
-Both `melba` and `melba-tui` start `melbad` on demand, share one daemon while open together, and stop it once the last frontend exits (`melba-tui --fixture` runs offline demo data). Melba never bundles a decrypt service, rootfs, or account credentials.
+Both `melba` and `melba-tui` start `melbad` on demand, share one daemon while open together, and stop it once the last frontend exits (`melba-tui --fixture` runs offline demo data). In-app GUI updates work with portable installs (`install-release.sh` / `install.sh`); `.deb`, `.rpm`, AUR, and Nix installs update through their own package managers (stick to one install method per machine). Melba never bundles a decrypt service, rootfs, or account credentials.
 
 ## First play
 
