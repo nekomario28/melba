@@ -121,12 +121,15 @@ jobs:
         with:
           name: unsigned-baseline-aarch64
           path: candidate-aarch64
-      - name: Gather only the four expected archives
+      - name: Gather portable archives and package native .deb / .rpm bundles
         shell: bash
         env:
           VERSION: ${{ inputs.version }}
         run: |
           set -euo pipefail
+          sudo bash ci/apt-transfers.sh
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends rpm
           mkdir -p release-assets
           for pair in "x86_64:x86_64-unknown-linux-gnu" "aarch64:aarch64-unknown-linux-gnu"; do
             arch=${pair%%:*}
@@ -134,6 +137,11 @@ jobs:
             for name in melba melbad; do
               cp "candidate-$arch/$name-v$VERSION-$target.tar.gz" release-assets/
             done
+            python3 packaging/package-native.py \
+              --archive "release-assets/melba-v$VERSION-$target.tar.gz" \
+              --version "$VERSION" \
+              --out release-assets \
+              --format all
           done
           bash -n ci/prepare_signed_release.sh
       - name: Sign only with the established Melba publisher key
@@ -141,6 +149,7 @@ jobs:
         env:
           VERSION: ${{ inputs.version }}
           MELBA_SIGNING_KEY_PEM: ${{ secrets.MELBA_SIGNING_KEY_PEM }}
+          MELBA_REQUIRE_NATIVE_PACKAGES: "1"
         run: |
           set -euo pipefail
           bash ci/prepare_signed_release.sh "$GITHUB_WORKSPACE/release-assets" "$VERSION"
@@ -273,3 +282,47 @@ jobs:
           test "$("$MELBA_PORTABLE_DIR/melba" --version)" = "melba $RELEASE_VERSION"
           test "$("$MELBA_PORTABLE_DIR/melbad" --version)" = "melbad $RELEASE_VERSION"
           test "$("$MELBA_PORTABLE_DIR/melba-tui" --version)" = "melba-tui $RELEASE_VERSION"
+      - name: Install published native package (.deb / .rpm) from GitHub
+        if: env.MELBA_SMOKE_SKIPPED != 'mirror' && (matrix.manager == 'apt' || matrix.manager == 'dnf')
+        shell: bash
+        env:
+          MANAGER: ${{ matrix.manager }}
+          RELEASE_VERSION: ${{ inputs.version }}
+          TAG: ${{ needs.preflight.outputs.tag }}
+        run: |
+          set -euo pipefail
+          native_ver=${RELEASE_VERSION//-/\~}
+          work="$RUNNER_TEMP/native-pkg-smoke"
+          rm -rf "$work" && mkdir -p "$work"
+          base="https://github.com/nekomario28/melba/releases/download/$TAG"
+          curl -fsSL "$base/checksums.txt" -o "$work/checksums.txt"
+          curl -fsSL "$base/checksums.txt.sig" -o "$work/checksums.txt.sig"
+          curl -fsSL "$base/update-public-key.pem" -o "$work/publisher.pem"
+          pubhex=$(openssl pkey -pubin -in "$work/publisher.pem" -outform DER | tail -c 32 | od -An -tx1 | tr -d ' \n')
+          expected=$(tr -d ' \n' < crates/melba/assets/update-public-key.hex)
+          [[ "$pubhex" = "$expected" ]] || { echo "published key does not match pinned key" >&2; exit 1; }
+          openssl pkeyutl -verify -rawin -pubin -inkey "$work/publisher.pem" \
+            -in "$work/checksums.txt" -sigfile "$work/checksums.txt.sig"
+          if [[ "$MANAGER" == apt ]]; then
+            pkg="melba_${native_ver}_amd64.deb"
+            curl -fsSL "$base/$pkg" -o "$work/$pkg"
+            (cd "$work" && awk -v f="$pkg" '$2 == f { print }' checksums.txt | sha256sum -c -)
+            bash ci/apt-transfers.sh
+            apt-get update
+            DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "$work/$pkg"
+          else
+            pkg="melba-${native_ver}-1.x86_64.rpm"
+            curl -fsSL "$base/$pkg" -o "$work/$pkg"
+            (cd "$work" && awk -v f="$pkg" '$2 == f { print }' checksums.txt | sha256sum -c -)
+            dnf -y install "$work/$pkg"
+          fi
+          test "$(/usr/bin/melba --version)" = "melba $RELEASE_VERSION"
+          test "$(/usr/bin/melbad --version)" = "melbad $RELEASE_VERSION"
+          test "$(/usr/bin/melba-tui --version)" = "melba-tui $RELEASE_VERSION"
+          test ! -e /usr/bin/melba-portable.txt
+          test -f /usr/share/applications/melba.desktop
+          test -f /usr/share/icons/hicolor/scalable/apps/melba.svg
+          test -f /usr/lib/systemd/user/melbad.service
+          test -f /usr/share/licenses/melba/NOTICE.md
+          { ldd /usr/bin/melba; ldd /usr/bin/melbad; ldd /usr/bin/melba-tui; } | tee "$work/ldd.log"
+          ! grep -q 'not found' "$work/ldd.log"

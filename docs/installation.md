@@ -138,6 +138,26 @@ sudo pacman -S --needed base-devel cmake pkgconf dbus alsa-lib webkit2gtk-4.1 xd
 
 ## Other packaging paths
 
+### Debian / Ubuntu (`.deb`) and Fedora (`.rpm`)
+
+Starting with releases built after `.deb`/`.rpm` packaging landed, each signed
+[GitHub Release](https://github.com/nekomario28/melba/releases/latest) attaches
+`melba_<version>_amd64.deb`, `melba_<version>_arm64.deb`,
+`melba-<version>-1.x86_64.rpm`, and `melba-<version>-1.aarch64.rpm` covered by
+the same Ed25519-signed `checksums.txt`:
+
+```sh
+# Debian 12+ / Ubuntu 22.04+
+sudo apt install ./melba_<version>_amd64.deb
+
+# Fedora 43+
+sudo dnf install ./melba-<version>-1.x86_64.rpm
+```
+
+Both install `melba`, `melbad`, `melba-tui`, desktop entry, icon, the optional
+systemd user unit (`/usr/lib/systemd/user/melbad.service`), and full
+third-party license notices under `/usr/share/licenses/melba/`.
+
 ### Arch Linux (AUR and PKGBUILD)
 
 Community-maintained packages are available on the AUR (see [#228](https://github.com/nekomario28/melba/issues/228)):

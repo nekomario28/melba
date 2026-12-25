@@ -1090,5 +1090,130 @@ class WrapperStagingTests(unittest.TestCase):
             self.assertNotIn("real Apple network calls", result.stdout)
 
 
+class NativePackageTests(unittest.TestCase):
+    @staticmethod
+    def _load_module():
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location(
+            "package_native", ROOT / "packaging" / "package-native.py"
+        )
+        assert spec and spec.loader
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+
+    @staticmethod
+    def _make_portable_tarball(work: Path, version: str, target: str) -> Path:
+        import tarfile
+
+        stem = f"melba-v{version}-{target}"
+        src = work / "portable_src" / stem
+        src.mkdir(parents=True)
+        for name, mode, content in (
+            ("melba", 0o755, b"#!/bin/sh\necho melba\n"),
+            ("melbad", 0o755, b"#!/bin/sh\necho melbad\n"),
+            ("melba-tui", 0o755, b"#!/bin/sh\necho melba-tui\n"),
+            ("melba-portable.txt", 0o644, b"melba-portable-v1\n"),
+            ("melba.desktop", 0o644, b"[Desktop Entry]\nName=Melba\nExec=melba %u\n"),
+            ("melba.svg", 0o644, b"<svg/>\n"),
+            ("NOTICE.md", 0o644, b"Melba notice\n"),
+            ("LICENSE-MIT", 0o644, b"MIT\n"),
+            ("LICENSE-APACHE", 0o644, b"Apache-2.0\n"),
+            ("SPOTIFAST-LICENSE", 0o644, b"Spotifast MIT\n"),
+            ("MELBA-TUI-LICENSE", 0o644, b"TUI MIT\n"),
+            ("RMPC-LICENSE", 0o644, b"BSD-3-Clause\n"),
+            ("melba-THIRD-PARTY.txt", 0o644, b"gui notices\n"),
+            ("melbad-THIRD-PARTY.txt", 0o644, b"daemon notices\n"),
+            ("melba-tui-THIRD-PARTY.txt", 0o644, b"tui notices\n"),
+            ("receipt.json", 0o644, b'{"schema":1}\n'),
+        ):
+            p = src / name
+            p.write_bytes(content)
+            p.chmod(mode)
+
+        archive = work / f"{stem}.tar.gz"
+        with tarfile.open(archive, "w:gz") as tf:
+            tf.add(src, arcname=stem)
+        return archive
+
+    def test_deb_package_layout_control_and_determinism(self):
+        import io
+        import tarfile
+
+        mod = self._load_module()
+        cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "melba-packaging-tests"
+        cache.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="native-deb-", dir=cache) as td:
+            work = Path(td)
+            archive = self._make_portable_tarball(work, "0.6.0-alpha.1", "x86_64-unknown-linux-gnu")
+            out = work / "out"
+            rc = mod.main([
+                "--archive", str(archive),
+                "--version", "0.6.0-alpha.1",
+                "--out", str(out),
+                "--format", "deb",
+            ])
+            self.assertEqual(rc, 0)
+            deb = out / "melba_0.6.0~alpha.1_amd64.deb"
+            self.assertTrue(deb.is_file())
+            raw = deb.read_bytes()
+            self.assertTrue(raw.startswith(b"!<arch>\n"))
+
+            # Parse ar members
+            pos = 8
+            members = {}
+            while pos < len(raw):
+                hdr = raw[pos : pos + 60]
+                self.assertEqual(hdr[58:60], b"`\n")
+                name = hdr[:16].decode("ascii").strip()
+                size = int(hdr[48:58].decode("ascii").strip())
+                pos += 60
+                members[name] = raw[pos : pos + size]
+                pos += size + (size % 2)
+            self.assertEqual(list(members.keys()), ["debian-binary", "control.tar.gz", "data.tar.gz"])
+            self.assertEqual(members["debian-binary"], b"2.0\n")
+
+            with tarfile.open(fileobj=io.BytesIO(members["control.tar.gz"]), mode="r:gz") as ctf:
+                control = ctf.extractfile("./control").read().decode("utf-8")
+                md5sums = ctf.extractfile("./md5sums").read().decode("utf-8")
+            self.assertIn("Package: melba\n", control)
+            self.assertIn("Version: 0.6.0~alpha.1-1\n", control)
+            self.assertIn("Architecture: amd64\n", control)
+            self.assertIn("libasound2t64 | libasound2", control)
+            self.assertIn("usr/bin/melba\n", md5sums)
+            self.assertNotIn("melba-portable.txt", md5sums)
+
+            with tarfile.open(fileobj=io.BytesIO(members["data.tar.gz"]), mode="r:gz") as dtf:
+                names = {m.name: m for m in dtf.getmembers()}
+                for bin_path in ("./usr/bin/melba", "./usr/bin/melbad", "./usr/bin/melba-tui"):
+                    self.assertIn(bin_path, names)
+                    self.assertEqual(names[bin_path].mode, 0o755)
+                self.assertIn("./usr/share/applications/melba.desktop", names)
+                self.assertIn("./usr/share/icons/hicolor/scalable/apps/melba.svg", names)
+                self.assertIn("./usr/share/licenses/melba/NOTICE.md", names)
+                self.assertIn("./usr/share/doc/melba/copyright", names)
+                unit = dtf.extractfile("./usr/lib/systemd/user/melbad.service").read().decode("utf-8")
+                self.assertIn("ExecStart=/usr/bin/melbad serve", unit)
+                self.assertFalse(any("melba-portable.txt" in n for n in names))
+
+    def test_native_packager_rejects_path_traversal(self):
+        import io
+        import tarfile
+
+        mod = self._load_module()
+        cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "melba-packaging-tests"
+        cache.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="native-bad-", dir=cache) as td:
+            work = Path(td)
+            bad = work / "melba-v0.5.3-x86_64-unknown-linux-gnu.tar.gz"
+            with tarfile.open(bad, "w:gz") as tf:
+                ti = tarfile.TarInfo("melba-v0.5.3-x86_64-unknown-linux-gnu/../../evil")
+                ti.size = 3
+                tf.addfile(ti, io.BytesIO(b"bad"))
+            with self.assertRaisesRegex(ValueError, "unsafe archive path"):
+                mod.extract_verified_portable(bad, "0.5.3", "x86_64-unknown-linux-gnu", work / "out")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
